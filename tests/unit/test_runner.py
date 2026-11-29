@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from pydantic import ValidationError
@@ -12,15 +13,18 @@ import ithrl.runner as runner_module
 from ithrl.adapters import enumerate_decisions, parse_session
 from ithrl.behavior import FinalResponseTarget
 from ithrl.case import CaseEvidence
+from ithrl.context import content_digest
 from ithrl.execution import (
     CapabilityProfile,
     PreflightIssue,
+    ResolvedExecutionPlan,
     ResourceLimits,
     SafetyPolicy,
     resolve_execution_plan,
 )
 from ithrl.experiment import ExperimentDefinition, FakeRunnerConfig, NativeRunnerConfig
 from ithrl.extraction import extract_decision
+from ithrl.mutation import TextAppend, TextMutation
 from ithrl.observations import (
     Observation,
     ObservationArm,
@@ -803,6 +807,71 @@ def test_registry_refuses_missing_and_misregistered_factories(tmp_path: Path) ->
     registry = RunnerRegistry({"codex": _create_fake_runner})
     with pytest.raises(TypeError, match="fake runner factory requires FakeRunnerConfig"):
         registry.resolve(config, evidence)
+
+
+def test_candidate_preparation_rejects_append_with_an_unrelated_record_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    evidence = _synthetic_evidence(tmp_path)
+    prepared = prepare_experiment(evidence)
+    site = evidence.editable_text()[0]
+    edit = TextAppend(
+        context_id=site.context_id,
+        content_index=site.content_index,
+        original_text_digest=content_digest(site.original_text),
+        text="Fixture addition.",
+    )
+    removal = next(
+        node.id
+        for node in evidence.context.nodes
+        if node.mutable
+        and not node.protected
+        and node.id != site.context_id
+        and site.context_id not in evidence.context.dependency_closure((node.id,))
+    )
+    mutation = TextMutation(edits=(edit,))
+    assert (
+        prepare_candidate(evidence, prepared.execution_plan, mutation=mutation).mutation == mutation
+    )
+    assert (
+        removal
+        in prepare_candidate(evidence, prepared.execution_plan, (removal,)).removed_context_ids
+    )
+    materialize = Mock(side_effect=AssertionError("invalid combination reached materialization"))
+    monkeypatch.setattr(CaseEvidence, "materialize", materialize)
+    with pytest.raises(ValueError, match="text mutation requires the unchanged original context"):
+        prepare_candidate(evidence, prepared.execution_plan, (removal,), mutation=mutation)
+    materialize.assert_not_called()
+
+
+def test_candidate_preparation_rejects_a_valid_plan_for_the_wrong_capture_type(
+    tmp_path: Path,
+) -> None:
+    evidence = _synthetic_evidence(tmp_path)
+    plan = prepare_experiment(evidence).execution_plan
+    capability = CapabilityProfile.model_validate(
+        {
+            **plan.capability.model_dump(),
+            "harness": "fixture",
+            "source_schema": "fixture-v1",
+            "supported_capture_types": ("logical-session",),
+            "supported_materializations": ("source-backed",),
+        }
+    )
+    changed = ResolvedExecutionPlan.model_validate(
+        {
+            **plan.model_dump(),
+            "capture_type": "logical-session",
+            "candidate_materialization": "source-backed",
+            "capability": capability,
+            "harness": "fixture",
+            "source_schema": "fixture-v1",
+        }
+    )
+    with pytest.raises(
+        ValueError, match="candidate materialization does not match the execution plan"
+    ):
+        prepare_candidate(evidence, changed)
 
 
 def test_candidate_contract_rejects_overlapping_context_partitions() -> None:

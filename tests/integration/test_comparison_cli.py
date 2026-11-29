@@ -899,29 +899,43 @@ def test_native_comparison_binds_a_prospective_predicate_without_changing_the_ca
             omitted = profile.configuration.model_copy(
                 update={"model": None, "provider": None, "reasoning_effort": None}
             )
-            for setting in ("model", "provider", "reasoning_effort"):
-                changed_runner = profile.experiment.runner.model_copy(update={setting: "other"})
-                changed_experiment = profile.experiment.model_copy(
-                    update={"runner": changed_runner}
-                )
-                changed_plan = profile.execution_plan.model_copy(
-                    update={"experiment_digest": changed_experiment.digest}
-                )
-                changed_binding = profile.binding.model_copy(
-                    update={
-                        arm: getattr(profile.binding, arm).model_copy(
-                            update={"execution_plan_digest": changed_plan.digest}
-                        )
-                        for arm in ("reference", "candidate")
+            runner_settings = ["model", "provider", "reasoning_effort"]
+            if harness == "codex" and model is not None:
+                assert profile.execution_plan.codex_replay is not None
+                runner_settings.append("type")
+            for setting in runner_settings:
+                changed_runner = NativeRunnerConfig.model_validate(
+                    {
+                        **profile.experiment.runner.model_dump(),
+                        setting: "copilot" if setting == "type" else "other",
                     }
                 )
-                changed_identity = profile.identity.model_copy(
-                    update={
+                changed_experiment = SampledExperimentDefinition.model_validate(
+                    {**profile.experiment.model_dump(), "runner": changed_runner}
+                )
+                changed_plan = type(profile.execution_plan).model_validate(
+                    {
+                        **profile.execution_plan.model_dump(),
+                        "experiment_digest": changed_experiment.digest,
+                    }
+                )
+                binding_data = profile.binding.model_dump()
+                for arm in ("reference", "candidate"):
+                    binding_data[arm]["execution_plan_digest"] = changed_plan.digest
+                changed_binding = type(profile.binding).model_validate(binding_data)
+                changed_identity = type(profile.identity).model_validate(
+                    {
+                        **profile.identity.model_dump(),
                         "experiment_digest": changed_experiment.digest,
                         "execution_plan_digest": changed_plan.digest,
                     }
                 )
-                with pytest.raises(ValidationError, match="runner settings differ"):
+                message = (
+                    "comparison replay policy differs from its runner"
+                    if setting == "type"
+                    else "runner settings differ"
+                )
+                with pytest.raises(ValidationError, match=message):
                     type(profile).model_validate(
                         {
                             **profile.model_dump(),

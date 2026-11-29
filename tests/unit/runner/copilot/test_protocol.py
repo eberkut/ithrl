@@ -330,6 +330,44 @@ def test_provider_final_result_cannot_arrive_after_turn_completion() -> None:
 
 
 @pytest.mark.parametrize(
+    ("defect", "code"),
+    [
+        ("duplicate-input", "invalid-sequence"),
+        ("action-request", "unexpected-action"),
+        ("tool-completion", "invalid-sequence"),
+        ("missing-native-call", "missing-provider-evidence"),
+    ],
+)
+def test_final_response_refuses_misplaced_actions_and_missing_native_call_evidence(
+    defect: str, code: str
+) -> None:
+    events = _events()
+    assert _parse(events).provider_calls_started == 1
+    if defect == "duplicate-input":
+        events.insert(1, events[0].copy())
+    elif defect == "action-request":
+        message = next(event for event in events if event["type"] == "assistant.message")
+        shell_message = next(
+            event for event in _events(shell_target=True) if event["type"] == "assistant.message"
+        )
+        message["data"]["toolRequests"] = shell_message["data"]["toolRequests"]
+    elif defect == "tool-completion":
+        complete = next(
+            event
+            for event in _events(shell_target=True)
+            if event["type"] == "tool.execution_complete"
+        )
+        index = next(i for i, event in enumerate(events) if event["type"] == "assistant.message")
+        events.insert(index, complete)
+    else:
+        forward = next(event for event in events if event["type"] == "ithrl.copilot.forward")
+        events = [events[0], forward, events[-1]]
+    with pytest.raises(CopilotProtocolError) as caught:
+        _parse(events)
+    assert caught.value.code == code
+
+
+@pytest.mark.parametrize(
     "extra",
     [None, "response", "assistant.message", "assistant.reasoning", "partial-line", "failure"],
 )

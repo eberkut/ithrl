@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import tomllib
+from unittest.mock import Mock
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
@@ -391,6 +392,16 @@ def test_sampled_experiment_round_trip_is_canonical_and_digest_stable() -> None:
         TypeAdapter(AnyRunnerConfig).validate_python(tomllib.loads(rendered)["runner"])
         == experiment.runner
     )
+
+
+def test_unexpected_contract_error_has_a_content_safe_public_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "ithrl.experiment._normalize_toml", Mock(side_effect=TypeError("PRIVATE-CONTRACT-DETAIL"))
+    )
+    with pytest.raises(ExperimentFormatError, match=r"^invalid experiment: invalid contract$"):
+        parse_experiment_toml(_shell_experiment().to_toml())
 
 
 def test_sampled_calibration_legacy_render_and_digest_are_unchanged() -> None:
