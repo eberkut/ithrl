@@ -83,12 +83,16 @@ def test_summary_rejects_duplicate_target_identifiers(draft: DecisionDraft) -> N
 
 
 @pytest.mark.parametrize("contract", [DecisionDraft, DecisionEvidence])
-def test_decision_rejects_duplicate_ordinals_even_when_target_kinds_differ(
-    draft: DecisionDraft, contract: type[DecisionDraft] | type[DecisionEvidence]
+@pytest.mark.parametrize("same_kind", [False, True], ids=["different-kinds", "same-kind"])
+def test_decision_rejects_duplicate_ordinals(
+    draft: DecisionDraft, contract: type[DecisionDraft] | type[DecisionEvidence], same_kind: bool
 ) -> None:
     selected = draft.select(draft.targets[0].target_id, context=ContextGraph(nodes=()))
     payload = (draft if contract is DecisionDraft else selected.evidence).model_dump(mode="python")
-    payload["targets"][1]["ordinal"] = 1
+    if same_kind:
+        payload["targets"] = (payload["targets"][0], payload["targets"][0])
+    else:
+        payload["targets"][1]["ordinal"] = 1
 
     with pytest.raises(ValidationError, match="duplicate target ordinals"):
         contract.model_validate(payload)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 import pytest
@@ -258,6 +259,14 @@ def test_node_rejects_invalid_json_pointer(path: str) -> None:
         )
 
 
+def test_node_rejects_the_request_root_before_pointer_validation() -> None:
+    payload = _node(_request(), "A", 0).model_dump()
+    payload["path"] = ""
+
+    with pytest.raises(ValidationError, match="at least 1 character"):
+        ContextNode.model_validate(payload)
+
+
 def test_node_requires_request_path_or_source_selector() -> None:
     with pytest.raises(ValidationError, match="request path or source selector"):
         ContextNode(
@@ -454,6 +463,26 @@ def test_materialization_rejects_stale_pointer_or_digest() -> None:
         graph.materialize({"model": "test-model", "input": []}, {"B"})
 
 
+def test_materialization_refuses_a_non_object_request_root() -> None:
+    request: Any = ["remove", "keep"]
+    graph = ContextGraph(
+        nodes=(
+            ContextNode(
+                id="item",
+                kind="field",
+                path="/0",
+                mutable=True,
+                source="request.json",
+                digest=content_digest("remove"),
+            ),
+        )
+    )
+
+    with pytest.raises(MaterializationError, match="cannot remove the request root"):
+        graph.materialize(request, {"item"})
+    assert request == ["remove", "keep"]
+
+
 @pytest.mark.parametrize(
     ("path", "message"),
     [
@@ -489,6 +518,19 @@ def test_content_digest_and_stable_id_are_deterministic() -> None:
     assert stable_context_id(path="/input/0", kind="message", digest=digest) == stable_context_id(
         path="/input/0", kind="message", digest=digest
     )
+
+
+def test_content_digest_wraps_the_integer_serialization_limit() -> None:
+    previous = sys.get_int_max_str_digits()
+    limit = sys.int_info.str_digits_check_threshold
+    try:
+        sys.set_int_max_str_digits(limit)
+        value = 10**limit
+        assert validate_json_limits(value) == 0
+        with pytest.raises(ValueError, match=r"^value is not canonical JSON$"):
+            content_digest(value)
+    finally:
+        sys.set_int_max_str_digits(previous)
 
 
 def test_context_graph_resource_limits_are_enforced() -> None:
@@ -527,6 +569,18 @@ def test_json_nesting_limit_is_enforced() -> None:
 
     with pytest.raises(ValueError, match="JSON nesting exceeds"):
         validate_json_limits(value)
+
+
+@pytest.mark.parametrize("value", [{"items": [1, 2]}, [{"item": 1}, 2]])
+@pytest.mark.parametrize("limit", [3, 2], ids=["at-limit", "one-beyond"])
+def test_json_item_limit_counts_object_entries_and_array_elements(
+    value: object, limit: int
+) -> None:
+    if limit == 3:
+        assert validate_json_limits(value, max_items=limit) == 3
+    else:
+        with pytest.raises(ValueError, match="JSON structure exceeds the 2-item limit"):
+            validate_json_limits(value, max_items=limit)
 
 
 @pytest.mark.parametrize(

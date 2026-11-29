@@ -244,9 +244,9 @@ def _remember_tool_relationship(
         tool_requests = data.get("toolRequests")
         if not isinstance(tool_requests, list):
             return
-        for request in tool_requests:
-            if isinstance(request, dict) and (tool_call_id := _string(request.get("toolCallId"))):
-                requests[tool_call_id] = node_id
+        # The session parser validates request objects and nonempty tool call IDs.
+        for request in cast(list[JsonObject], tool_requests):
+            requests[cast(str, request["toolCallId"])] = node_id
     elif record_type == "tool.execution_start" and (
         tool_call_id := _string(data.get("toolCallId"))
     ):

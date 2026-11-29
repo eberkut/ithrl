@@ -279,6 +279,20 @@ def test_context_preserves_tool_request_start_and_completion_dependencies() -> N
     assert by_line[17].kind == "fixture.unknown_event"
 
 
+def test_first_turn_without_native_input_refuses_editable_context() -> None:
+    records = _fixture_records()
+    session = _session([records[index] for index in (0, 2, 24, 25)])
+    draft = enumerate_decisions(session)[0]
+    context = compile_context(session, draft.selector)
+    before = session.native_bytes
+
+    with pytest.raises(AdapterError, match="has no supported native input") as caught:
+        copilot_context.editable_text(session, draft.selector, context)
+
+    assert caught.value.code is AdapterErrorCode.INVALID_SESSION
+    assert session.native_bytes == before
+
+
 @pytest.mark.parametrize("overrun", [0, 1], ids=["at-limit", "one-beyond"])
 def test_context_compilation_bounds_the_selected_prefix(
     monkeypatch: pytest.MonkeyPatch, overrun: int

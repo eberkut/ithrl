@@ -165,8 +165,6 @@ class DecisionEvidence(_ImmutableContract):
         target_ids = tuple(candidate.target_id for candidate in self.targets)
         if len(set(ordinals)) != len(ordinals):
             raise ValueError("decision evidence contains duplicate target ordinals")
-        if len(set(target_ids)) != len(target_ids):
-            raise ValueError("decision evidence contains duplicate targets")
         if self.selected_target_id not in target_ids:
             raise ValueError("selected_target_id is not available for the decision")
         if any(
@@ -218,11 +216,8 @@ class DecisionDraft(_ImmutableContract):
     @model_validator(mode="after")
     def validate_targets(self) -> DecisionDraft:
         ordinals = tuple(candidate.ordinal for candidate in self.targets)
-        candidate_ids = tuple(candidate.target_id for candidate in self.targets)
         if len(set(ordinals)) != len(ordinals):
             raise ValueError("decision draft contains duplicate target ordinals")
-        if len(set(candidate_ids)) != len(candidate_ids):
-            raise ValueError("decision draft contains duplicate targets")
         if any(
             not evaluate_target(candidate.target, self.observation) for candidate in self.targets
         ):
