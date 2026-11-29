@@ -21,19 +21,28 @@ for specific workloads and profiles.
 | [Context fuzzing](context-fuzzing.md) | A bounded synthetic discovery/simplification/confirmation design, exact inference and validity sensitivities |
 | [Public debugging tasks](https://github.com/eberkut/ithrl/tree/main/research/benchmarks) | Pinned tasks, offline repair graders and bounded Codex/Copilot CLI reductions with fresh confirmation |
 | [Comparative debugging](comparative-debugging.md) | Source-bound contexts, directed fresh confirmation, constructed repair tasks and ordinary Codex/Copilot investigations, with costs and interpretation limits |
+| [Context ablation design](ablation-design.md) | Full-original and retained baselines, saved-selection admission, offline preparation contracts and costs, provider-free examples and bounded ordinary-workflow validation |
+| [Alternatives and interactions](alternatives-and-interactions.md) | Bounded preserving-context families, four-cell interaction, exact inference, recovery and conditional cost proposals |
 | [Localized tool output interventions](tool-output-interventions.md) | Source-bound field edits, native delivery controls, ordinary final-response confirmation, practical review and complete-study costs |
 
 ## Reproduce the synthetic studies
 
-Two source packages contain the models, configurations and reference results:
+Source packages contain the models, configurations and reference results:
 
 - [`research/reduction/`](https://github.com/eberkut/ithrl/tree/main/research/reduction): selected
   sampling decisions, baseline sharing, failure/freshness scenarios and native-layout budgets.
 - [`research/fuzzing/`](https://github.com/eberkut/ithrl/tree/main/research/fuzzing): numerical
   confirmation checks, discovery, mutation simplification and validity sensitivities.
+- [`research/ablation/`](https://github.com/eberkut/ithrl/tree/main/research/ablation): constructed
+  baseline/closure examples and exact confirmation/validation-budget calculations for the ablation
+  design; no native execution or preparation implementation.
+- [`research/explanations/`](https://github.com/eberkut/ithrl/tree/main/research/explanations):
+  constructed alternatives and interaction counterexamples, exact family inference/power, logical
+  recovery checks and prospective complete-workflow budgets; no native execution or feature
+  implementation.
 
-Each package documents a short check and an opt-in full replay, including their coverage. Both
-run without credentials or provider calls. Native measurements are reported separately;
+Each package documents its verification commands and coverage. They run without credentials or
+provider calls. Native measurements are reported separately;
 synthetic replay does not repeat model execution.
 
 Analytic guarantees, simulations, fixture checks and live measurements answer different questions.

@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import os
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from ithrl.case import CaseEvidence, CaseWorkspace
 from ithrl.case.filesystem import lstat_regular_file, read_safe_text, validate_existing_root
@@ -14,12 +15,16 @@ from ithrl.context import ContextGraphError, content_digest
 from ithrl.execution import ExecutionPlanMetadata
 from ithrl.experiment import ExperimentDefinition, SampledExperimentDefinition
 from ithrl.extraction import validate_experiment_target, validate_extracted_case
-from ithrl.mutation import TextMutation
+from ithrl.mutation import ContextSelection, TextMutation
 from ithrl.observations import ObservationIdentity
 from ithrl.reduce import ResumeMismatchError, SampledInvalidCandidateTrial
-from ithrl.results.models import ResultSnapshot, ResultSnapshotError, SampledReductionEvidence
-from ithrl.results.storage import load_result_snapshot
-from ithrl.results.validation import loads_json, validate_result_case
+from ithrl.results.models import (
+    ResultSnapshot,
+    ResultSnapshotError,
+    ResultSummary,
+    SampledReductionEvidence,
+)
+from ithrl.results.validation import loads_json, validate_contents, validate_result_case
 from ithrl.run_state import SampledRunState
 from ithrl.runner import Candidate
 from ithrl.sampled_run_metadata import SampledRunMetadata
@@ -30,9 +35,67 @@ _MAX_SESSION_BYTES = 1024 * 1024
 _SAMPLED_FILES = frozenset(
     {"summary.json", "result.json", "experiment.toml", "retained-context.jsonl", "cli-session.json"}
 )
+_DETERMINISTIC_FILES = frozenset(
+    {
+        "summary.json",
+        "retained-context.jsonl",
+        "experiment.toml",
+        "provenance.json",
+        "execution-plan.json",
+        "checkpoint.json",
+    }
+)
+# Sampled summary presentation is not a durable admission contract. Preserve only
+# repository-owned codes; arbitrary diagnostics may contain private source or credentials.
+_REPORTED_STATUSES = frozenset(
+    {
+        "calibrated",
+        "reduced",
+        "stopped",
+        "interrupted",
+        "confirmation-failed",
+        "not-observed",
+        "failed",
+        "ready",
+        "running",
+        "confirmed",
+        "inconclusive",
+        "incomplete",
+        "refused",
+    }
+)
+_REPORTED_STOP_REASONS = frozenset(
+    {
+        "attempt-limit",
+        "candidate-limit",
+        "clock-precedes-progress",
+        "confirmation-already-started",
+        "confirmation-call-reserve",
+        "confirmation-time-reserve",
+        "execution-refused",
+        "freshness-budget",
+        "freshness-expired",
+        "ineligible-prior-block",
+        "no-retained-fields",
+        "provider-call-budget",
+        "safety-refusal",
+        "section-criterion-not-met",
+        "token-estimate-unavailable",
+        "trial-limit",
+        "unfinished-prior-block",
+        "unresolved-dispatch",
+        "unsafe-prior-attempt",
+        "unsafe-retry",
+        "user-interrupt",
+        "valid-sample-limit",
+        "wall-time-budget",
+        "wall-time-exhausted",
+    }
+)
 _OFFLINE_LIMITS = (
     "Inspection checks saved evidence and identities without opening the observation database.",
     "Saved observations and historical execution are not independently reverified.",
+    "Saved summary status and stop reason are reported metadata, not verified admission facts.",
 )
 
 
@@ -47,6 +110,67 @@ class RetainedResult:
     deterministic: ResultSnapshot | None = None
     sampled: SampledReductionEvidence | None = None
     validation_limits: tuple[str, ...] = _OFFLINE_LIMITS
+    sampled_state: SampledRunState | None = None
+    snapshot_file_digests: tuple[tuple[str, str], ...] = ()
+    # These sanitized labels are reported-unverified even when the code is recognized.
+    reported_status: str = "unknown"
+    reported_stop_reason: str | None = None
+
+    @property
+    def selection(self) -> ContextSelection:
+        """The complete source-bound selection, including recorded paragraph edits."""
+
+        if self.sampled is not None:
+            checkpoint = self.sampled.checkpoint
+            return ContextSelection(
+                removed_context_ids=checkpoint.removed_context_ids,
+                mutation=checkpoint.selected_mutation,
+            )
+        if self.deterministic is not None:
+            return ContextSelection(
+                removed_context_ids=self.deterministic.checkpoint.removed_context_ids
+            )
+        raise ValueError("retained result has no validated selection")
+
+    @property
+    def kind(self) -> Literal["reduction", "sampled"]:
+        return "sampled" if self.sampled is not None else "reduction"
+
+    @property
+    def confirmation_result(self) -> str:
+        """Recorded disposition, without asserting compatibility with a new profile."""
+
+        if self.sampled is not None:
+            return self.sampled.confirmation_result
+        if self.deterministic is not None:
+            return self.deterministic.summary.confirmation_result
+        raise ValueError("retained result has no validated confirmation facts")
+
+    @property
+    def search_complete(self) -> bool:
+        if self.sampled is not None:
+            return self.sampled.checkpoint.search_complete
+        return bool(self.deterministic and self.deterministic.checkpoint.final_sweep_complete)
+
+    @property
+    def confirmation_complete(self) -> bool:
+        if self.sampled is not None:
+            confirmation = self.sampled.confirmation
+            return confirmation is not None and confirmation.evidence.complete
+        return self.confirmation_result != "not-run"
+
+    @property
+    def confirmation_eligible(self) -> bool | None:
+        """Sampled eligibility; deterministic evidence has no sampled eligibility claim."""
+
+        if self.sampled is None:
+            return None
+        confirmation = self.sampled.confirmation
+        return confirmation is not None and confirmation.evidence.eligible
+
+    @property
+    def unresolved_dispatch(self) -> bool:
+        return self.sampled_state is not None and self.sampled_state.pending is not None
 
 
 def load_retained_result(case_path: Path, result_path: Path) -> RetainedResult:
@@ -58,33 +182,70 @@ def load_retained_result(case_path: Path, result_path: Path) -> RetainedResult:
 
     try:
         evidence = CaseWorkspace.open(case_path.absolute()).load()
+    except (OSError, UnicodeError, ValueError, TypeError):
+        raise ResultSnapshotError(
+            "cannot inspect a valid reduction snapshot for this case"
+        ) from None
+    return inspect_retained_result(evidence, result_path)
+
+
+def inspect_retained_result(evidence: CaseEvidence, result_path: Path) -> RetainedResult:
+    """Bind a published snapshot to already loaded immutable case evidence.
+
+    Reuse the supplied evidence instance without rereading its case workspace. Source
+    and snapshot validation retain the path loader's content-safe error contract.
+    """
+
+    try:
         validate_extracted_case(evidence)
         root = validate_existing_root(result_path.absolute())
-        summary = _read_object(root / "summary.json")
-        if type(summary.get("schema_version")) is not int or summary["schema_version"] != 1:
-            raise ValueError("unsupported summary schema")
+        captured = _capture_snapshot(root)
+        summary = captured.object("summary.json")
         if summary.get("kind") == "reduction":
-            for entry in root.iterdir():
-                _read_private(entry)
-            snapshot = load_result_snapshot(root)
+            snapshot = _load_deterministic(root, captured)
+            live = Path(snapshot.summary.source_case) / ".runs" / snapshot.summary.run_id
+            if _normalized_recorded_path(root) == _normalized_recorded_path(live):
+                raise ValueError("live run directories are not published results")
             validate_result_case(snapshot, evidence)
             if evidence.decision is not None:
                 validate_experiment_target(evidence.decision, snapshot.experiment.target)
             _validate_deterministic_trials(snapshot, evidence)
-            return RetainedResult(
+            loaded = RetainedResult(
                 evidence=evidence,
                 experiment=snapshot.experiment,
                 retained_ids=snapshot.summary.retained_context_ids,
                 execution_metadata=snapshot.execution_plan.inspection_metadata,
                 deterministic=snapshot,
             )
-        if summary.get("kind") != "sampled":
-            raise ValueError("unsupported result kind")
-        return _load_sampled(root, evidence, summary)
+        else:
+            loaded = _load_sampled(captured, evidence, summary)
+        captured.verify_unchanged()
+        reason = summary.get("stop_reason")
+        return replace(
+            loaded,
+            snapshot_file_digests=captured.file_digests,
+            reported_status=_reported_code(summary.get("status"), _REPORTED_STATUSES),
+            reported_stop_reason=None
+            if reason is None
+            else _reported_code(reason, _REPORTED_STOP_REASONS),
+        )
     except (OSError, UnicodeError, ValueError, TypeError):
         raise ResultSnapshotError(
             "cannot inspect a valid reduction snapshot for this case"
         ) from None
+
+
+def _reported_code(value: Any, allowed: frozenset[str]) -> str:
+    return value if isinstance(value, str) and value in allowed else "unknown"
+
+
+def _normalized_recorded_path(path: Path) -> Path:
+    """Compare lexical paths without resolving or accessing recorded locations."""
+
+    normalized = Path(os.path.normpath(path.absolute()))
+    if os.name == "posix" and normalized.anchor == "//":
+        return Path("/", *normalized.parts[1:])
+    return normalized
 
 
 def _read_private(path: Path, *, max_bytes: int = _MAX_FILE_BYTES) -> str:
@@ -92,16 +253,118 @@ def _read_private(path: Path, *, max_bytes: int = _MAX_FILE_BYTES) -> str:
     if metadata.st_nlink != 1 or (os.name == "posix" and stat.S_IMODE(metadata.st_mode) != 0o600):
         raise ValueError("inspection input must be private and single-link")
     raw = read_safe_text(path, max_bytes=max_bytes, label="inspection input")
-    if lstat_regular_file(path, label="inspection input").st_nlink != 1:
-        raise ValueError("inspection input acquired an unsafe link")
+    if _fingerprint(lstat_regular_file(path, label="inspection input")) != _fingerprint(metadata):
+        raise ValueError("inspection input changed during its read")
     return raw
 
 
-def _read_object(path: Path, *, max_bytes: int = _MAX_FILE_BYTES) -> dict[str, Any]:
-    value = loads_json(_read_private(path, max_bytes=max_bytes), label="inspection input")
-    if not isinstance(value, dict):
-        raise ValueError("inspection input requires an object")
-    return value
+def _fingerprint(metadata: os.stat_result) -> tuple[int, ...]:
+    return (
+        metadata.st_dev,
+        metadata.st_ino,
+        metadata.st_mode,
+        metadata.st_nlink,
+        metadata.st_size,
+        metadata.st_mtime_ns,
+        metadata.st_ctime_ns,
+    )
+
+
+def _entry_names(root: Path) -> frozenset[str]:
+    names: set[str] = set()
+    for entry in root.iterdir():
+        names.add(entry.name)
+        if len(names) > 8:
+            raise ValueError("snapshot has too many entries")
+    return frozenset(names)
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _CapturedSnapshot:
+    root: Path
+    texts: dict[str, str]
+    metadata: dict[str, tuple[int, ...]]
+    directories: dict[str, tuple[tuple[int, ...], frozenset[str]]]
+
+    def object(self, name: str) -> dict[str, Any]:
+        value = loads_json(self.texts[name], label="inspection input")
+        if not isinstance(value, dict):
+            raise ValueError("inspection input requires an object")
+        return value
+
+    @property
+    def file_digests(self) -> tuple[tuple[str, str], ...]:
+        return tuple(
+            (name, sha256(raw.encode("utf-8")).hexdigest())
+            for name, raw in sorted(self.texts.items())
+        )
+
+    def verify_unchanged(self) -> None:
+        for name, (metadata, names) in self.directories.items():
+            path = validate_existing_root(self.root / name)
+            if _fingerprint(path.lstat()) != metadata or _entry_names(path) != names:
+                raise ValueError("snapshot directory changed during inspection")
+        for name, metadata in self.metadata.items():
+            if (
+                _fingerprint(lstat_regular_file(self.root / name, label="inspection input"))
+                != metadata
+            ):
+                raise ValueError("snapshot file changed during inspection")
+
+
+def _capture_snapshot(root: Path) -> _CapturedSnapshot:
+    """Freeze each bounded file once and reject changes through the end of validation."""
+
+    directories = {".": (_fingerprint(root.lstat()), _entry_names(root))}
+    summary_path = root / "summary.json"
+    metadata = {"summary.json": _fingerprint(lstat_regular_file(summary_path, label="summary"))}
+    texts = {"summary.json": _read_private(summary_path)}
+    captured = _CapturedSnapshot(root, texts, metadata, directories)
+    summary = captured.object("summary.json")
+    if type(summary.get("schema_version")) is not int or summary["schema_version"] != 1:
+        raise ValueError("unsupported summary schema")
+    if summary.get("kind") == "sampled":
+        expected = _SAMPLED_FILES | {"sampling"}
+        sampling = validate_existing_root(root / "sampling")
+        directories["sampling"] = (_fingerprint(sampling.lstat()), _entry_names(sampling))
+        if directories["sampling"][1] != {"sampling-state.json"}:
+            raise ValueError("sampling snapshot file set differs")
+        files = _SAMPLED_FILES | {"sampling/sampling-state.json"}
+    elif summary.get("kind") == "reduction":
+        expected = _DETERMINISTIC_FILES | (
+            {"request.json"}
+            if summary.get("candidate_materialization") == "exact-request"
+            else set()
+        )
+        files = expected
+    else:
+        raise ValueError("unsupported result kind")
+    if directories["."][1] != expected:
+        raise ValueError("result snapshot file set differs")
+    for name in sorted(files - {"summary.json"}):
+        path = root / name
+        metadata[name] = _fingerprint(lstat_regular_file(path, label="inspection input"))
+        maximum = _MAX_SESSION_BYTES if name == "cli-session.json" else _MAX_FILE_BYTES
+        texts[name] = _read_private(path, max_bytes=maximum)
+    captured.verify_unchanged()
+    return captured
+
+
+def _load_deterministic(root: Path, captured: _CapturedSnapshot) -> ResultSnapshot:
+    summary = ResultSummary.model_validate_json(captured.texts["summary.json"])
+    retained = captured.texts["retained-context.jsonl"]
+    if retained and not retained.endswith("\n"):
+        raise ValueError("retained context requires a final newline")
+    return validate_contents(
+        root=root,
+        summary=summary,
+        request=captured.object("request.json") if "request.json" in captured.texts else None,
+        retained_context_lines=tuple(retained.splitlines()),
+        experiment_source=captured.texts["experiment.toml"],
+        provenance=captured.object("provenance.json"),
+        execution_plan=captured.object("execution-plan.json"),
+        checkpoint=captured.object("checkpoint.json"),
+    )
 
 
 def _candidate(
@@ -133,26 +396,33 @@ def _candidate(
     )
 
 
-def _load_sampled(root: Path, evidence: CaseEvidence, summary: dict[str, Any]) -> RetainedResult:
-    if {p.name for p in root.iterdir()} != _SAMPLED_FILES | {"sampling"}:
-        raise ValueError("sampled result file set differs")
-    sampling = validate_existing_root(root / "sampling")
-    if {p.name for p in sampling.iterdir()} != {"sampling-state.json"}:
-        raise ValueError("sampling snapshot file set differs")
-    result_raw = _read_private(root / "result.json")
-    loads_json(result_raw, label="result.json")
+def _load_sampled(
+    captured: _CapturedSnapshot, evidence: CaseEvidence, summary: dict[str, Any]
+) -> RetainedResult:
+    result_raw = captured.texts["result.json"]
+    captured.object("result.json")
     result = SampledReductionEvidence.model_validate_json(result_raw)
-    state_raw = _read_private(sampling / "sampling-state.json")
-    loads_json(state_raw, label="sampling-state.json")
+    state_raw = captured.texts["sampling/sampling-state.json"]
+    captured.object("sampling/sampling-state.json")
     state = SampledRunState.model_validate_json(state_raw)
-    experiment = SampledExperimentDefinition.from_toml(_read_private(root / "experiment.toml"))
+    experiment = SampledExperimentDefinition.from_toml(captured.texts["experiment.toml"])
     if evidence.decision is not None:
         validate_experiment_target(evidence.decision, experiment.target)
-    session_raw = _read_private(root / "cli-session.json", max_bytes=_MAX_SESSION_BYTES)
-    loads_json(session_raw, label="sampled session")
+    session_raw = captured.texts["cli-session.json"]
+    captured.object("cli-session.json")
     session = SampledRunMetadata.model_validate_json(session_raw)
+    if _normalized_recorded_path(captured.root) == _normalized_recorded_path(session.run_directory):
+        raise ValueError("live run directories are not published results")
     if not session.matches_state(state) or session.experiment != experiment:
         raise ValueError("sampled session differs from saved state")
+    blocks = result.checkpoint.blocks
+    if result.confirmation is not None:
+        blocks = (*blocks, result.confirmation.evidence)
+    call_limit = session.resource_limits.max_provider_calls
+    if state.provider_calls_per_attempt > call_limit or any(
+        block.plan.provider_calls_per_attempt > call_limit for block in blocks
+    ):
+        raise ValueError("sampled call bounds exceed execution limits")
     _validate_result_state(result, state)
     identity = result.checkpoint.original_identity
     if (
@@ -177,7 +447,7 @@ def _load_sampled(root: Path, evidence: CaseEvidence, summary: dict[str, Any]) -
     )
     if selected.digest != result.selected_candidate_digest:
         raise ValueError("selected candidate does not match the case")
-    retained = _read_private(root / "retained-context.jsonl")
+    retained = captured.texts["retained-context.jsonl"]
     expected = "".join(
         n.model_dump_json() + "\n"
         for n in evidence.context.nodes
@@ -192,6 +462,7 @@ def _load_sampled(root: Path, evidence: CaseEvidence, summary: dict[str, Any]) -
         retained_ids=selected.retained_context_ids,
         execution_metadata=session.execution_metadata,
         sampled=result,
+        sampled_state=state,
     )
 
 

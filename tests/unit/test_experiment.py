@@ -191,6 +191,30 @@ def test_experiment_toml_round_trip_is_canonical_and_digest_stable() -> None:
     assert parse_experiment_toml(rendered) == experiment
 
 
+@pytest.mark.parametrize("predicate", ["text_contains", "text_contains_any"])
+def test_experiment_toml_escapes_del_and_preserves_astral_unicode(predicate: str) -> None:
+    marker = "private-marker-\x7f-\U0001f680"
+    experiment = _shell_experiment().model_copy(
+        update={
+            "target": FinalResponseTarget.model_validate(
+                {predicate: (marker,) if predicate == "text_contains_any" else marker}
+            ),
+            "runner": FakeRunnerConfig(
+                required_markers=(marker,),
+                alternative_marker_sets=(("other-" + marker,),),
+                final_text=marker,
+            ),
+        }
+    )
+    rendered = experiment.to_toml()
+    assert "\x7f" not in rendered
+    assert "\\u007f" in rendered
+    assert "\U0001f680" in rendered
+    restored = parse_experiment_toml(rendered)
+    assert restored == experiment
+    assert restored.digest == experiment.digest
+
+
 def test_final_response_experiment_round_trip() -> None:
     experiment = ExperimentDefinition(
         target=FinalResponseTarget(text_contains="ready"),

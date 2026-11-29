@@ -16,6 +16,8 @@ import pytest
 from typer.testing import CliRunner
 
 from ithrl.cli import app
+from ithrl.cli.comparison_session import load_comparison_session
+from ithrl.cli.paths import observation_storage_paths
 from ithrl.comparison.results import ComparisonEvidence, load_comparison_result
 from ithrl.observations import ObservationStore
 from ithrl.synthetic import extract_inference
@@ -108,6 +110,23 @@ def test_dry_run_admits_pair_without_execution_or_storage(
     assert not report["candidate_context"]["removed_context_ids"]
     assert not (tmp_path / "private").exists()
     assert not (tmp_path / "case/.runs").exists()
+
+
+def test_provider_free_default_store_stays_in_isolated_application_data(tmp_path: Path) -> None:
+    data_home = Path(os.environ["XDG_DATA_HOME"])
+    # Fail before execution if the suite's default-storage boundary is absent.
+    assert data_home.is_relative_to(tmp_path)
+    assert observation_storage_paths()[0].is_relative_to(data_home)
+    arguments = inputs(tmp_path)
+    index = arguments.index("--observation-store")
+    del arguments[index : index + 2]
+    result = CliRunner().invoke(app, [*arguments, "--calibration-only"])
+    assert result.exit_code == 0, result.output
+    report = json.loads(result.stdout)
+    assert report["status"] == "calibrated"
+    session = load_comparison_session(Path(report["run_state_path"]))
+    assert session.observation_store.is_relative_to(data_home)
+    assert session.observation_store.is_file()
 
 
 def test_removed_codex_replay_table_refuses_before_detection(

@@ -13,7 +13,7 @@ from pydantic import ValidationError
 
 from ithrl.behavior import FinalResponseTarget
 from ithrl.case import CaseEvidence
-from ithrl.context import ContextGraph
+from ithrl.context import MAX_JSON_DEPTH, ContextGraph
 from ithrl.execution import CapabilityProfile, ResourceLimits, SafetyPolicy, resolve_execution_plan
 from ithrl.experiment import (
     NativeRunnerConfig,
@@ -509,6 +509,32 @@ def test_receipt_parse_refuses_inconsistent_or_unbounded_metadata(
             NativePreparationReceipt.from_json(json.dumps(raw))
     assert "original_workspace" not in repr(receipt)
     assert "source_plan=" not in repr(receipt)
+
+
+@pytest.mark.parametrize("malformed", ["duplicate", "nonfinite", "depth"])
+def test_receipt_json_policy_runs_before_typed_parsing(
+    recorded_case: tuple[CaseEvidence, NativePreparationReceipt],
+    monkeypatch: pytest.MonkeyPatch,
+    malformed: str,
+) -> None:
+    _, receipt = recorded_case
+    source = receipt.model_dump_json()
+    if malformed == "duplicate":
+        source = '{"schema_version":999,' + source[1:]
+    elif malformed == "nonfinite":
+        source = '{"PRIVATE-RECEIPT-SENTINEL":NaN,' + source[1:]
+    else:
+        nested = "[" * (MAX_JSON_DEPTH + 1) + "0" + "]" * (MAX_JSON_DEPTH + 1)
+        source = '{"PRIVATE-RECEIPT-SENTINEL":' + nested + "," + source[1:]
+
+    def forbidden(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("malformed receipt reached typed parsing")
+
+    monkeypatch.setattr(NativePreparationReceipt, "model_validate_json", forbidden)
+    with pytest.raises(PreparationError) as refused:
+        NativePreparationReceipt.from_json(source)
+    assert str(refused.value) == "invalid-preflight-receipt"
+    assert "PRIVATE-RECEIPT-SENTINEL" not in str(refused.value)
 
 
 def test_copilot_shell_whole_record_remains_supported(tmp_path: Path) -> None:

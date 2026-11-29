@@ -32,6 +32,10 @@ _MAX_BYTES = 64 * 1024 * 1024
 class ComparisonSessionError(ValueError):
     """Private comparison metadata is unavailable, unsafe or inconsistent."""
 
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.harness_started = False
+
 
 class _PrivateModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)

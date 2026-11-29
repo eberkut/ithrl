@@ -27,6 +27,9 @@ capabilities and safety controls. On success, `--save-preflight` creates a priva
 the capability, case, target, oracle and resource limits. Use a new receipt path for each preflight.
 The receipt contains private paths and provider configuration, without session text or
 authentication. The complete-plan preflight checks runtime readiness again before execution.
+`--save-preflight` does not export a complete experiment file;
+[comparison preparation](comparison.md#prepare-a-declared-removal) has separate recorded-input
+requirements.
 
 ## 2. Configure the experiment
 
@@ -121,10 +124,10 @@ content_index = 0
 section_ids = ["SECTION_ID"]
 ```
 
-Repeat the field table for each eligible field. `prepare` derives the source hashes and writes
-`[reduction.section_search]` in the generated experiment. Omitted sections are protected during fine
-search. Each candidate edits one field; accepted edits do not accumulate across fields. Search
-first tries removing all declared sections in that field, then smaller groups if admission or
+Repeat the field table for each eligible field. `prepare shrink` derives the source hashes and
+writes `[reduction.section_search]` in the generated experiment. Omitted sections are protected
+during fine search. Each candidate edits one field; accepted edits do not accumulate across fields.
+Search first tries removing all declared sections in that field, then smaller groups if admission or
 screening fails. Coarse search can still remove the entire field.
 
 | Setting | Effect |
@@ -157,7 +160,7 @@ reduction or `--max-provider-calls 1215` for the section plan, and omit `--inter
 For whole-record reduction without `[sections]`, use the two-comparison budget:
 
 ```bash
-ithrl prepare CASE --preflight PRIVATE/preflight.json \
+ithrl prepare shrink CASE --preflight PRIVATE/preflight.json \
   --settings PRIVATE/settings.toml --output PRIVATE/reduction.toml \
   --max-candidates 2 --max-provider-calls 6000 --max-wall-time 57600 \
   --inter-attempt-delay 15 --observation-store PRIVATE/observations.sqlite --format json
@@ -166,7 +169,7 @@ ithrl prepare CASE --preflight PRIVATE/preflight.json \
 For the eight-coarse/eight-fine section settings above, allow all 16 comparisons:
 
 ```bash
-ithrl prepare CASE --preflight PRIVATE/preflight.json \
+ithrl prepare shrink CASE --preflight PRIVATE/preflight.json \
   --settings PRIVATE/settings.toml --output PRIVATE/reduction.toml \
   --max-candidates 16 --max-provider-calls 19440 --max-wall-time 172800 \
   --inter-attempt-delay 15 --observation-store PRIVATE/observations.sqlite --format json
@@ -178,10 +181,10 @@ admission bounds, not expected usage. A two-comparison limit could end coarse se
 search starts. For a smaller plan, reduce stage ceilings and recalculate administrative budgets
 together. Field survival and preservation remain untested until execution.
 
-On success, `prepare` writes the private experiment and reports its budget and inspection command.
-It preserves the target, oracle, grader and protected IDs. Preparation is offline: it starts no
-harness, reads no authentication, opens no observation store and inspects no original workspace.
-Existing output is never overwritten; changed settings require a new output path.
+On success, `prepare shrink` writes the private experiment and reports its budget and inspection
+command. It preserves the target, oracle, grader and protected IDs. Preparation is offline: it
+starts no harness, reads no authentication, opens no observation store and inspects no original
+workspace. Existing output is never overwritten; changed settings require a new output path.
 
 Settings define statistical policy; command arguments set administrative ceilings and pacing.
 Per-attempt timeout, request and optional token bounds come from the receipt. Changed fixed native

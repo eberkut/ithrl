@@ -35,6 +35,7 @@ from ithrl.adapters import enumerate_decisions, parse_session
 from ithrl.case import CaseEvidence, CaseWorkspace
 from ithrl.cli import ExitCode, app
 from ithrl.cli.native import NativeSelection
+from ithrl.comparison.preparation import ComparisonPreparationSettings
 from ithrl.context import content_digest
 from ithrl.execution import CapabilityProfile, ResourceLimits, SafetyPolicy
 from ithrl.experiment import (
@@ -2176,4 +2177,427 @@ def test_predispatch_grading_refusal_clears_sampling_reservation_without_call_ch
     )
     assert resumed.exit_code != ExitCode.SUCCESS, resumed.output
     assert len(operator_case.runner.calls) == 1
+    operator_case.assert_sources_unchanged()
+
+
+def _comparison_authoring_settings() -> ComparisonPreparationSettings:
+    return ComparisonPreparationSettings.model_validate_json(
+        json.dumps(
+            {
+                "calibration": {
+                    "reference": {"required_valid": 1, "max_attempts": 1},
+                    "candidate": {"required_valid": 1, "max_attempts": 1},
+                    "positive_minimum_matches": 1,
+                    "negative_maximum_matches": 0,
+                },
+                "confirmation": {
+                    "reference": {"required_valid": 7, "max_attempts": 7},
+                    "candidate": {"required_valid": 7, "max_attempts": 7},
+                    "alpha": 0.05,
+                },
+                "minimum_effect": 0.1,
+                "seed": 9,
+                "freshness_seconds": 3600,
+                "limits": {
+                    "max_provider_calls": 100,
+                    "max_wall_time_seconds": 100,
+                    "attempt_timeout_seconds": 1,
+                },
+            }
+        )
+    )
+
+
+@pytest.mark.parametrize("operator_case", ["extra-assistant-context"], indirect=True)
+def test_published_edited_reproducer_prepares_ablation_without_reusing_observations(
+    operator_case: OperatorCase,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ithrl.adapters.registry import decision_input_node_id
+    from ithrl.cli.comparison_preparation import load_preparation_report
+    from ithrl.comparison.contracts import load_comparison_configuration
+    from ithrl.comparison.preparation import prepare_ablation
+    from ithrl.extraction import validate_extracted_case
+    from ithrl.mutation import ContextSelection
+    from ithrl.preparation import NativePreparationReceipt, PreparationError
+    from ithrl.results.inspection import load_retained_result
+    from ithrl.runner.contracts import CandidateInvalidError
+
+    session = validate_extracted_case(operator_case.evidence)
+    assert session is not None
+    assert operator_case.evidence.decision is not None
+    fixed = decision_input_node_id(
+        session,
+        operator_case.evidence.decision.selector,
+        operator_case.evidence.context,
+        records=session.records,
+    )
+    assert fixed is not None
+    assistants = tuple(
+        node.id
+        for node in operator_case.evidence.context.nodes
+        if node.kind == "response_item.message" and node.id != operator_case.runner.planted_id
+    )
+    assert len(assistants) == 2
+    chosen = assistants[0]
+    original_run = operator_case.runner.run
+
+    async def preserve_declared_carriers(
+        attempt: PreparedAttempt, *, runtime_deadline: float | None = None
+    ) -> RunResult:
+        result = await original_run(attempt, runtime_deadline=runtime_deadline)
+        if chosen in attempt.candidate.removed_context_ids:
+            return result.model_copy(update={"final_text": _PRIVATE_RESPONSE})
+        return result
+
+    def admit_source(attempt: PreparedAttempt) -> None:
+        if fixed in attempt.candidate.removed_context_ids:
+            raise CandidateInvalidError("Fixture removal reaches the fixed input.")
+
+    monkeypatch.setattr(operator_case.runner, "run", preserve_declared_carriers)
+    monkeypatch.setattr(operator_case.runner, "validate_candidate", admit_source, raising=False)
+    # The genuine reduction must omit one duplicate assistant, retain the declared
+    # carrier and fixed input, then select the prior user paragraph edit.
+    _enable_section_search(operator_case, coarse_limit=10)
+    completed = _invoke(operator_case.command())
+    assert completed.exit_code == ExitCode.SUCCESS, completed.output
+    report = _json(completed)
+    assert report["confirmation_result"] == "confirmed-preserving"
+    destination = Path(report["result_path"])
+    saved = load_retained_result(operator_case.workspace.root, destination)
+    assert not saved.selection.mutation.is_empty
+    assert saved.selection.removed_context_ids == (assistants[1],)
+    assert saved.confirmation_complete
+    assert saved.confirmation_eligible
+    experiment = saved.experiment
+    assert isinstance(experiment, SampledExperimentDefinition)
+    assert (
+        SampledExperimentDefinition.from_toml(operator_case.experiment_path.read_text())
+        == experiment
+    )
+    recorded = workflow.prepare_experiment(
+        operator_case.evidence,
+        experiment=experiment,
+        require_observed_match=False,
+        registry=operator_case.selection.registry,
+        safety_policy=operator_case.selection.safety_policy,
+        resource_limits=operator_case.selection.resource_limits,
+    )
+    settings = _comparison_authoring_settings()
+    calls_before = tuple(operator_case.runner.calls)
+    inputs_before = {path: path.read_bytes() for path in destination.rglob("*") if path.is_file()}
+    receipt_path = operator_case.workspace.root.parent / "retained-authoring-receipt.json"
+    receipt = NativePreparationReceipt.create(
+        recorded.execution_plan, experiment, operator_case.original
+    )
+    receipt_path.write_text(receipt.model_dump_json())
+    receipt_path.chmod(0o600)
+    output = operator_case.workspace.root.parent / "retained-comparison"
+    source_files = {
+        path: path.read_bytes()
+        for root in (operator_case.workspace.root, operator_case.original)
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+    source_files.update(
+        {
+            operator_case.source: operator_case.source.read_bytes(),
+            operator_case.experiment_path: operator_case.experiment_path.read_bytes(),
+            operator_case.store_path: operator_case.store_path.read_bytes(),
+            receipt_path: receipt_path.read_bytes(),
+        }
+    )
+
+    def forbid_store(*args: Any, **kwargs: Any) -> None:
+        raise AssertionError("offline preparation constructed an observation store")
+
+    with monkeypatch.context() as offline:
+        offline.setattr(ObservationStore, "__init__", forbid_store)
+        prepared_cli = _invoke(
+            [
+                "prepare",
+                "compare",
+                str(operator_case.workspace.root),
+                "--baseline",
+                "retained",
+                "--result",
+                str(destination),
+                "--preflight",
+                str(receipt_path),
+                "--experiment",
+                str(operator_case.experiment_path),
+                "--original-workspace",
+                str(operator_case.original),
+                "--remove",
+                chosen,
+                "--output",
+                str(output),
+                "--calibration-samples",
+                "1",
+                "--confirmation-samples",
+                "7",
+                "--positive-minimum-matches",
+                "1",
+                "--negative-maximum-matches",
+                "0",
+                "--alpha",
+                "0.05",
+                "--minimum-effect",
+                "0.1",
+                "--seed",
+                "9",
+                "--freshness",
+                "3600",
+                "--max-provider-calls",
+                "100",
+                "--max-wall-time",
+                "100",
+                "--format",
+                "json",
+            ]
+        )
+    assert prepared_cli.exit_code == ExitCode.SUCCESS, prepared_cli.output
+    cli_summary = _json(prepared_cli)
+    assert cli_summary["provider_calls"] == 0
+    generated = load_comparison_configuration(output / "comparison.toml")
+    preparation = load_preparation_report(output / "ablation.json")
+    provenance = preparation.provenance
+    assert generated.reference == saved.selection
+    assert generated.candidate.mutation == saved.selection.mutation
+    expected_removals = operator_case.evidence.context.dependency_closure(
+        (*saved.selection.removed_context_ids, chosen)
+    )
+    assert set(generated.candidate.removed_context_ids) == expected_removals
+    assert set(provenance["effective_additional_removals"]) == expected_removals - set(
+        saved.selection.removed_context_ids
+    )
+    assert provenance["baseline_mode"] == "recorded-preserving"
+    assert provenance["historical"]["behavior_profile_compatible"] is True
+    assert provenance["historical"]["confirmation_result"] == "confirmed-preserving"
+    assert provenance["historical"]["new_sample_credit"] == 0
+    assert preparation.input_experiment_digest == experiment.digest
+    assert preparation.input_experiment_digest != preparation.projected_experiment_digest
+    assert provenance["sample_credit"] == 0
+    assert tuple(operator_case.runner.calls) == calls_before
+    assert {path: path.read_bytes() for path in source_files} == source_files
+    assert {path: path.read_bytes() for path in inputs_before} == inputs_before
+    changed = recorded.execution_plan.model_copy(update={"runner_fingerprint": "new-runtime"})
+    with pytest.raises(PreparationError, match="retained-preservation-unproven"):
+        prepare_ablation(
+            operator_case.evidence,
+            experiment,
+            changed,
+            settings,
+            retained_result=saved,
+            removal=ContextSelection(removed_context_ids=(chosen,)),
+        )
+    proposal = prepare_ablation(
+        operator_case.evidence,
+        experiment,
+        changed,
+        settings,
+        mode="proposal",
+        retained_result=saved,
+        removal=ContextSelection(removed_context_ids=(chosen,)),
+    )
+    assert proposal.report["baseline_mode"] == "proposal"
+    assert proposal.report["historical"]["behavior_profile_compatible"] is False
+    assert proposal.report["historical"]["confirmation_result"] == "confirmed-preserving"
+    assert proposal.configuration.reference == generated.reference
+    assert tuple(operator_case.runner.calls) == calls_before
+    assert {path: path.read_bytes() for path in inputs_before} == inputs_before
+    operator_case.assert_sources_unchanged()
+
+    # Valid unauthenticated metadata may still contain arbitrary diagnostics.
+    # Preserve the captured file binding while refusing to echo such strings.
+    copied = destination.with_name(destination.name + "-metadata")
+    shutil.copytree(destination, copied)
+    sentinel = "PRIVATE-SENTINEL-COARSE-SECRET"
+    raw = json.loads((copied / "result.json").read_text())
+    raw["checkpoint"]["coarse_stop_reason"] = sentinel
+    modified = SampledReductionEvidence.model_validate_json(json.dumps(raw))
+    (copied / "result.json").write_text(modified.model_dump_json())
+    summary = json.loads((copied / "summary.json").read_text())
+    summary.update(status="failed", stop_reason="freshness-expired", coarse_stop_reason=sentinel)
+    (copied / "summary.json").write_text(json.dumps(summary))
+    state_path = copied / "sampling" / "sampling-state.json"
+    raw_state = json.loads(state_path.read_text())
+    raw_state["checkpoint"] = modified.checkpoint.model_dump(mode="json")
+    raw_state["selection"]["checkpoint_digest"] = content_digest(raw_state["checkpoint"])
+    state_path.write_text(json.dumps(raw_state))
+    copied_input = load_retained_result(operator_case.workspace.root, copied)
+    sanitized = prepare_ablation(
+        operator_case.evidence,
+        experiment,
+        recorded.execution_plan,
+        settings,
+        retained_result=copied_input,
+        mode="proposal",
+        removal=ContextSelection(removed_context_ids=(chosen,)),
+    )
+    assert sentinel not in json.dumps(sanitized.report)
+    historical = sanitized.report["historical"]
+    assert historical["search_evidence"]["coarse_stop_reason"] == "unknown"
+    assert historical["reported_summary"] == {
+        "verification": "reported-unverified",
+        "status": "failed",
+        "stop_reason": "freshness-expired",
+    }
+    assert historical["snapshot_file_digests"] == dict(copied_input.snapshot_file_digests)
+    assert (
+        dict(copied_input.snapshot_file_digests)["result.json"]
+        != dict(saved.snapshot_file_digests)["result.json"]
+    )
+    assert tuple(operator_case.runner.calls) == calls_before
+    operator_case.assert_sources_unchanged()
+
+
+@pytest.mark.parametrize("operator_case", ["extra-assistant-context"], indirect=True)
+def test_published_refused_search_retains_refusal_in_proposal_without_confirmation(
+    operator_case: OperatorCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithrl.adapters.registry import decision_input_node_id
+    from ithrl.comparison.preparation import prepare_ablation
+    from ithrl.extraction import validate_extracted_case
+    from ithrl.mutation import ContextSelection
+    from ithrl.preparation import PreparationError
+    from ithrl.results.inspection import load_retained_result
+
+    session = validate_extracted_case(operator_case.evidence)
+    assert session is not None
+    assert operator_case.evidence.decision is not None
+    fixed = decision_input_node_id(
+        session,
+        operator_case.evidence.decision.selector,
+        operator_case.evidence.context,
+        records=session.records,
+    )
+    assert fixed is not None
+    runner = operator_case.runner
+    original_run = runner.run
+
+    async def stop_after_an_admitted_candidate(attempt: PreparedAttempt) -> RunResult:
+        admitted = [
+            old
+            for old in runner.calls
+            if old.phase == "search"
+            and old.arm == "candidate"
+            and old.candidate.removed_context_ids
+            and runner.planted_id not in old.candidate.removed_context_ids
+            and fixed not in old.candidate.removed_context_ids
+        ]
+        if (
+            attempt.phase == "search"
+            and attempt.arm == "candidate"
+            and admitted
+            and attempt.candidate.digest != admitted[-1].candidate.digest
+        ):
+            runner.calls.append(attempt)
+            raise RunnerError(
+                RunnerErrorCode.CONTRACT,
+                "Constructed refused search attempt.",
+                provider_acceptance_state=ProviderAcceptanceState.NOT_STARTED,
+                accounting=RunAccounting(process_outcome="exited", cleanup_outcome="verified"),
+            )
+        result = await original_run(attempt)
+        if fixed in attempt.candidate.removed_context_ids:
+            return result.model_copy(update={"final_text": _PRIVATE_RESPONSE})
+        return result
+
+    monkeypatch.setattr(runner, "run", stop_after_an_admitted_candidate)
+    stopped = _invoke(operator_case.command())
+    assert stopped.exit_code != ExitCode.SUCCESS
+    report = _json(stopped)
+    destination = Path(report["result_path"])
+    saved = load_retained_result(operator_case.workspace.root, destination)
+    assert saved.sampled is not None
+    assert saved.sampled.confirmation is None
+    assert saved.selection.removed_context_ids
+    assert any(not block.eligible for block in saved.sampled.checkpoint.blocks)
+    recorded = workflow.prepare_experiment(
+        operator_case.evidence,
+        experiment=operator_case.selection.experiment,
+        require_observed_match=False,
+        registry=operator_case.selection.registry,
+        safety_policy=operator_case.selection.safety_policy,
+        resource_limits=operator_case.selection.resource_limits,
+    )
+    calls_before = tuple(runner.calls)
+    result = prepare_ablation(
+        operator_case.evidence,
+        operator_case.selection.experiment,
+        recorded.execution_plan,
+        _comparison_authoring_settings(),
+        retained_result=saved,
+        mode="proposal",
+        removal=ContextSelection(removed_context_ids=(runner.planted_id,)),
+    )
+    historical = result.report["historical"]
+    assert result.report["baseline_mode"] == "proposal"
+    assert historical["confirmation_result"] == "not-run"
+    assert historical["search_evidence"]["eligibility_refusals"] == ["ineligible-exclusion"]
+    assert historical["search_evidence"]["error_categories"] == {"contract": 1}
+    assert historical["search_evidence"]["incomplete_blocks"] >= 1
+    assert historical["search_evidence"]["selection_search_stop_reason"] == "unknown"
+    assert historical["new_sample_credit"] == 0
+    assert tuple(runner.calls) == calls_before
+    with pytest.raises(PreparationError, match="retained-preservation-unproven"):
+        prepare_ablation(
+            operator_case.evidence,
+            operator_case.selection.experiment,
+            recorded.execution_plan,
+            _comparison_authoring_settings(),
+            retained_result=saved,
+            removal=ContextSelection(removed_context_ids=(runner.planted_id,)),
+        )
+    operator_case.assert_sources_unchanged()
+
+    copied = destination.with_name(destination.name + "-metadata")
+    shutil.copytree(destination, copied)
+    sentinel = "PRIVATE_SECRET_ERROR_CATEGORY"
+    raw = json.loads((copied / "result.json").read_text())
+
+    def replace_categories(value: Any) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                if key == "error_category" and item is not None:
+                    value[key] = sentinel
+                else:
+                    replace_categories(item)
+        elif isinstance(value, list):
+            for item in value:
+                replace_categories(item)
+
+    replace_categories(raw)
+    modified = SampledReductionEvidence.model_validate_json(json.dumps(raw))
+    (copied / "result.json").write_text(modified.model_dump_json())
+    state_path = copied / "sampling" / "sampling-state.json"
+    raw_state = json.loads(state_path.read_text())
+    assert raw_state["selection"] is None
+    raw_state["checkpoint"] = modified.checkpoint.model_dump(mode="json")
+    state_path.write_text(json.dumps(raw_state))
+    summary_path = copied / "summary.json"
+    summary = json.loads(summary_path.read_text())
+    summary.update(status="incomplete", stop_reason="user-interrupt")
+    summary_path.write_text(json.dumps(summary))
+    copied_input = load_retained_result(operator_case.workspace.root, copied)
+    sanitized = prepare_ablation(
+        operator_case.evidence,
+        operator_case.selection.experiment,
+        recorded.execution_plan,
+        _comparison_authoring_settings(),
+        mode="proposal",
+        retained_result=copied_input,
+        removal=ContextSelection(removed_context_ids=(runner.planted_id,)),
+    )
+    assert sentinel not in json.dumps(sanitized.report)
+    historical = sanitized.report["historical"]
+    assert historical["search_evidence"]["error_categories"] == {"unknown": 1}
+    assert historical["reported_summary"] == {
+        "verification": "reported-unverified",
+        "status": "incomplete",
+        "stop_reason": "user-interrupt",
+    }
+    assert historical["snapshot_file_digests"] == dict(copied_input.snapshot_file_digests)
+    assert tuple(runner.calls) == calls_before
     operator_case.assert_sources_unchanged()

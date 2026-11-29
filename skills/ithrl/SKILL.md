@@ -22,9 +22,10 @@ development builds. The agent using this skill need not be the harness that prod
 | What remains after a saved reduction, and what was tested? | `ithrl inspect retained CASE --result RESULT --format json` |
 | Which paragraphs are eligible for removal? | `ithrl inspect sections CASE --format json` |
 | Which captured tool output text can I inspect or select? | `ithrl inspect tool CASE --format json` |
-| Which context can be removed while preserving a decision? | Extract a case, then prepare a reduction |
+| Which context can be removed while preserving a decision? | Extract a case, then use `ithrl prepare shrink` |
 | Can a text append decrease the selected behavior's match rate? | Extract a case, then configure fuzzing |
-| Does restoring or removing this context change the selected behavior? | Extract a case, then configure `ithrl compare` |
+| Does removing this context degrade the selected behavior? | Extract a case, then use `ithrl prepare compare` |
+| Does another declared context change improve or degrade the behavior? | Extract a case, then configure `ithrl compare` |
 | What reference-price estimate follows from recorded token counts? | `ithrl cost --help` |
 
 Read the relevant section of [workflow references](references/workflows.md) for the selected task.
@@ -81,7 +82,10 @@ Operational errors are not behavioral losses. Interpret each workflow's evidence
   observations separate from fresh confirmation.
 - Comparison concerns the declared direction and complete intervention between two frozen
   contexts. It establishes neither a search result nor a unique historical cause. A second capture
-  may suggest an intervention but cannot replace the shared source for one arm.
+  may suggest an intervention but cannot replace the shared source for one arm. A retained-context
+  ablation is conditional on that baseline's existing omissions and edits. Keep a recorded
+  preserving reproducer distinct from a structural proposal; neither supplies fresh sample credit.
+  Failed calibration or inconclusive confirmation does not establish irrelevance or redundancy.
 - Passive inspection reports captured fields and their completeness, without establishing current
   resource state or compaction's causal effects.
 - Costs report the priced scope and missing usage or rate coverage. Byte reduction is not token or

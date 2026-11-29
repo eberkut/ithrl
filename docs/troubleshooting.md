@@ -79,7 +79,8 @@ from the refusal and private diagnostic.
 ## Preparing a reduction
 
 The [preparation procedure](reduction.md) exports a receipt and generates an experiment from your
-settings. `prepare` is offline; its returned inspection command runs bounded native dry-run probes.
+settings. `prepare shrink` is offline; its returned inspection command runs bounded native dry-run
+probes.
 
 | Error code | Next action |
 | --- | --- |
@@ -130,6 +131,23 @@ recovery.
 ## Comparison setup and resume
 
 The [comparison guide](comparison.md) covers context selection, native detection and execution.
+
+`prepare compare` performs offline authoring before that procedure. Its normal summary separates
+the baseline's recorded status, effective removal and prospective budget from actual execution.
+Preparation leaves current native admission unchecked and grants no execution authority.
+
+| Preparation error | Next action |
+| --- | --- |
+| `preparation-settings-required-or-invalid` | Supply the missing option names listed in the diagnostic, or correct invalid statistical values. Use a complete valid `--settings` file if preferred. |
+| `invalid-comparison-preparation-settings` | Correct the named missing fields or invalid values in the TOML file. Overrides apply after the file is valid; they cannot complete a partial file. Alternatively omit the file and supply all required options. |
+| `preparation-execution-input-conflict` | Use exactly one of `--profile` and `--preflight`. Supply `--experiment` only with a receipt. |
+| `recorded-experiment-mismatch` / `preparation-oracle-mismatch` | Prefer an existing comparison profile, or use the exact saved resolved experiment associated with the receipt. Do not reconstruct a missing predicate or relax identity checks. |
+| `retained-preservation-unproven` | Supply a compatible result with complete eligible preservation confirmation, or explicitly choose `--proposal` to prepare the saved selection without a preservation claim. |
+| `preparation-removal-required` | Select original record, section or span identifiers using `ithrl inspect`. |
+| `preparation-output-exists` | Choose a new absent output directory. Preparation never replaces an existing bundle. |
+| `preparation-atomic-publication-unsupported` | Publish on Linux with `renameat2(RENAME_NOREPLACE)` support in libc, the kernel and destination filesystem. Other platforms refuse before writing. |
+| `capability-profile-mismatch` / `preparation-profile-mismatch` during detection | Check the native installation and proxy/certificate environment against the source profile. Copilot SDK paths also bind capability identity. Acquire a fresh source profile with the intended target and native choices, then prepare a new bundle; preserve the old pinned inputs. See [native handoff](comparison.md#verify-the-native-handoff). |
+| `provider-call-budget` / `wall-time-budget` / `sampling-freshness-too-small` | Recalculate the prospective allowance for complete calibration and fresh confirmation, recorded attempt bounds, cleanup and pacing. Local overhead also needs time. |
 
 | Status or error | Next action |
 | --- | --- |

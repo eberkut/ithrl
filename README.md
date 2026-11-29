@@ -87,8 +87,9 @@ Choose a workflow for your debugging question:
 | Task | Command | Guide |
 | --- | --- | --- |
 | Create a case from a saved decision | `ithrl extract` | [Select a decision](https://github.com/eberkut/ithrl/blob/main/docs/native-runs.md#select-a-saved-decision) |
-| Find a smaller context that preserves the behavior | `ithrl prepare`, then `ithrl shrink` | [Context reduction](https://github.com/eberkut/ithrl/blob/main/docs/reduction.md) |
+| Find a smaller context that preserves the behavior | `ithrl prepare shrink`, then `ithrl shrink` | [Context reduction](https://github.com/eberkut/ithrl/blob/main/docs/reduction.md) |
 | Find text appends that decrease the target's match rate | `ithrl fuzz` | [Context fuzzing](https://github.com/eberkut/ithrl/blob/main/docs/fuzzing.md) |
+| Test a declared removal from original or retained context | `ithrl prepare compare`, then `ithrl compare` | [Prepare an ablation](https://github.com/eberkut/ithrl/blob/main/docs/comparison.md#prepare-a-declared-removal) |
 | Test a selected context change | `ithrl compare` | [Context comparison](https://github.com/eberkut/ithrl/blob/main/docs/comparison.md) |
 | Inspect saved context, compaction or results without model calls | `ithrl inspect` | [Results and privacy](https://github.com/eberkut/ithrl/blob/main/docs/results.md) |
 | Estimate costs from recorded or hypothetical token usage | `ithrl cost` | [Token-cost estimates](https://github.com/eberkut/ithrl/blob/main/docs/results.md#estimate-token-costs) |

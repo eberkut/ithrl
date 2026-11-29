@@ -62,6 +62,57 @@ def configuration() -> ComparisonConfiguration:
     )
 
 
+@pytest.mark.parametrize("graded", [False, True])
+def test_execution_projection_preserves_behavior_and_leaves_sampling_to_comparison(
+    graded: bool,
+) -> None:
+    from ithrl.behavior import FinalResponseTarget
+    from ithrl.comparison.contracts import project_comparison_experiment
+    from ithrl.experiment import (
+        NativeRunnerConfig,
+        SampledCalibrationPhase,
+        SampledConfirmationPhase,
+        SampledExperimentDefinition,
+        SamplingArmTarget,
+        StructuralOracleConfig,
+    )
+    from ithrl.grading.contracts import PatchGradingConfig
+
+    arm = SamplingArmTarget(required_valid=3, max_attempts=3)
+    source = SampledExperimentDefinition(
+        target=FinalResponseTarget(),
+        oracle=StructuralOracleConfig(protected_context_ids=("protected",)),
+        runner=NativeRunnerConfig(type="codex", required_capability_digest="a" * 64),
+        calibration=SampledCalibrationPhase(required_valid=7, minimum_matches=5, max_attempts=7),
+        reduction=SampledReductionPlan(
+            search=SampledSearchPhase(original=arm, candidate=arm),
+            confirmation=SampledConfirmationPhase(
+                original=arm, candidate=arm, one_sided_confidence=0.95
+            ),
+            margin=0.1,
+            freshness_seconds=3600,
+        ),
+        grading=PatchGradingConfig(
+            bundle_path="/private/task",
+            bundle_digest="b" * 64,
+            environment_path="/private/environment",
+            environment_digest="c" * 64,
+            implementation_digest="d" * 64,
+        )
+        if graded
+        else None,
+    )
+    projected = project_comparison_experiment(source)
+    assert projected.model_dump(exclude={"calibration", "reduction"}) == source.model_dump(
+        exclude={"calibration", "reduction"}
+    )
+    assert projected.reduction is None
+    assert projected.calibration == SampledCalibrationPhase(
+        required_valid=1, minimum_matches=1, max_attempts=1
+    )
+    assert projected.digest == project_comparison_experiment(projected).digest
+
+
 def binding(configuration: ComparisonConfiguration) -> BoundComparison:
     common = {
         "case_digest": "a" * 64,
