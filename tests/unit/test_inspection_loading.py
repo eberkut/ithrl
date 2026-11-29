@@ -8,7 +8,7 @@ import shutil
 import sqlite3
 import subprocess
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -413,7 +413,7 @@ def test_snapshot_entry_scan_stops_at_nine_and_closes_the_iterator(
             yield SimpleNamespace(name=str(index))
 
     @contextmanager
-    def scan(path: Path) -> Iterator[Iterator[SimpleNamespace]]:
+    def scan(path: Path) -> Generator[Iterator[SimpleNamespace]]:
         assert path == tmp_path
         try:
             yield entries()
