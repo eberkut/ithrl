@@ -6,7 +6,7 @@ import os
 import stat
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -22,6 +22,7 @@ from ithrl.comparison.contracts import (
     MAX_COMPARISON_RESULT_BYTES,
     BoundComparison,
     ComparisonOutcome,
+    ComparisonProgress,
 )
 from ithrl.context import content_digest
 from ithrl.execution import ExecutionPlanMetadata
@@ -124,10 +125,8 @@ class ComparisonEvidence(BaseModel):
 
     @property
     def binding(self) -> BoundComparison:
-        progress = self.state.comparison_progress
-        if progress is None:
-            raise ValueError("comparison evidence has no frozen pair")
-        return progress.binding
+        # validate_evidence requires comparison progress.
+        return cast(ComparisonProgress, self.state.comparison_progress).binding
 
     @property
     def calibration(self) -> SamplingBlockEvidence | None:
@@ -245,8 +244,6 @@ def validate_comparison_source(
                     ):
                         raise ValueError("comparison append differs from its source field")
                 elif isinstance(edit, ToolOutputTextSpanRemoval):
-                    if edit.context_id not in candidate.retained_context_ids:
-                        raise ValueError("comparison tool output text field is not retained")
                     evidence.validate_tool_output_text_span(edit)
                 else:
                     evidence.validate_text_sections(edit)
