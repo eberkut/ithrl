@@ -113,6 +113,135 @@ def test_dry_run_admits_pair_without_execution_or_storage(
     assert not (tmp_path / "case/.runs").exists()
 
 
+@pytest.mark.parametrize(
+    ("setting", "value", "option", "code"),
+    [
+        ("model", "private-model", None, "model-selection-native-only"),
+        ("reasoning_effort", "low", None, "reasoning-effort-native-only"),
+        ("provider", "private-provider", None, "provider-selection-native-only"),
+        (None, None, "--max-provider-calls-per-attempt", "provider-call-limit-native-only"),
+    ],
+)
+def test_fake_comparison_refuses_native_only_settings_before_storage(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str | None,
+    value: str | None,
+    option: str | None,
+    code: str,
+) -> None:
+    arguments = inputs(tmp_path)
+    if setting is not None:
+        config = tmp_path / "comparison.toml"
+        config.write_text(f'{setting} = "{value}"\n' + config.read_text())
+    if option is not None:
+        arguments += [option, "1"]
+    initialize = Mock(side_effect=AssertionError("refused settings opened observation storage"))
+    monkeypatch.setattr("ithrl.observations.ObservationStore.initialize", initialize)
+    result = CliRunner().invoke(app, [*arguments, "--dry-run"])
+    assert result.exit_code != 0, result.output
+    assert json.loads(result.stdout)["error_code"] == code
+    initialize.assert_not_called()
+    assert "private-model" not in result.output
+    assert "private-provider" not in result.output
+    assert not (tmp_path / "private").exists()
+    assert not (tmp_path / "case/.runs").exists()
+
+
+@pytest.mark.parametrize(
+    ("options", "code"),
+    [
+        (["--detect-capabilities", "--dry-run"], "conflicting-modes"),
+        (["--detect-capabilities", "--resume"], "conflicting-modes"),
+        (["--detect-capabilities", "--calibration-only"], "conflicting-modes"),
+        (["--resume", "--preparation", "absent.json"], "resume-input-conflict"),
+    ],
+)
+def test_conflicting_comparison_modes_refuse_before_loading_or_storage(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, options: list[str], code: str
+) -> None:
+    arguments = inputs(tmp_path)
+    load = Mock(side_effect=AssertionError("conflicting modes loaded a saved session"))
+    monkeypatch.setattr("ithrl.cli.compare.load_comparison_session", load)
+    result = CliRunner().invoke(app, [*arguments, *options])
+    assert result.exit_code != 0, result.output
+    assert json.loads(result.stdout)["error_code"] == code
+    load.assert_not_called()
+    assert not (tmp_path / "private").exists()
+    assert not (tmp_path / "case/.runs").exists()
+
+
+@pytest.mark.parametrize(
+    ("variant", "code"),
+    [
+        ("experiment", "profile-experiment-conflict"),
+        ("provider-cap", "profile-provider-call-limit-mismatch"),
+        ("configuration", "profile-input-mismatch"),
+    ],
+)
+def test_saved_profile_refuses_conflicting_inputs_without_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variant: str, code: str
+) -> None:
+    arguments = inputs(tmp_path)
+    profile_path = tmp_path / "profile.json"
+    detected = CliRunner().invoke(
+        app, [*arguments, "--detect-capabilities", "--profile", str(profile_path)]
+    )
+    assert detected.exit_code == 0, detected.output
+    before = profile_path.read_bytes()
+    arguments += ["--profile", str(profile_path), "--dry-run"]
+    if variant == "experiment":
+        arguments += ["--experiment", str(tmp_path / "absent.toml")]
+    elif variant == "provider-cap":
+        arguments += ["--max-provider-calls-per-attempt", "1"]
+    else:
+        config = tmp_path / "comparison.toml"
+        config.write_text(config.read_text().replace("seed = 1", "seed = 2"))
+    dispatch = Mock(side_effect=AssertionError("conflicting profile dispatched an attempt"))
+    monkeypatch.setattr("ithrl.runner.FakeRunner.run", dispatch)
+    result = CliRunner().invoke(app, arguments)
+    assert result.exit_code != 0, result.output
+    assert json.loads(result.stdout)["error_code"] == code
+    dispatch.assert_not_called()
+    assert profile_path.read_bytes() == before
+    assert not (tmp_path / "private").exists()
+
+
+@pytest.mark.parametrize(
+    ("option", "value", "code"),
+    [
+        ("--config", "absent.toml", "resume-input-conflict"),
+        ("--max-provider-calls-per-attempt", "1", "profile-provider-call-limit-mismatch"),
+    ],
+)
+def test_resume_refuses_new_inputs_before_opening_saved_store(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, option: str, value: str, code: str
+) -> None:
+    completed = CliRunner().invoke(app, [*inputs(tmp_path), "--calibration-only"])
+    assert completed.exit_code == 0, completed.output
+    run = Path(json.loads(completed.stdout)["run_state_path"])
+    before = (run / "sampled-state.json").read_bytes()
+    initialize = Mock(side_effect=AssertionError("resume conflict opened observation storage"))
+    monkeypatch.setattr("ithrl.observations.ObservationStore.__init__", initialize)
+    result = CliRunner().invoke(
+        app, ["compare", str(run), "--resume", option, value, "--format", "json"]
+    )
+    assert result.exit_code != 0, result.output
+    assert json.loads(result.stdout)["error_code"] == code
+    initialize.assert_not_called()
+    assert (run / "sampled-state.json").read_bytes() == before
+
+
+def test_missing_comparison_configuration_refuses_without_storage(tmp_path: Path) -> None:
+    arguments = inputs(tmp_path)
+    index = arguments.index("--config")
+    del arguments[index : index + 2]
+    result = CliRunner().invoke(app, arguments)
+    assert result.exit_code != 0, result.output
+    assert json.loads(result.stdout)["error_code"] == "comparison-configuration-required"
+    assert not (tmp_path / "private").exists()
+
+
 def test_provider_free_default_store_stays_in_isolated_application_data(tmp_path: Path) -> None:
     data_home = Path(os.environ["XDG_DATA_HOME"])
     # Fail before execution if the suite's default-storage boundary is absent.
@@ -385,6 +514,11 @@ def test_native_without_profile_requests_explicit_detection_without_probing(
         pytest.fail("unacknowledged invocation probed a native runtime")
 
     monkeypatch.setattr("ithrl.cli.native.native_selection", forbidden)
+    missing_workspace = args.copy()
+    index = missing_workspace.index("--original-workspace")
+    del missing_workspace[index : index + 2]
+    refused_workspace = CliRunner().invoke(app, [*missing_workspace, "--dry-run"])
+    assert json.loads(refused_workspace.stdout)["error_code"] == "original-workspace-required"
     result = CliRunner().invoke(app, [*args, "--dry-run"])
     assert result.exit_code == 0, result.output
     report = json.loads(result.stdout)
@@ -1176,6 +1310,28 @@ def test_conflicting_result_recovery_preserves_the_file_and_does_not_replay(
     )
     assert recovered.exit_code == 0, recovered.output
     assert json.loads(recovered.stdout)["status"] == "confirmed-improvement"
+
+
+def test_resume_refuses_a_valid_result_from_another_run_without_replaying(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    arguments = inputs(tmp_path, objective="degradation")
+    first = CliRunner().invoke(app, arguments)
+    second = CliRunner().invoke(app, arguments)
+    first_report, second_report = json.loads(first.stdout), json.loads(second.stdout)
+    assert first_report["status"] == second_report["status"] == "calibration-failed"
+    destination = Path(second_report["result_path"])
+    foreign = Path(first_report["result_path"]).read_bytes()
+    destination.write_bytes(foreign)
+    dispatch = Mock(side_effect=AssertionError("conflicting saved result dispatched an attempt"))
+    monkeypatch.setattr("ithrl.runner.FakeRunner.run", dispatch)
+    resumed = CliRunner().invoke(
+        app, ["compare", second_report["run_state_path"], "--resume", "--format", "json"]
+    )
+    assert resumed.exit_code != 0, resumed.output
+    assert json.loads(resumed.stdout)["error_code"] == "result-destination-conflict"
+    assert destination.read_bytes() == foreign
+    dispatch.assert_not_called()
 
 
 def test_missing_comparison_progress_refuses_before_store_or_native_preparation(

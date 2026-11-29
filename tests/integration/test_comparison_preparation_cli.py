@@ -311,6 +311,26 @@ def saved_native_handoff(command: list[str], profile: ComparisonProfile) -> list
 
 
 @linux_publication
+def test_saved_native_handoff_requires_execution_acknowledgement_before_detection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, _, command, profile = native_handoff(tmp_path, monkeypatch)
+    command = saved_native_handoff(command, profile)
+    command.remove("--acknowledge-model-execution")
+    monkeypatch.setattr("ithrl.cli.native.native_selection", forbidden)
+    result = CliRunner().invoke(app, [*command, "--format", "json"])
+    assert result.exit_code != 0, result.output
+    assert json.loads(result.stdout)["error_code"] == "model-execution-not-acknowledged"
+    inspected = CliRunner().invoke(app, [*command, "--dry-run", "--format", "json"])
+    assert inspected.exit_code == 0, inspected.output
+    report = json.loads(inspected.stdout)
+    assert report["capability_source"] == "saved-detection"
+    assert report["harness_started"] is False
+    assert "--acknowledge-model-execution" in shlex.split(report["next_command"])
+    assert not (profile.case_path / ".runs").exists()
+
+
+@linux_publication
 def test_original_preparation_is_private_exact_and_offline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1018,7 +1038,8 @@ def test_tampered_generated_file_refuses_before_preflight(
 
 
 @linux_publication
-def test_reusable_settings_accept_explicit_overrides(tmp_path: Path) -> None:
+@pytest.mark.parametrize("variant", ["overrides", "malformed", "timeout-mismatch"])
+def test_reusable_settings_validate_before_explicit_overrides(tmp_path: Path, variant: str) -> None:
     source = inputs(tmp_path)
     prepared = tmp_path / "first"
     prepare(source, prepared)
@@ -1028,6 +1049,12 @@ def test_reusable_settings_accept_explicit_overrides(tmp_path: Path) -> None:
     start = source_text.index('["reference"]')
     end = source_text.index('["calibration"]')
     source_text = source_text[:start] + source_text[end:]
+    if variant == "malformed":
+        source_text = "[private-invalid-settings"
+    elif variant == "timeout-mismatch":
+        source_text = source_text.replace(
+            '"attempt_timeout_seconds" = 1', '"attempt_timeout_seconds" = 2'
+        )
     settings.write_text(
         source_text.replace('"kind" = "comparison"', '"kind" = "comparison-preparation"')
     )
@@ -1049,6 +1076,17 @@ def test_reusable_settings_accept_explicit_overrides(tmp_path: Path) -> None:
             "json",
         ],
     )
+    if variant != "overrides":
+        assert result.exit_code == ExitCode.USAGE, result.output
+        expected = (
+            "invalid-comparison-preparation-settings"
+            if variant == "malformed"
+            else "preparation-attempt-timeout-mismatch"
+        )
+        assert json.loads(result.stdout)["error_code"] == expected
+        assert not output.exists()
+        assert "private-invalid-settings" not in result.output
+        return
     assert result.exit_code == 0, result.output
     override = load_comparison_configuration(output / "comparison.toml")
     assert override == configuration.model_copy(update={"seed": 2, "objective": "repair"})
@@ -1516,6 +1554,125 @@ def test_preparation_report_requires_an_integer_schema(tmp_path: Path, schema: o
     raw["schema_version"] = schema
     with pytest.raises(ValueError, match="integer 1"):
         ComparisonPreparationReport.model_validate_json(json.dumps(raw))
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("case_path", "relative/case", "absolute without traversal"),
+        ("original_workspace", "/private/../workspace", "absolute without traversal"),
+        ("generated_file_digests", {"comparison.toml": "a" * 64}, "both generated"),
+        ("input_file_digests", {f"input-{i}": "a" * 64 for i in range(65)}, "count exceeds"),
+    ],
+)
+@linux_publication
+def test_preparation_report_rejects_unsafe_paths_and_incomplete_file_bindings(
+    tmp_path: Path, field: str, value: object, message: str
+) -> None:
+    source = inputs(tmp_path)
+    output = tmp_path / "ablation"
+    prepare(source, output)
+    path = output / "ablation.json"
+    raw = json.loads(path.read_text())
+    raw[field] = value
+    path.write_text(json.dumps(raw))
+    with pytest.raises(ValueError, match=message):
+        ComparisonPreparationReport.model_validate_json(json.dumps(raw))
+    with pytest.raises(PreparationError, match="preparation-report-invalid"):
+        load_preparation_report(path)
+
+
+@pytest.mark.parametrize("input_kind", ["profile", "selection", "settings"])
+def test_hardlinked_preparation_inputs_refuse_without_publication(
+    tmp_path: Path, input_kind: str
+) -> None:
+    source = inputs(tmp_path)
+    output = tmp_path / "ablation"
+    command = arguments(source, output)
+    if input_kind == "profile":
+        path = source.source_profile
+    elif input_kind == "selection":
+        path = tmp_path / "selection.json"
+        path.write_text(
+            ContextSelection(removed_context_ids=(source.retained_omission,)).model_dump_json()
+        )
+        command[command.index("--baseline") + 1] = "retained"
+        command += ["--selection", str(path)]
+    else:
+        path = tmp_path / "settings.toml"
+        path.write_text("private-invalid-settings")
+        command += ["--settings", str(path)]
+    path.chmod(0o600)
+    before = path.read_bytes()
+    alias = tmp_path / "linked-input"
+    os.link(path, alias)
+    result = CliRunner().invoke(app, command)
+    assert result.exit_code == ExitCode.USAGE, result.output
+    assert json.loads(result.stdout)["error_code"] == "preparation-input-unsafe"
+    assert not output.exists()
+    assert path.read_bytes() == alias.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("variant", "code"),
+    [
+        ("execution", "preparation-execution-input-conflict"),
+        ("original-baseline", "preparation-baseline-conflict"),
+        ("retained-baseline", "preparation-retained-input-required"),
+        ("missing-removal", "preparation-removal-required"),
+        ("section-span", "preparation-removal-conflict"),
+        ("multiple-fields", "preparation-multiple-text-fields"),
+        ("duplicate-section", "preparation-section-invalid"),
+        ("recorded-workspace", "preparation-workspace-mismatch"),
+        ("profile-case", "preparation-profile-case-mismatch"),
+        ("workspace-traversal", "preparation-workspace-invalid"),
+    ],
+)
+def test_authoring_conflicts_refuse_without_changing_the_source_profile(
+    tmp_path: Path, variant: str, code: str
+) -> None:
+    source = inputs(tmp_path)
+    output = tmp_path / "ablation"
+    command = arguments(source, output)
+    if variant == "execution":
+        command += ["--preflight", str(tmp_path / "absent.json")]
+    elif variant == "original-baseline":
+        command += ["--proposal"]
+    elif variant == "retained-baseline":
+        command[command.index("--baseline") + 1] = "retained"
+    elif variant == "profile-case":
+        profile = load_comparison_profile(source.source_profile).model_copy(
+            update={"case_path": tmp_path / "other-case"}
+        )
+        source.source_profile.write_text(profile.model_dump_json())
+    elif variant == "workspace-traversal":
+        command[command.index("--original-workspace") + 1] = str(source.original / "..")
+    elif variant == "recorded-workspace":
+        profile = load_comparison_profile(source.source_profile).model_copy(
+            update={"original_workspace": source.original}
+        )
+        source.source_profile.write_text(profile.model_dump_json())
+        other = tmp_path / "other-original"
+        other.mkdir(mode=0o700)
+        command[command.index("--original-workspace") + 1] = str(other)
+    else:
+        index = command.index("--remove")
+        del command[index : index + 2]
+        if variant == "section-span":
+            command += ["--section", "private:0:section", "--span", "private:0:1"]
+        elif variant == "multiple-fields":
+            command += ["--section", "private:0:section", "--section", "private:1:section"]
+        elif variant == "duplicate-section":
+            catalog = source.workspace.load().text_sections()[0]
+            selector = f"{catalog.context_id}:{catalog.content_index}:{catalog.sections[0].id}"
+            command += ["--section", selector, "--section", selector]
+    before = source.source_profile.read_bytes()
+    result = CliRunner().invoke(app, command)
+    assert result.exit_code == ExitCode.USAGE, result.output
+    assert json.loads(result.stdout)["error_code"] == code
+    assert source.source_profile.read_bytes() == before
+    assert "private:0:section" not in result.output
+    assert not output.exists()
 
 
 @pytest.mark.parametrize(

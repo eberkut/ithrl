@@ -13,6 +13,7 @@ import pytest
 import ithrl.observations as observations_module
 import ithrl.sampling as sampling_module
 from ithrl.case import CaseEvidence
+from ithrl.comparison.engine import comparison_block_plan
 from ithrl.execution import CapabilityProfile, ResourceLimits, SafetyPolicy
 from ithrl.experiment import (
     ExperimentDefinition,
@@ -29,6 +30,7 @@ from ithrl.measurement import RunnerExecutionError, observe_once
 from ithrl.mutation import MutationError, TextMutation
 from ithrl.observations import (
     Observation,
+    ObservationArm,
     ObservationRole,
     ObservationStore,
     SamplingBlockPlan,
@@ -55,6 +57,7 @@ from ithrl.sampling import collect_sampling_block
 from ithrl.synthetic import extract_inference
 from ithrl.tool_output_text import describe_tool_output_text
 from ithrl.workflow import PreparedExperiment, prepare_experiment
+from native_support.comparison import _fixture as comparison_fixture
 
 FIXTURE = Path(__file__).parents[1] / "fixtures/synthetic-trace.json"
 _PROVIDER = "synthetic-provider"
@@ -404,6 +407,43 @@ def test_tool_span_is_refused_outside_comparison_before_dispatch(tmp_path: Path)
     assert state.blocks == ()
 
 
+@pytest.mark.parametrize("extra", ["mutation", "removals"])
+def test_comparison_refuses_edits_outside_its_frozen_selections(tmp_path: Path, extra: str) -> None:
+    fixture = comparison_fixture(tmp_path)
+    now = datetime.now(UTC)
+    plan = comparison_block_plan(
+        run_id="direct-comparison",
+        binding=fixture.admission.binding,
+        identity=fixture.prepared.identity,
+        role="calibration",
+        frozen_at=now,
+        provider_calls_per_attempt=0,
+    )
+
+    with pytest.raises((MutationError, ValueError), match="frozen context selections"):
+        asyncio.run(
+            collect_sampling_block(
+                evidence=fixture.evidence,
+                original=fixture.prepared,
+                candidate=fixture.prepared,
+                removed_context_ids=fixture.configuration.reference.removed_context_ids
+                if extra == "removals"
+                else (),
+                mutation=TextMutation() if extra == "mutation" else None,
+                plan=plan,
+                state_file=fixture.state,
+                store=fixture.store,
+                clock=lambda: now,
+            )
+        )
+
+    assert fixture.runner.attempts == []
+    with fixture.state.acquire_lock(fixture.store):
+        state = fixture.state.load(fixture.store)
+    assert state.blocks == ()
+    assert state.pending is None
+
+
 def test_collects_seeded_two_arm_block_and_skips_finished_arm_slots(tmp_path: Path) -> None:
     now = datetime.now(UTC)
     case, prepared, runner, removed = _prepared(tmp_path, outcomes=(True, False, True))
@@ -459,6 +499,20 @@ def test_saved_interruption_resumes_without_replaying_and_reconciles(
     with state_file.acquire_lock(store):
         assert state_file.load(store).pending is None
 
+    changed = _plan(
+        case,
+        prepared,
+        removed,
+        now=now,
+        required_valid=2,
+        max_attempts=2,
+        seed=5,
+        block_id="different-block",
+    )
+    with pytest.raises(ValueError, match="exact frozen block"):
+        asyncio.run(_collect(case, prepared, removed, changed, state_file, store, clock))
+    assert len(runner.calls) == 1
+
     monkeypatch.setattr(sampling_module, "observe_once", observe_once)
     resumed = asyncio.run(_collect(case, prepared, removed, plan, state_file, store, clock))
 
@@ -512,6 +566,24 @@ def test_unrecorded_reserved_dispatch_stays_charged_and_is_not_replayed(
     assert first.usage.pending_provider_calls == plan.provider_calls_per_attempt
     assert second.usage.pending_runner_seconds > 0
 
+    changed = _plan(
+        case,
+        prepared,
+        removed,
+        now=now,
+        required_valid=1,
+        max_attempts=1,
+        seed=2,
+        block_id="different-block",
+    )
+    with pytest.raises(ValueError, match="exact frozen block"):
+        asyncio.run(
+            _collect(case, prepared, removed, changed, state_file, store, MutableClock(now))
+        )
+    with state_file.acquire_lock(store):
+        assert state_file.load(store).pending is not None
+    assert runner.calls == []
+
 
 def test_safe_preaccept_failure_requires_independence_evidence_to_replace(
     tmp_path: Path,
@@ -549,6 +621,73 @@ def test_safe_preaccept_failure_requires_independence_evidence_to_replace(
     excluded = next(item for item in result.evidence.attempts if not item.observation.valid)
     assert excluded.replaceable
     assert excluded.independence_evidence_digest == "a" * 64
+
+
+@pytest.mark.parametrize("digest", ["a" * 63, "g" * 64])
+def test_invalid_independence_digest_preserves_pending_observation_for_verified_resume(
+    tmp_path: Path, digest: str
+) -> None:
+    now = datetime.now(UTC)
+    case, prepared, runner, removed = _prepared(
+        tmp_path, outcomes=(RunnerErrorCode.STARTUP, True, True), max_attempts=2
+    )
+    state_file, store = _run_state(tmp_path, case, prepared, now=now)
+    plan = _plan(case, prepared, removed, now=now, required_valid=1, max_attempts=2, seed=9)
+    clock = MutableClock(now)
+
+    def invalid_verifier(_observation: Observation) -> str:
+        return digest
+
+    def valid_verifier(_observation: Observation) -> str:
+        return "a" * 64
+
+    with pytest.raises(ValueError, match="invalid evidence digest"):
+        asyncio.run(
+            _collect(
+                case,
+                prepared,
+                removed,
+                plan,
+                state_file,
+                store,
+                clock,
+                verify_independence=invalid_verifier,
+            )
+        )
+
+    with state_file.acquire_lock(store):
+        pending = state_file.load(store).pending
+        assert pending is not None
+        saved = store.get_attempt(
+            prepared.identity,
+            candidate_digest=plan.original_candidate_digest
+            if pending.arm == "baseline"
+            else plan.candidate_digest,
+            role=ObservationRole.SEARCH,
+            arm=ObservationArm(pending.arm),
+            attempt=pending.attempt,
+        )
+    assert saved is not None
+    assert not saved.valid
+    assert len(runner.calls) == 1
+
+    resumed = asyncio.run(
+        _collect(
+            case,
+            prepared,
+            removed,
+            plan,
+            state_file,
+            store,
+            clock,
+            verify_independence=valid_verifier,
+        )
+    )
+
+    assert resumed.complete
+    assert resumed.evidence.attempts[0].observation == saved
+    assert resumed.evidence.attempts[0].independence_evidence_digest == "a" * 64
+    assert len(runner.calls) == 3
 
 
 def test_safe_preaccept_failure_without_verifier_refuses_replacement(tmp_path: Path) -> None:
@@ -1051,6 +1190,9 @@ def test_archived_partial_cannot_redraw_search_but_permits_fresh_confirmation(
     with state_file.acquire_lock(store):
         state_file.archive_block(store)
     monkeypatch.setattr(sampling_module, "observe_once", original_observe)
+    with pytest.raises(ValueError, match="archived sampling blocks cannot be collected again"):
+        asyncio.run(_collect(case, prepared, removed, plan, state_file, store, clock))
+    assert len(runner.calls) == 1
     redraw = _plan(
         case,
         prepared,

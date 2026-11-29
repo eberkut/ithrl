@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -30,6 +31,7 @@ from ithrl.experiment import (
     SampledCalibrationPhase,
     SampledExperimentDefinition,
 )
+from ithrl.measurement import RunnerExecutionError, observe_once
 from ithrl.observations import (
     ObservationArm,
     ObservationOutcome,
@@ -697,6 +699,142 @@ def test_unrecorded_attempt_blocks_automatic_resume(
     assert runner.calls == 1
 
 
+def test_unobserved_runner_error_preserves_reservation_and_refuses_automatic_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case, prepared, runner = _prepared(
+        tmp_path, outcomes=(True,), required_valid=1, minimum_matches=1, max_attempts=1
+    )
+    store = ObservationStore(tmp_path / "observations.sqlite")
+
+    no_observation = AsyncMock(
+        side_effect=RunnerExecutionError("observation unavailable", attempt_started=True)
+    )
+    monkeypatch.setattr(calibration_module, "observe_once", no_observation)
+    with pytest.raises(CalibrationInFlightError, match="without a saved observation"):
+        run_sampled_calibration(evidence=case, prepared=prepared, store=store)
+    marker = calibration_module._inflight_path(store)
+    reservation = marker.read_bytes()
+
+    with pytest.raises(CalibrationInFlightError, match="without a saved observation"):
+        run_sampled_calibration(evidence=case, prepared=prepared, store=store)
+
+    no_observation.assert_awaited_once()
+    assert marker.read_bytes() == reservation
+    assert runner.calls == 0
+    assert (
+        store.list_compatible(
+            prepared.identity,
+            candidate_digest=prepare_candidate(case, prepared.execution_plan).digest,
+            role=ObservationRole.CALIBRATION,
+            arm=ObservationArm.BASELINE,
+        )
+        == ()
+    )
+
+
+def test_reservation_collision_preserves_existing_marker(tmp_path: Path) -> None:
+    case, prepared, _runner = _prepared(
+        tmp_path, outcomes=(), required_valid=1, minimum_matches=1, max_attempts=1
+    )
+    store = ObservationStore(tmp_path / "observations.sqlite")
+    store.initialize()
+    reservation = calibration_module._InFlightAttempt(
+        identity=prepared.identity,
+        candidate_digest=prepare_candidate(case, prepared.execution_plan).digest,
+        attempt=1,
+    )
+    calibration_module._reserve_attempt(store, reservation)
+    marker = calibration_module._inflight_path(store)
+    original = marker.read_bytes()
+
+    with pytest.raises(CalibrationInFlightError, match="unresolved"):
+        calibration_module._reserve_attempt(store, reservation)
+
+    assert marker.read_bytes() == original
+
+
+def test_symlink_marker_refusal_preserves_target(tmp_path: Path) -> None:
+    store = ObservationStore(tmp_path / "observations.sqlite")
+    store.initialize()
+    target = tmp_path / "private-marker"
+    target.write_bytes(b"private unresolved evidence")
+    target.chmod(0o600)
+    marker = calibration_module._inflight_path(store)
+    marker.symlink_to(target)
+
+    with pytest.raises(CalibrationInFlightError, match="unavailable"):
+        calibration_module._read_inflight(store)
+
+    assert marker.is_symlink()
+    assert target.read_bytes() == b"private unresolved evidence"
+
+
+@pytest.mark.parametrize(
+    ("max_attempts", "message"),
+    [
+        (1, "exceed or break"),
+        (2, "after a complete sample block"),
+    ],
+)
+def test_calibration_refuses_store_sequences_beyond_its_stopping_rule(
+    tmp_path: Path,
+    max_attempts: int,
+    message: str,
+) -> None:
+    case, prepared, runner = _prepared(
+        tmp_path,
+        outcomes=(True, True),
+        required_valid=1,
+        minimum_matches=1,
+        max_attempts=max_attempts,
+    )
+    store = ObservationStore(tmp_path / "observations.sqlite")
+    candidate = prepare_candidate(case, prepared.execution_plan)
+
+    # The shared measurement API may have been used outside calibration. Its durable rows
+    # remain valid evidence, but cannot bypass calibration's earlier stopping decision.
+    async def record_external_attempts() -> None:
+        for _ in range(2):
+            await observe_once(
+                runner=runner,
+                identity=prepared.identity,
+                store=store,
+                attempt=PreparedAttempt(
+                    evidence=case,
+                    candidate=candidate,
+                    target=prepared.experiment.target,
+                    execution_plan=prepared.execution_plan,
+                    safety_policy=prepared.safety_policy,
+                    resource_limits=prepared.resource_limits,
+                    phase="calibration",
+                    arm="baseline",
+                ),
+            )
+
+    asyncio.run(record_external_attempts())
+    observations = store.list_compatible(
+        prepared.identity,
+        candidate_digest=candidate.digest,
+        role=ObservationRole.CALIBRATION,
+        arm=ObservationArm.BASELINE,
+    )
+    with pytest.raises(ValueError, match=message):
+        run_sampled_calibration(evidence=case, prepared=prepared, store=store)
+
+    assert runner.calls == 2
+    assert (
+        store.list_compatible(
+            prepared.identity,
+            candidate_digest=candidate.digest,
+            role=ObservationRole.CALIBRATION,
+            arm=ObservationArm.BASELINE,
+        )
+        == observations
+    )
+    assert not calibration_module._inflight_path(store).exists()
+
+
 def test_committed_attempt_with_stale_marker_is_reconciled_without_rerun(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -747,6 +885,44 @@ def test_calibration_snapshot_rejects_claimed_outcome_not_supported_by_rows(tmp_
             store=store,
             result=forged,
         )
+
+
+@pytest.mark.parametrize("mismatch", ["workspace", "observations"])
+def test_calibration_snapshot_refuses_mismatched_case_or_observation_prefix(
+    tmp_path: Path, mismatch: str
+) -> None:
+    case, prepared, runner = _prepared(
+        tmp_path, outcomes=(True,), required_valid=1, minimum_matches=1, max_attempts=1
+    )
+    store = ObservationStore(tmp_path / "observations.sqlite")
+    result = run_sampled_calibration(evidence=case, prepared=prepared, store=store)
+    workspace = CaseWorkspace(tmp_path / "case")
+    if mismatch == "workspace":
+        workspace = CaseWorkspace.create(
+            tmp_path / "other-case",
+            manifest=case.manifest.model_copy(update={"captured_at": "2026-09-02T10:00:00+00:00"}),
+            request=case.request,
+            nodes=case.context.nodes,
+            default_experiment=case.default_experiment,
+            decision=case.decision,
+        )
+        assert workspace.load().digest != case.digest
+        message = "case does not match its workspace"
+    else:
+        result = SampledCalibrationResult(result.outcome, result.stop_reason, ())
+        message = "observations changed"
+
+    with pytest.raises(ValueError, match=message):
+        save_sampled_calibration_result(
+            workspace=workspace,
+            evidence=case,
+            prepared=prepared,
+            store=store,
+            result=result,
+        )
+
+    assert not (workspace.root / "results").exists()
+    assert runner.calls == 1
 
 
 def test_sampled_calibration_persists_a_private_versioned_snapshot(tmp_path: Path) -> None:

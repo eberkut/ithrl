@@ -162,6 +162,7 @@ def test_human_section_search_shows_limits_and_additional_byte_result(
         max_fine_comparisons=2,
         minimum_removed_utf8_bytes=64,
         require_criterion_for_confirmation=True,
+        stop_when_no_retained_fields=True,
         coarse_search_stopped=coarse_stopped,
         additional_removed_utf8_bytes=80 if coarse_stopped else 0,
         additional_reduction_result="criterion-met" if coarse_stopped else "not-assessed",
@@ -170,6 +171,7 @@ def test_human_section_search_shows_limits_and_additional_byte_result(
     human = capsys.readouterr().out
     assert "section-search comparison limits: 1 coarse; 2 fine" in human
     assert "confirmation requires the additional reduction criterion" in human
+    assert "coarse search stops when no selected fine-search fields remain" in human
     if coarse_stopped:
         assert "additional editable UTF-8 bytes removed: 80" in human
         assert "additional reduction criterion: criterion-met; minimum 64 bytes" in human
@@ -210,6 +212,109 @@ def test_human_section_search_shows_limits_and_additional_byte_result(
 def test_output_rejects_contradictory_claims(changes: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         _report(**changes)
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        (
+            {
+                "status": "running",
+                "provider_call_accounting": "accounted",
+                "provider_calls": 0,
+                "attempts_used": 21,
+            },
+            "attempt count exceeds the run bound",
+        ),
+        (
+            {"section_search_enabled": True, "max_coarse_comparisons": None},
+            "section search requires frozen stage ceilings and byte criterion",
+        ),
+        (
+            {
+                "section_search_enabled": True,
+                "coarse_comparisons_used": 2,
+                "candidate_comparisons_used": 2,
+            },
+            "section search counts must match admitted stage comparisons",
+        ),
+        (
+            {
+                "section_search_enabled": True,
+                "candidate_comparisons_used": 1,
+            },
+            "section search counts must match admitted stage comparisons",
+        ),
+        (
+            {
+                "section_search_enabled": True,
+                "additional_removed_utf8_bytes": 64,
+                "additional_reduction_result": "criterion-met",
+            },
+            "a met byte criterion requires a frozen coarse baseline and removal",
+        ),
+        (
+            {
+                "section_search_enabled": True,
+                "coarse_search_stopped": True,
+                "additional_removed_utf8_bytes": 63,
+                "additional_reduction_result": "criterion-met",
+            },
+            "a met byte criterion requires a frozen coarse baseline and removal",
+        ),
+        (
+            {
+                "status": "running",
+                "provider_call_accounting": "accounted",
+                "provider_calls": 21,
+                "actual_provider_calls": 21,
+                "charged_provider_calls": 21,
+                "max_provider_calls_per_attempt": 2,
+                "attempts_used": 20,
+            },
+            "charged provider calls exceed the run bound",
+        ),
+        (
+            {
+                "confirmation_difference": 0.0,
+                "confirmation_lower_bound": -0.2,
+                "confirmation_upper_bound": 0.2,
+            },
+            "fresh confirmation interval requires actual arm counts",
+        ),
+    ],
+)
+def test_output_rejects_inconsistent_bounds_and_section_results(
+    changes: dict[str, object], message: str
+) -> None:
+    data = {
+        "max_coarse_comparisons": 1,
+        "max_fine_comparisons": 2,
+        "minimum_removed_utf8_bytes": 64,
+        **changes,
+    }
+    with pytest.raises(ValidationError, match=message):
+        _report(**data)
+
+
+@pytest.mark.parametrize(
+    ("changes", "diagnostic"),
+    [
+        ({"runner_error_category": "preparation"}, "preparation"),
+        ({"runner_error_reason_code": "configuration-changed"}, "configuration-changed"),
+    ],
+)
+def test_human_runner_diagnostic_omits_missing_components(
+    capsys: pytest.CaptureFixture[str], changes: dict[str, object], diagnostic: str
+) -> None:
+    report = _report(status="refused", **changes)
+    render_sampled_reduction(report, OutputFormat.HUMAN)
+    human = capsys.readouterr()
+    assert human.err == ""
+    diagnostic_line = next(
+        line for line in human.out.splitlines() if line.startswith("  last runner error:")
+    )
+    assert diagnostic_line == f"  last runner error: {diagnostic}"
 
 
 @pytest.mark.parametrize(
@@ -366,3 +471,29 @@ def test_fresh_confirmation_rejects_partial_arm_or_interval_metadata(
 ) -> None:
     with pytest.raises(ValidationError):
         _report(**changes)
+
+
+@pytest.mark.parametrize(("valid", "eligibility"), [(2, "eligible"), (3, "refused")])
+def test_fresh_confirmation_interval_requires_complete_eligible_arms(
+    valid: int, eligibility: str
+) -> None:
+    counts = {
+        "dispatched": valid,
+        "valid": valid,
+        "matches": valid,
+        "no_matches": 0,
+        "invalid_observations": 0,
+        "runner_errors": 0,
+    }
+    with pytest.raises(ValidationError, match="interval requires complete eligible samples"):
+        _report(
+            status="inconclusive",
+            phase="finished",
+            confirmation_result="inconclusive",
+            evidence_eligibility=eligibility,
+            confirmation_original=counts,
+            confirmation_candidate=counts,
+            confirmation_difference=0.0,
+            confirmation_lower_bound=-0.2,
+            confirmation_upper_bound=0.2,
+        )

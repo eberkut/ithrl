@@ -11,8 +11,10 @@ import pytest
 from ithrl.adapters._jsonl import JsonlDocument, read_jsonl
 from ithrl.adapters.contracts import ParsingLimits, SourceFacts
 from ithrl.adapters.copilot import PARSER
+from ithrl.adapters.copilot import context as copilot_context
 from ithrl.adapters.copilot.context import compile_context
 from ithrl.adapters.copilot.decisions import _shell_actions, enumerate_decisions
+from ithrl.adapters.errors import AdapterError, AdapterErrorCode
 from ithrl.behavior import FinalResponseTarget, ShellActionTarget
 from ithrl.context import JsonValue, content_digest
 
@@ -275,3 +277,60 @@ def test_context_preserves_tool_request_start_and_completion_dependencies() -> N
     assert by_line[16].kind == "skill.invoked"
     assert not by_line[17].mutable
     assert by_line[17].kind == "fixture.unknown_event"
+
+
+@pytest.mark.parametrize("overrun", [0, 1], ids=["at-limit", "one-beyond"])
+def test_context_compilation_bounds_the_selected_prefix(
+    monkeypatch: pytest.MonkeyPatch, overrun: int
+) -> None:
+    session = _session()
+    draft = enumerate_decisions(session)[0]
+    count = draft.selector.context_before_line - 1
+    monkeypatch.setattr(copilot_context, "MAX_CONTEXT_NODES", count - overrun)
+    before = session.native_bytes
+
+    if overrun:
+        with pytest.raises(AdapterError) as caught:
+            compile_context(session, draft.selector)
+        assert caught.value.code is AdapterErrorCode.CONTEXT_TOO_LARGE
+    else:
+        assert len(compile_context(session, draft.selector).nodes) == count
+    assert session.native_bytes == before
+
+
+def test_opaque_tool_reference_retains_its_request_dependency() -> None:
+    records = _fixture_records()
+    records[16]["data"]["toolCallId"] = records[11]["data"]["toolRequests"][0]["toolCallId"]
+    session = _session(records)
+    draft = enumerate_decisions(session)[0]
+    before = session.native_bytes
+
+    context = compile_context(session, draft.selector)
+    by_line = {node.selector.line: node for node in context.nodes if node.selector}
+    opaque = by_line[17]
+    assert not opaque.mutable
+    assert opaque.depends_on == (by_line[12].id,)
+    assert session.native_bytes == before
+
+
+def test_prior_message_without_tool_requests_is_retained_as_context() -> None:
+    records = _fixture_records()
+    prior = copy.deepcopy(records[11])
+    prior["id"] = "10000000-0000-4000-8000-000000000098"
+    prior["data"]["messageId"] = "70000000-0000-4000-8000-000000000098"
+    prior["data"]["content"] = "Prior assistant text without a tool request."
+    del prior["data"]["toolRequests"]
+    records.insert(11, prior)
+    session = _session(records)
+    draft = enumerate_decisions(session)[-1]
+    before = session.native_bytes
+
+    context = compile_context(session, draft.selector)
+    node = next(
+        node
+        for node in context.nodes
+        if node.selector is not None and node.selector.identity_value == prior["id"]
+    )
+    assert node.mutable
+    assert node.digest == content_digest(prior)
+    assert session.native_bytes == before

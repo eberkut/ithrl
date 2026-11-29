@@ -31,6 +31,7 @@ from ithrl.execution import CapabilityProfile
 from ithrl.execution.budget import SamplingAttemptCost
 from ithrl.experiment import (
     CodexReplayConfig,
+    SampledExperimentDefinition,
 )
 from ithrl.mutation import ContextSelection, MutationError, TextMutation
 from ithrl.observations import SamplingBlockEvidence
@@ -44,6 +45,7 @@ from ithrl.runner import (
 )
 from ithrl.runner.contracts import RunnerError, RunnerErrorCode
 from ithrl.tool_output_text import ToolOutputTextSpanRemoval
+from ithrl.workflow import prepare_experiment
 from native_support.comparison import (
     CountingRunner,
     _fixture,
@@ -698,6 +700,132 @@ def test_unresolved_dispatch_is_charged_and_never_replayed(tmp_path: Path) -> No
 @pytest.fixture(scope="module")
 def completed_evidence(tmp_path_factory: pytest.TempPathFactory) -> ComparisonEvidence:
     return _fixture(tmp_path_factory.mktemp("comparison-evidence")).run()
+
+
+@pytest.mark.parametrize("role", ["calibration", "confirmation"])
+@pytest.mark.parametrize("refusal", ["partial", "stale"])
+def test_frozen_comparison_verdict_requires_complete_eligible_evidence(
+    completed_evidence: ComparisonEvidence, role: str, refusal: str
+) -> None:
+    block = completed_evidence.blocks[0 if role == "calibration" else 1]
+    payload = block.model_dump()
+    if refusal == "partial":
+        payload["attempts"] = payload["attempts"][:1]
+    else:
+        for index, attempt in enumerate(payload["attempts"]):
+            attempt["observation"]["recorded_at"] = block.plan.expires_at + timedelta(
+                microseconds=index
+            )
+    refused = SamplingBlockEvidence.model_validate(payload)
+    if refusal == "stale":
+        assert refused.complete
+        assert refused.eligibility_refusal == "stale-observation"
+    else:
+        assert not refused.complete
+        assert refused.eligible
+    if role == "calibration":
+        assert comparison_engine.calibration_passes(refused) is None
+    else:
+        assert comparison_engine.confirm_comparison(refused) == (
+            ComparisonOutcome.INCOMPLETE,
+            None,
+            None,
+        )
+
+
+def test_calibration_and_confirmation_blocks_cannot_exchange_purposes(
+    completed_evidence: ComparisonEvidence,
+) -> None:
+    calibration, confirmation = completed_evidence.blocks
+    with pytest.raises(ValueError, match="exact calibration block"):
+        comparison_engine.calibration_passes(confirmation)
+    with pytest.raises(ValueError, match="selected confirmation block"):
+        comparison_engine.confirm_comparison(calibration)
+
+
+def test_completed_eligible_confirmation_keeps_its_verdict_after_expiry(
+    completed_evidence: ComparisonEvidence,
+) -> None:
+    confirmation = completed_evidence.blocks[-1]
+    expired = confirmation.plan.expires_at + timedelta(seconds=1)
+    assert (
+        comparison_engine._timing_refusal(
+            completed_evidence.state, completed_evidence.blocks, expired
+        )
+        is None
+    )
+    assert comparison_engine.confirm_comparison(confirmation)[0] is completed_evidence.outcome
+
+
+def test_unstarted_comparison_has_only_the_approved_wall_time_deadline(tmp_path: Path) -> None:
+    fixture = _fixture(tmp_path)
+    with fixture.state.acquire_lock(fixture.store):
+        state = fixture.state.load(fixture.store)
+    assert comparison_engine._timing_refusal(state, (), state.started_at) is None
+    exhausted = state.started_at + timedelta(seconds=state.allowance.max_wall_time_seconds + 1)
+    assert comparison_engine._timing_refusal(state, (), exhausted) == "wall-time-exhausted"
+    assert fixture.runner.attempts == []
+
+
+def test_comparison_requires_a_sampled_execution_experiment(tmp_path: Path) -> None:
+    fixture = _fixture(tmp_path)
+    deterministic = prepare_experiment(fixture.evidence)
+    with pytest.raises(ValueError, match="requires a sampled experiment"):
+        prepare_comparison(fixture.evidence, deterministic, fixture.configuration)
+    with pytest.raises(ValueError, match="requires a sampled experiment"):
+        comparison_engine.bind_comparison(
+            fixture.evidence,
+            deterministic.experiment,  # type: ignore[arg-type] - Exercise the runtime refusal.
+            deterministic.execution_plan,
+            fixture.configuration,
+        )
+    assert fixture.runner.attempts == []
+
+
+@pytest.mark.parametrize(
+    ("changed", "message"),
+    [
+        ("resource-limits", "resource limits differ"),
+        ("context-removal", "does not support context removal"),
+        ("bound-timeout", "timeout differs"),
+    ],
+)
+def test_comparison_binding_refuses_incompatible_execution_contracts(
+    tmp_path: Path, changed: str, message: str
+) -> None:
+    fixture = _fixture(tmp_path)
+    prepared = fixture.prepared
+    experiment = prepared.experiment
+    assert isinstance(experiment, SampledExperimentDefinition)
+    plan = prepared.execution_plan
+    if changed == "resource-limits":
+        prepared = replace(
+            prepared,
+            resource_limits=prepared.resource_limits.model_copy(update={"max_input_tokens": 100}),
+        )
+    else:
+        if changed == "context-removal":
+            capability = plan.capability.model_copy(update={"supported_context_operations": ()})
+            plan = plan.model_copy(update={"capability": capability})
+        else:
+            plan = plan.model_copy(
+                update={
+                    "resource_limits": plan.resource_limits.model_copy(
+                        update={"max_wall_time_seconds": 2}
+                    )
+                }
+            )
+    admitted = len(fixture.runner.admissions)
+    if changed == "resource-limits":
+        with pytest.raises(ValueError, match=message):
+            prepare_comparison(fixture.evidence, prepared, fixture.configuration)
+    else:
+        with pytest.raises(ValueError, match=message):
+            comparison_engine.bind_comparison(
+                fixture.evidence, experiment, plan, fixture.configuration
+            )
+    assert len(fixture.runner.admissions) == admitted
+    assert fixture.runner.attempts == []
 
 
 @pytest.mark.parametrize(

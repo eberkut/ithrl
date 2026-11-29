@@ -18,6 +18,7 @@ from ithrl.context import (
     SourceRecordSelector,
     UnsafeRemovalError,
     content_digest,
+    decode_pointer,
     stable_context_id,
     validate_json_limits,
 )
@@ -285,6 +286,39 @@ def test_node_cannot_mix_request_path_and_source_selector() -> None:
         )
 
 
+@pytest.mark.parametrize("identity", [{"identity_key": "ordinal"}, {"identity_value": 0}])
+def test_source_selector_requires_complete_identity(identity: dict[str, str | int]) -> None:
+    with pytest.raises(ValidationError, match="key and value must be set together"):
+        SourceRecordSelector.model_validate({"line": 1, **identity})
+
+
+def test_source_node_accepts_explicit_absent_request_path() -> None:
+    node = ContextNode(
+        id="source-item",
+        kind="message",
+        path=None,
+        selector=SourceRecordSelector(line=1),
+        mutable=True,
+        source="source/session.jsonl",
+        digest="0" * 64,
+    )
+
+    assert node.path is None
+    assert node.selector == SourceRecordSelector(line=1)
+    assert ContextGraph(nodes=(node,)).materialize({"input": []}) == {"input": []}
+
+
+@pytest.mark.parametrize(
+    ("dependencies", "message"),
+    [(("B", "B"), "duplicate node IDs"), (("A",), "cannot depend on itself")],
+)
+def test_node_rejects_duplicate_and_self_dependencies(
+    dependencies: tuple[str, ...], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        _node(_request(), "A", 0, depends_on=dependencies)
+
+
 @pytest.mark.parametrize("source", ["../trace.json", "source/../trace.json", "/trace.json", "a//b"])
 def test_node_rejects_unsafe_source(source: str) -> None:
     with pytest.raises(ValidationError, match="safe relative path"):
@@ -296,6 +330,17 @@ def test_node_rejects_unsafe_source(source: str) -> None:
             source=source,
             digest="0" * 64,
         )
+
+
+def test_node_rejects_nonportable_source_separator() -> None:
+    with pytest.raises(ValidationError, match="portable POSIX path separators"):
+        ContextNode.model_validate(
+            {**_source_node("source-item", 1).model_dump(), "source": "source\\session.jsonl"}
+        )
+
+
+def test_json_pointer_root_decodes_without_tokens() -> None:
+    assert decode_pointer("") == ()
 
 
 def test_unchanged_materialization_is_equal_but_independent() -> None:
@@ -407,6 +452,32 @@ def test_materialization_rejects_stale_pointer_or_digest() -> None:
         graph.materialize(changed, {"B"})
     with pytest.raises(MaterializationError, match="does not exist"):
         graph.materialize({"model": "test-model", "input": []}, {"B"})
+
+
+@pytest.mark.parametrize(
+    ("path", "message"),
+    [
+        ("/missing", "does not exist"),
+        ("/model/child", "traverses a scalar"),
+        ("/input/00", "non-canonical list index"),
+        ("/input/-1", "non-canonical list index"),
+        ("/input/\u0661", "non-canonical list index"),
+        ("/input/-", "non-canonical list index"),
+        ("/input/", "non-canonical list index"),
+    ],
+)
+def test_request_validation_rejects_unresolvable_json_pointer(path: str, message: str) -> None:
+    node = ContextNode(
+        id="invalid-location",
+        kind="message",
+        path=path,
+        mutable=True,
+        source="source/inference.json",
+        digest="0" * 64,
+    )
+
+    with pytest.raises(MaterializationError, match=message):
+        ContextGraph(nodes=(node,)).validate_request(_request())
 
 
 def test_content_digest_and_stable_id_are_deterministic() -> None:

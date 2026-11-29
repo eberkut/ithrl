@@ -15,7 +15,9 @@ from ithrl.experiment import (
     SampledReductionPlan,
     SampledSearchPhase,
     SamplingArmTarget,
+    TextSectionSearchPlan,
 )
+from ithrl.mutation import TextMutation
 from ithrl.observations import (
     Observation,
     ObservationArm,
@@ -36,10 +38,16 @@ from ithrl.reduce import (
     SampledScreenAction,
     SearchPhase,
 )
-from ithrl.reduce.contracts import trial_key
+from ithrl.reduce.contracts import (
+    SampledSectionTrial,
+    section_candidates,
+    section_trial_key,
+    trial_key,
+)
 from ithrl.results import SampledReductionEvidence
 from ithrl.runner import AttemptEvidence, ProviderAcceptanceState, RunAccounting
 from ithrl.statistics import BinomialSample, FixedSampleOutcome, newcombe_interval
+from ithrl.text_sections import catalog_text_sections
 
 FROZEN = datetime(2026, 10, 4, tzinfo=UTC)
 ORIGINAL = "a" * 64
@@ -143,6 +151,55 @@ def test_change_selection_time_requires_a_usable_offset(
         SamplingBlockPlan.model_validate(data)
 
 
+@pytest.mark.parametrize(
+    ("conflict", "message"),
+    [
+        ("campaign", "change observations must bind the complete campaign policy"),
+        ("missing-selection", "change confirmation requires a frozen selection time"),
+        ("simultaneous-selection", "fresh confirmation must follow selection"),
+        ("future-selection", "fresh confirmation must follow selection"),
+        ("discovery-selection", "selection time belongs only to change confirmation"),
+    ],
+)
+def test_change_block_requires_bound_campaign_and_fresh_selection(
+    change_confirmation_plan: SamplingBlockPlan, conflict: str, message: str
+) -> None:
+    data = change_confirmation_plan.model_dump()
+    if conflict == "campaign":
+        data["original_identity"]["algorithm_digest"] = "f" * 64
+        data["candidate_identity"]["algorithm_digest"] = "f" * 64
+    elif conflict == "missing-selection":
+        data["selected_at"] = None
+    elif conflict == "simultaneous-selection":
+        data["selected_at"] = change_confirmation_plan.frozen_at
+    elif conflict == "future-selection":
+        data["selected_at"] = change_confirmation_plan.frozen_at + timedelta(seconds=1)
+    else:
+        data["role"] = "discovery"
+        assert isinstance(change_confirmation_plan.procedure, SampledChangePlan)
+        search = change_confirmation_plan.procedure.search
+        data["schedule"] = sampling_schedule(
+            search.original.max_attempts,
+            search.candidate.max_attempts,
+            change_confirmation_plan.schedule_seed,
+        )
+    with pytest.raises(ValidationError, match=message):
+        SamplingBlockPlan.model_validate(data)
+
+
+def test_change_confirmation_cannot_be_used_as_preservation(
+    change_confirmation_plan: SamplingBlockPlan,
+) -> None:
+    restored = SamplingBlockPlan.model_validate_json(change_confirmation_plan.model_dump_json())
+    assert restored == change_confirmation_plan
+    assert restored.targets_for("baseline").required_valid == 20
+    assert restored.targets_for("baseline").max_attempts == 21
+    assert restored.selected_at is not None
+    assert restored.frozen_at > restored.selected_at
+    with pytest.raises(ValueError, match="preservation requires a reduction sampling procedure"):
+        _ = restored.preservation
+
+
 def _block(
     block_id: str = "screen-1",
     *,
@@ -153,6 +210,7 @@ def _block(
     frozen_at: datetime = FROZEN,
     unsafe: bool = False,
     reduction: SampledReductionPlan | None = None,
+    candidate_identity: ObservationIdentity | None = None,
 ) -> SamplingBlockEvidence:
     reduction = reduction or _reduction()
     phase = reduction.search if role == "search" else reduction.confirmation
@@ -161,7 +219,7 @@ def _block(
         role=role,
         procedure=reduction,
         original_identity=_identity(),
-        candidate_identity=_identity("3" * 64),
+        candidate_identity=candidate_identity or _identity("3" * 64),
         original_candidate_digest=ORIGINAL,
         candidate_digest=candidate_digest,
         frozen_at=frozen_at,
@@ -572,6 +630,7 @@ def test_confirmation_preservation_and_loss_boundaries_are_not_interchangeable()
     [
         ("base_removals", ("ctx-b", "ctx-a"), "sorted unique"),
         ("requested_removals", ("ctx-a", "ctx-a"), "nonempty unique"),
+        ("effective_removals", ("ctx-b", "ctx-a"), "sorted unique"),
         ("effective_removals", (), "include base and requested"),
         ("trial_key", "wrong-key", "trial inputs"),
     ],
@@ -581,6 +640,151 @@ def test_trial_rejects_metadata_mismatch(field: str, value: Any, message: str) -
     data[field] = value
     with pytest.raises(ValidationError, match=message):
         SampledCandidateTrial.model_validate(data)
+
+
+def test_trial_effective_removals_must_include_the_current_base() -> None:
+    data = _trial(_block(), base=("ctx-a",), requested=("ctx-b",)).model_dump()
+    data["effective_removals"] = ("ctx-b",)
+    with pytest.raises(ValidationError, match="include base removals"):
+        SampledCandidateTrial.model_validate(data)
+
+
+def test_partial_search_trial_cannot_be_followed_by_an_active_block() -> None:
+    partial = _block("partial-trial", original=(ObservationOutcome.MATCH,))
+    active = _block("later-active", original=(), candidate=())
+    with pytest.raises(ValidationError, match="cannot continue after incomplete"):
+        _checkpoint(_trial(partial, action="incomplete"), active_block=active)
+
+
+@pytest.fixture(scope="module")
+def fine_checkpoint() -> SampledReductionCheckpoint:
+    catalog = catalog_text_sections(
+        case_digest=_identity().case_digest,
+        context_id="ctx-a",
+        context_digest="6" * 64,
+        content_index=0,
+        text="First paragraph.\n\nSecond paragraph.",
+    )
+    field = catalog.removal(tuple(section.id for section in catalog.sections))
+    reduction = SampledReductionPlan.model_validate(
+        {
+            **_reduction().model_dump(),
+            "section_search": TextSectionSearchPlan(
+                fields=(field,), max_coarse_comparisons=0, max_fine_comparisons=1
+            ),
+        }
+    )
+    mutation = TextMutation(edits=(field,))
+    trial = SampledSectionTrial(
+        trial_key=section_trial_key(field, "chunk", (), field.section_ids),
+        field=field,
+        base_section_ids=(),
+        requested_section_ids=field.section_ids,
+        mutation=mutation,
+        removed_utf8_bytes=catalog.original_utf8_bytes,
+        phase="chunk",
+        comparison=SampledComparison.from_evidence(
+            _block("fine-screen", reduction=reduction, candidate_identity=_identity())
+        ),
+    )
+    return SampledReductionCheckpoint(
+        reduction=reduction,
+        original_identity=_identity(),
+        original_candidate_digest=ORIGINAL,
+        best_candidate_digest=CANDIDATE,
+        removed_context_ids=(),
+        coarse_stopped=True,
+        coarse_candidate_digest=ORIGINAL,
+        coarse_stop_reason="candidate-limit",
+        fine_trials=(trial,),
+        selected_mutation=mutation,
+        additional_removed_utf8_bytes=catalog.original_utf8_bytes,
+        fine_complete=True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        (
+            {"coarse_stopped": False, "coarse_candidate_digest": None},
+            "durably stopped coarse stage",
+        ),
+        ({"selected_mutation": TextMutation()}, "maximize admitted bytes"),
+        ({"additional_removed_utf8_bytes": 0}, "maximize admitted bytes"),
+        ({"best_candidate_digest": ORIGINAL}, "maximize admitted bytes"),
+    ],
+)
+def test_fine_checkpoint_binds_selection_to_a_stopped_coarse_stage_and_admitted_edit(
+    fine_checkpoint: SampledReductionCheckpoint, changes: dict[str, Any], message: str
+) -> None:
+    data = fine_checkpoint.model_dump()
+    data.update(changes)
+    with pytest.raises(ValidationError, match=message):
+        SampledReductionCheckpoint.model_validate(data)
+
+
+def test_section_traversal_skips_fields_removed_by_coarse_search(
+    fine_checkpoint: SampledReductionCheckpoint,
+) -> None:
+    assert list(section_candidates(fine_checkpoint.reduction, ("ctx-a",))) == []
+
+
+def test_section_traversal_stops_after_an_incomplete_comparison(
+    fine_checkpoint: SampledReductionCheckpoint,
+) -> None:
+    path = section_candidates(fine_checkpoint.reduction, ())
+    field, base, requested, phase = next(path)
+    incomplete = SampledSectionTrial(
+        trial_key=section_trial_key(field, phase, base, requested),
+        field=field,
+        base_section_ids=base,
+        requested_section_ids=requested,
+        mutation=TextMutation(edits=(field,)),
+        removed_utf8_bytes=fine_checkpoint.additional_removed_utf8_bytes,
+        phase=phase,
+        comparison=SampledComparison.from_evidence(
+            _block(
+                "partial-fine",
+                original=(),
+                candidate=(),
+                reduction=fine_checkpoint.reduction,
+                candidate_identity=_identity(),
+            )
+        ),
+    )
+    with pytest.raises(StopIteration):
+        path.send(incomplete)
+    data = fine_checkpoint.model_dump()
+    data.update(
+        fine_trials=(incomplete,),
+        fine_complete=False,
+        best_candidate_digest=ORIGINAL,
+        selected_mutation=TextMutation(),
+        additional_removed_utf8_bytes=0,
+        active_block=_block(
+            "later-fine",
+            original=(),
+            candidate=(),
+            reduction=fine_checkpoint.reduction,
+            candidate_identity=_identity(),
+        ),
+    )
+    with pytest.raises(ValidationError, match="finer search cannot follow incomplete"):
+        SampledReductionCheckpoint.model_validate(data)
+
+
+def test_coarse_only_checkpoint_cannot_claim_fine_search_completion() -> None:
+    with pytest.raises(ValidationError, match="coarse-only checkpoints cannot contain finer"):
+        _checkpoint(fine_complete=True)
+
+
+@pytest.mark.parametrize("neighbor", [(), ("ctx-a", "ctx-a")])
+def test_final_sweep_witness_requires_nonempty_unique_neighbor_nodes(
+    neighbor: tuple[str, ...],
+) -> None:
+    with pytest.raises(ValidationError, match="nonempty unique node IDs"):
+        _checkpoint(final_sweep_complete=True, expected_final_neighbors=(neighbor,))
 
 
 def test_checkpoint_rejects_best_candidate_and_configuration_mismatch() -> None:

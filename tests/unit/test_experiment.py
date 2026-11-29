@@ -285,6 +285,76 @@ def test_fake_runner_rejects_duplicate_or_ambiguous_behavior() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"alternative_marker_sets": ((),)}, "marker sets must not be empty"),
+        ({"required_markers": ("",)}, "markers must not be empty"),
+        ({"required_markers": ("A", "A")}, "must not contain duplicates"),
+        (
+            {"tool_name": None, "final_text": "ready", "command": "pwd"},
+            "command requires tool_name",
+        ),
+    ],
+)
+def test_fake_runner_rejects_invalid_marker_sets_or_orphan_command(
+    fields: dict[str, object], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        FakeRunnerConfig.model_validate({"required_markers": ("A",), "tool_name": "bash", **fields})
+
+
+def test_structural_oracle_rejects_duplicate_protected_ids() -> None:
+    with pytest.raises(ValidationError, match="protected_context_ids must not contain duplicates"):
+        StructuralOracleConfig(protected_context_ids=("ctx-1", "ctx-1"))
+
+
+@pytest.mark.parametrize(
+    ("invalid", "message"),
+    [
+        ("duplicate-fields", "distinct fields with eligible units"),
+        ("empty-units", "distinct fields with eligible units"),
+        ("combined-ceiling", "combined section search ceilings"),
+    ],
+)
+def test_section_search_rejects_invalid_fields_and_combined_ceiling(
+    invalid: str, message: str
+) -> None:
+    catalog = catalog_text_sections(
+        case_digest="a" * 64,
+        context_id="ctx-prior",
+        context_digest="b" * 64,
+        content_index=0,
+        text="Relevant.",
+    )
+    field = catalog.removal(() if invalid == "empty-units" else (catalog.sections[0].id,))
+
+    with pytest.raises(ValidationError, match=message):
+        TextSectionSearchPlan(
+            fields=(field, field) if invalid == "duplicate-fields" else (field,),
+            max_coarse_comparisons=10_000 if invalid == "combined-ceiling" else 0,
+            max_fine_comparisons=1,
+        )
+
+
+def test_section_search_toml_requires_a_field_array() -> None:
+    source = _sampled_reduction_experiment().to_toml() + (
+        '\n[reduction.section_search]\nfields = "invalid"\n'
+        "max_coarse_comparisons = 0\nmax_fine_comparisons = 1\n"
+    )
+
+    with pytest.raises(ExperimentFormatError, match="fields: Input should be a valid tuple"):
+        parse_experiment_toml(source)
+
+
+def test_experiment_toml_allows_omitted_optional_protected_context_ids() -> None:
+    source = (
+        _shell_experiment().to_toml().replace('protected_context_ids = ["ctx-tool-bash"]\n', "")
+    )
+
+    assert ExperimentDefinition.from_toml(source).oracle.protected_context_ids == ()
+
+
 def test_experiment_parser_rejects_unknown_or_malformed_input() -> None:
     source = _shell_experiment().to_toml()
 

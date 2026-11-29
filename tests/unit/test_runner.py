@@ -816,6 +816,119 @@ def test_candidate_contract_rejects_overlapping_context_partitions() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("counts", "message"),
+    [
+        ({"provider_calls_completed": 1}, "completed provider calls cannot exceed started"),
+        (
+            {"actions_requested": 1, "actions_denied": 1, "actions_executed": 1},
+            "denied and executed actions cannot exceed requested",
+        ),
+        ({"residual_disposable_state_bytes": 1}, "residual disposable state cannot exceed"),
+        ({"residual_disposable_state_entries": 1}, "residual disposable entries cannot exceed"),
+        ({"disposable_state_bytes": 1}, "disposable state requires a cleanup outcome"),
+        ({"disposable_state_entries": 1}, "disposable state requires a cleanup outcome"),
+        (
+            {
+                "disposable_state_bytes": 1,
+                "residual_disposable_state_bytes": 1,
+                "cleanup_outcome": "verified",
+            },
+            "verified cleanup cannot leave disposable state",
+        ),
+        (
+            {
+                "disposable_state_entries": 1,
+                "residual_disposable_state_entries": 1,
+                "cleanup_outcome": "verified",
+            },
+            "verified cleanup cannot leave disposable state",
+        ),
+    ],
+)
+def test_accounting_rejects_contradictory_effect_counts(
+    counts: dict[str, object], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        RunAccounting.model_validate(counts)
+
+
+def test_accounting_accepts_exact_effect_boundaries_and_verified_cleanup() -> None:
+    accounting = RunAccounting(
+        provider_calls_started=1,
+        provider_calls_completed=1,
+        actions_requested=2,
+        actions_denied=1,
+        actions_executed=1,
+        disposable_state_bytes=1,
+        disposable_state_entries=1,
+        cleanup_outcome="verified",
+    )
+    assert RunAccounting.model_validate_json(accounting.model_dump_json()) == accounting
+    failed_cleanup = RunAccounting(
+        disposable_state_bytes=1,
+        residual_disposable_state_bytes=1,
+        disposable_state_entries=1,
+        residual_disposable_state_entries=1,
+        cleanup_outcome="failed",
+    )
+    assert failed_cleanup.residual_disposable_state_bytes == failed_cleanup.disposable_state_bytes
+    assert (
+        failed_cleanup.residual_disposable_state_entries == failed_cleanup.disposable_state_entries
+    )
+
+
+@pytest.mark.parametrize("attempt_id", ["attempt-short", "attempt-" + "g" * 32])
+def test_prepared_attempt_requires_generated_identifier_format(
+    tmp_path: Path, attempt_id: str
+) -> None:
+    _, attempt = _attempt(_synthetic_evidence(tmp_path))
+    with pytest.raises(ValueError, match="generated attempt identifier format"):
+        replace(attempt, attempt_id=attempt_id)
+
+
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [
+        ("case", "attempt case identities do not match"),
+        ("plan", "candidate does not belong to the execution plan"),
+        ("target", "attempt target does not match the execution plan"),
+        ("policy", "attempt safety policy does not match the execution plan"),
+        ("limits", "attempt resource limits do not match the execution plan"),
+    ],
+)
+def test_prepared_attempt_rejects_mismatched_execution_inputs(
+    tmp_path: Path, field: str, message: str
+) -> None:
+    _, attempt = _attempt(_synthetic_evidence(tmp_path))
+    candidate = attempt.candidate
+    target = attempt.target
+    policy = attempt.safety_policy
+    limits = attempt.resource_limits
+    candidate_data = attempt.candidate.model_dump()
+    if field in {"case", "plan"}:
+        candidate_data["case_digest" if field == "case" else "execution_plan_digest"] = "f" * 64
+        candidate = Candidate.model_validate(candidate_data)
+    elif field == "target":
+        target = FinalResponseTarget(text_equals="different target")
+    elif field == "policy":
+        policy = SafetyPolicy(
+            provider_transport="allowed",
+            allowed_provider="fixture-provider",
+            allowed_endpoint="https://provider.invalid/responses",
+        )
+    else:
+        limits = ResourceLimits(max_wall_time_seconds=1)
+    with pytest.raises(ValueError, match=message):
+        replace(
+            attempt,
+            candidate=candidate,
+            target=target,
+            safety_policy=policy,
+            resource_limits=limits,
+        )
+
+
 @pytest.mark.parametrize("field", ["retained_context_ids", "removed_context_ids"])
 def test_candidate_refuses_duplicate_partition_members(field: str) -> None:
     data = {

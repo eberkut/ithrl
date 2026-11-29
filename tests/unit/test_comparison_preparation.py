@@ -6,6 +6,7 @@ import copy
 import json
 import socket
 import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from ithrl.comparison.preparation import ComparisonPreparationSettings, prepare_
 from ithrl.context import content_digest
 from ithrl.execution import ResourceLimits
 from ithrl.experiment import (
+    ExperimentDefinition,
     FakeRunnerConfig,
     SampledCalibrationPhase,
     SampledConfirmationPhase,
@@ -29,6 +31,8 @@ from ithrl.experiment import (
     SampledSearchPhase,
     SamplingArmTarget,
     StructuralOracleConfig,
+    UnavailableRunnerConfig,
+    parse_experiment_toml,
 )
 from ithrl.mutation import ContextSelection, TextAppend, TextMutation
 from ithrl.observations import SamplingBudgetAllowance
@@ -136,38 +140,82 @@ def test_preparation_settings_preserve_integer_and_default_schema_tags() -> None
     assert type(explicit.schema_version) is int
 
 
+def test_preparation_settings_parse_toml_and_hide_invalid_input() -> None:
+    import tomli_w
+
+    document = tomli_w.dumps(settings().model_dump(mode="json"))
+    assert ComparisonPreparationSettings.from_toml(document) == settings()
+    for invalid in ('seed = "PRIVATE-SECRET"', "[PRIVATE-SECRET", document + "\nextra = true"):
+        with pytest.raises(PreparationError) as error:
+            ComparisonPreparationSettings.from_toml(invalid)
+        assert error.value.code == "invalid-comparison-preparation-settings"
+        assert "PRIVATE-SECRET" not in str(error.value)
+
+
+def test_unavailable_runner_is_refused_before_recorded_resolution(
+    recorded: tuple[CaseEvidence, PreparedExperiment, dict[str | None, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    evidence, _, _ = recorded
+    source = parse_experiment_toml(evidence.default_experiment)
+    assert isinstance(source, ExperimentDefinition)
+    experiment = ExperimentDefinition.model_validate(
+        {
+            **source.model_dump(),
+            "runner": UnavailableRunnerConfig(harness="unsupported-harness"),
+        }
+    )
+
+    def forbidden(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("unavailable runner reached resolution")
+
+    monkeypatch.setattr(preparation, "resolve_execution_plan", forbidden)
+    with pytest.raises(PreparationError, match="comparison-runner-unavailable"):
+        preparation.project_comparison_experiment(experiment)
+
+
+def test_preparation_refuses_input_token_ceiling_and_unknown_baseline_mode(
+    recorded: tuple[CaseEvidence, PreparedExperiment, dict[str | None, str]],
+) -> None:
+    evidence, original, nodes = recorded
+    report = preparation.resolve_execution_plan(
+        original.execution_plan.capability.model_copy(
+            update={"input_token_limit_enforcement": "pre-dispatch"}
+        ),
+        original.experiment,
+        evidence=evidence,
+        runner_fingerprint=original.execution_plan.runner_fingerprint,
+        safety_policy=original.safety_policy,
+        resource_limits=ResourceLimits(max_wall_time_seconds=1, max_input_tokens=1000),
+    )
+    assert report.ready
+    assert report.plan is not None
+    removal = ContextSelection(removed_context_ids=(nodes["/input/1"],))
+    with pytest.raises(PreparationError, match="comparison-input-token-limit-unrepresentable"):
+        prepare_ablation(evidence, original.experiment, report.plan, settings(), removal=removal)
+    with pytest.raises(PreparationError, match="invalid-retained-mode"):
+        prepare_ablation(
+            evidence,
+            original.experiment,
+            original.execution_plan,
+            settings(),
+            removal=removal,
+            mode="PRIVATE-SECRET",  # type: ignore[arg-type]
+        )
+
+
 @pytest.mark.parametrize("mode", ["recorded-preserving", "proposal"])
 @pytest.mark.parametrize("saved_call_cap", [0, 1])
 def test_retained_call_bound_must_match_reconstructed_capability_in_both_modes(
     recorded: tuple[CaseEvidence, PreparedExperiment, dict[str | None, str]],
+    unfinished_retained: tuple[RetainedResult, PreparedExperiment],
     mode: preparation.BaselineMode,
     saved_call_cap: int,
 ) -> None:
-    evidence, original, nodes = recorded
-    arm = SamplingArmTarget(required_valid=1, max_attempts=1)
-    reduction = SampledReductionPlan(
-        search=SampledSearchPhase(original=arm, candidate=arm),
-        confirmation=SampledConfirmationPhase(
-            original=arm, candidate=arm, one_sided_confidence=0.95
-        ),
-        margin=0.2,
-        freshness_seconds=60,
-    )
-    experiment = original.experiment.model_copy(update={"reduction": reduction})
-    prepared = prepare_experiment(
-        evidence,
-        experiment=experiment,
-        # A resource limit is a ceiling and need not equal the capability's cost (zero).
-        resource_limits=ResourceLimits(max_provider_calls=2, max_wall_time_seconds=1),
-    )
-    original_candidate = prepare_candidate(evidence, prepared.execution_plan)
-    checkpoint = SampledReductionCheckpoint(
-        reduction=reduction,
-        original_identity=prepared.identity,
-        original_candidate_digest=original_candidate.digest,
-        best_candidate_digest=original_candidate.digest,
-        removed_context_ids=(),
-    )
+    evidence, _, nodes = recorded
+    retained, prepared = unfinished_retained
+    assert retained.sampled is not None
+    checkpoint = retained.sampled.checkpoint
     now = datetime(2026, 11, 28, tzinfo=UTC)
     state = SampledRunState(
         run_id="retained-call-bound",
@@ -175,7 +223,7 @@ def test_retained_call_bound_must_match_reconstructed_capability_in_both_modes(
         observation_store="/private/observations.sqlite",
         started_at=now,
         original_identity=prepared.identity,
-        original_candidate_digest=original_candidate.digest,
+        original_candidate_digest=checkpoint.original_candidate_digest,
         provider_calls_per_attempt=saved_call_cap,
         approvals=(
             SamplingBudgetApproval(
@@ -193,19 +241,7 @@ def test_retained_call_bound_must_match_reconstructed_capability_in_both_modes(
         ),
         checkpoint=checkpoint,
     )
-    retained = RetainedResult(
-        evidence=evidence,
-        experiment=experiment,
-        retained_ids=original_candidate.retained_context_ids,
-        execution_metadata=prepared.execution_plan.inspection_metadata,
-        sampled=SampledReductionEvidence(
-            checkpoint=checkpoint,
-            search_result="search-incomplete",
-            selected_candidate_digest=original_candidate.digest,
-            selected_at=now,
-        ),
-        sampled_state=state,
-    )
+    retained = replace(retained, sampled_state=state)
     expected = (
         "retained-provider-call-bound-mismatch"
         if saved_call_cap
@@ -216,12 +252,125 @@ def test_retained_call_bound_must_match_reconstructed_capability_in_both_modes(
     with pytest.raises(PreparationError, match=expected):
         prepare_ablation(
             evidence,
-            experiment,
+            prepared.experiment,
             prepared.execution_plan,
             settings(),
             removal=ContextSelection(removed_context_ids=(nodes["/input/1"],)),
             retained_result=retained,
             mode=mode,
+        )
+
+
+@pytest.fixture
+def unfinished_retained(
+    recorded: tuple[CaseEvidence, PreparedExperiment, dict[str | None, str]],
+) -> tuple[RetainedResult, PreparedExperiment]:
+    evidence, original, _ = recorded
+    arm = SamplingArmTarget(required_valid=1, max_attempts=1)
+    reduction = SampledReductionPlan(
+        search=SampledSearchPhase(original=arm, candidate=arm),
+        confirmation=SampledConfirmationPhase(
+            original=arm, candidate=arm, one_sided_confidence=0.95
+        ),
+        margin=0.2,
+        freshness_seconds=60,
+    )
+    experiment = SampledExperimentDefinition.model_validate(
+        {**original.experiment.model_dump(), "reduction": reduction}
+    )
+    prepared = prepare_experiment(
+        evidence,
+        experiment=experiment,
+        # A resource limit is a ceiling and need not equal the capability's cost (zero).
+        resource_limits=ResourceLimits(max_provider_calls=2, max_wall_time_seconds=1),
+    )
+    candidate = prepare_candidate(evidence, prepared.execution_plan)
+    checkpoint = SampledReductionCheckpoint(
+        reduction=reduction,
+        original_identity=prepared.identity,
+        original_candidate_digest=candidate.digest,
+        best_candidate_digest=candidate.digest,
+        removed_context_ids=(),
+    )
+    return (
+        RetainedResult(
+            evidence=evidence,
+            experiment=experiment,
+            retained_ids=candidate.retained_context_ids,
+            execution_metadata=prepared.execution_plan.inspection_metadata,
+            sampled=SampledReductionEvidence(
+                checkpoint=checkpoint,
+                search_result="search-incomplete",
+                selected_candidate_digest=candidate.digest,
+                selected_at=datetime(2026, 11, 28, tzinfo=UTC),
+            ),
+        ),
+        prepared,
+    )
+
+
+def test_unfinished_retained_evidence_is_compatible_but_supplies_no_new_samples(
+    unfinished_retained: tuple[RetainedResult, PreparedExperiment],
+) -> None:
+    retained, prepared = unfinished_retained
+    compatible = preparation._compatible_retained(
+        retained.evidence, retained, prepared.experiment, prepared.execution_plan
+    )
+    assert compatible
+    report = preparation._historical_report(retained, compatible)
+    assert report["new_sample_credit"] == 0
+    assert report["confirmation_result"] == "not-run"
+    assert report["confirmation_complete"] is False
+    assert report["search_evidence"]["selection_search_stop_reason"] == "unknown"
+    assert report["search_evidence"]["error_categories"] == {}
+    assert report["reported_summary"]["verification"] == "reported-unverified"
+
+
+@pytest.mark.parametrize("changed", ["target", "resource-limits"])
+def test_retained_behavior_compatibility_is_reconstructed_from_recorded_facts(
+    unfinished_retained: tuple[RetainedResult, PreparedExperiment], changed: str
+) -> None:
+    retained, prepared = unfinished_retained
+    assert preparation._compatible_retained(
+        retained.evidence, retained, prepared.experiment, prepared.execution_plan
+    )
+    experiment = prepared.experiment
+    limits = prepared.resource_limits
+    if changed == "target":
+        experiment = SampledExperimentDefinition.model_validate(
+            {**experiment.model_dump(), "target": FinalResponseTarget(text_contains="BLUE")}
+        )
+    else:
+        limits = limits.model_copy(update={"max_wall_time_seconds": 2})
+    report = preparation.resolve_execution_plan(
+        prepared.execution_plan.capability,
+        experiment,
+        evidence=retained.evidence,
+        runner_fingerprint=prepared.execution_plan.runner_fingerprint,
+        safety_policy=prepared.safety_policy,
+        resource_limits=limits,
+    )
+    assert report.ready
+    assert report.plan is not None
+    assert not preparation._compatible_retained(
+        retained.evidence, retained, experiment, report.plan
+    )
+    assert preparation._historical_report(retained, False)["new_sample_credit"] == 0
+
+
+def test_retained_result_and_explicit_baseline_are_mutually_exclusive(
+    unfinished_retained: tuple[RetainedResult, PreparedExperiment],
+) -> None:
+    retained, prepared = unfinished_retained
+    with pytest.raises(PreparationError, match="conflicting-baseline-inputs"):
+        prepare_ablation(
+            retained.evidence,
+            prepared.experiment,
+            prepared.execution_plan,
+            settings(),
+            baseline=ContextSelection(),
+            retained_result=retained,
+            removal=ContextSelection(),
         )
 
 

@@ -1,16 +1,22 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import Mock
 
 import pytest
+import typer
 from pydantic import ValidationError
 
+import ithrl.cli.output as output_module
 from ithrl.cli.output import (
     CommandOutput,
     ErrorOutput,
+    ExitCode,
     OutputFormat,
     SampledErrorOutput,
     SampledOutput,
+    fail_sampled,
+    render,
     render_sampled,
     render_sampled_error,
 )
@@ -71,6 +77,51 @@ def test_sampled_human_reports_zero_calls_only_before_execution(
     assert "provider calls  0 (execution did not start)" in capsys.readouterr().out
 
 
+def test_sampled_human_preserves_execution_identity_and_declared_limits(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    render_sampled(
+        _report(
+            decision_digest="d" * 64,
+            deviations=("captured-context-reconstructed",),
+            max_wall_time_seconds=75,
+        ),
+        OutputFormat.HUMAN,
+    )
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "decision digest " + "d" * 64 in " ".join(captured.out.split())
+    lines = captured.out.splitlines()
+    assert "  deviation       captured-context-reconstructed" in lines
+    assert "  runner bound    60s" in lines
+    assert "  command limit   75s" in lines
+
+
+@pytest.mark.parametrize(
+    ("command", "status", "heading"),
+    [("extract", "case-created", "Case created"), ("shrink", "ready", "Execution plan is valid")],
+)
+def test_minimal_deterministic_human_reports_omit_unavailable_details(
+    capsys: pytest.CaptureFixture[str], command: str, status: str, heading: str
+) -> None:
+    report = CommandOutput.model_validate(
+        {
+            "command": command,
+            "status": status,
+            "case_path": "/private/case",
+            "case_digest": "a" * 64,
+            "original_context_count": 0,
+            "retained_context_count": 0,
+        }
+    )
+    render(report, OutputFormat.HUMAN)
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert captured.out.splitlines()[0] == heading
+    assert "None" not in captured.out
+    assert "No network requests or provider calls. No actions executed." in captured.out
+
+
 def test_sampled_error_without_probe_has_content_safe_defaults(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
@@ -119,6 +170,135 @@ def test_sampled_error_without_probe_has_content_safe_defaults(
 def test_sampled_output_rejects_contradictory_accounting(changes: dict[str, object]) -> None:
     with pytest.raises(ValidationError):
         _report(**changes)
+
+
+@pytest.mark.parametrize(
+    ("valid", "invalid", "message"),
+    [
+        (
+            {"provider_call_accounting": "not-started", "provider_calls": 0, "attempts_used": 0},
+            {"attempts_used": 1},
+            "an unstarted run cannot report completed work",
+        ),
+        (
+            {"required_valid": 4},
+            {"required_valid": 5},
+            "required valid samples exceed the attempt bound",
+        ),
+        (
+            {"required_valid": 2, "minimum_matches": 2},
+            {"minimum_matches": 3},
+            "match threshold exceeds required valid samples",
+        ),
+    ],
+)
+def test_sampled_output_checks_exact_work_and_sample_boundaries(
+    valid: dict[str, object], invalid: dict[str, object], message: str
+) -> None:
+    _report(**valid)
+    with pytest.raises(ValidationError, match=message):
+        _report(**{**valid, **invalid})
+
+
+@pytest.mark.parametrize("harness_started", [False, True])
+def test_human_budget_refusal_distinguishes_local_probe_from_model_execution(
+    capsys: pytest.CaptureFixture[str], harness_started: bool
+) -> None:
+    error = SampledErrorOutput(
+        status="refused",
+        exit_code=ExitCode.BUDGET,
+        error_code="sampling-budget-too-small",
+        harness_started=harness_started,
+        provider_call_accounting="not-started",
+        provider_calls=0,
+        minimum_provider_calls=6,
+        minimum_wall_time_seconds=30,
+    )
+    render_sampled_error(error, OutputFormat.HUMAN)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    lines = captured.err.splitlines()
+    probe = "started" if harness_started else "not started"
+    assert f"Local harness probe: {probe}." in lines
+    assert "Provider calls: 0 (model execution did not start)." in lines
+    assert "Required minimum provider-call budget: 6." in lines
+    assert (
+        "Required minimum runner-time allowance: 30 seconds; local overhead is additional."
+        in " ".join(captured.err.split())
+    )
+
+
+def test_human_execution_error_keeps_provider_calls_unknown(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    render_sampled_error(
+        SampledErrorOutput(
+            status="incomplete",
+            exit_code=ExitCode.INCONCLUSIVE,
+            error_code="calibration-incomplete",
+            harness_started=True,
+        ),
+        OutputFormat.HUMAN,
+    )
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Provider calls: unknown (execution may have started)." in captured.err.splitlines()
+    assert "Provider calls: 0" not in captured.err
+
+
+@pytest.mark.parametrize(
+    ("error_code", "remedy"),
+    [
+        ("original-workspace-required", "--original-workspace"),
+        ("runtime-unavailable", "required isolation runtime"),
+        ("codex-authentication-unavailable", "without adding credentials to the case"),
+        ("copilot-authentication-unavailable", "without adding credentials to the case"),
+        ("input-token-limit-unenforceable", "--max-input-tokens"),
+        ("provider-call-budget-too-small", "reduce --max-attempts"),
+        ("runner-evidence-mismatch", "harness profile compatible with this case"),
+        ("observation-store-unavailable", "--observation-store"),
+    ],
+)
+def test_sampled_refusal_gives_a_specific_content_safe_remedy(
+    capsys: pytest.CaptureFixture[str], error_code: str, remedy: str
+) -> None:
+    with pytest.raises(typer.Exit) as refused:
+        fail_sampled(
+            error_code=error_code,
+            code=ExitCode.UNSUPPORTED,
+            output_format=OutputFormat.JSON,
+            status="refused",
+            provider_call_accounting="not-started",
+        )
+    assert refused.value.exit_code == ExitCode.UNSUPPORTED
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload["error_code"] == error_code
+    assert remedy in payload["next_action"]
+    assert payload["provider_calls"] == 0
+
+
+@pytest.mark.parametrize("failure", [OSError("closed output"), KeyboardInterrupt()])
+def test_failed_error_publication_preserves_the_sampled_exit_and_unknown_calls(
+    monkeypatch: pytest.MonkeyPatch, failure: BaseException
+) -> None:
+    render = Mock(side_effect=failure)
+    monkeypatch.setattr(output_module, "render_sampled_error", render)
+    with pytest.raises(typer.Exit) as refused:
+        fail_sampled(
+            error_code="calibration-incomplete",
+            code=ExitCode.INCONCLUSIVE,
+            output_format=OutputFormat.HUMAN,
+            status="incomplete",
+            harness_started=True,
+        )
+    assert refused.value.exit_code == ExitCode.INCONCLUSIVE
+    render.assert_called_once()
+    report = render.call_args.args[0]
+    assert report.provider_call_accounting == "started-unknown"
+    assert report.provider_calls is None
+    assert report.harness_started is True
 
 
 @pytest.mark.parametrize(

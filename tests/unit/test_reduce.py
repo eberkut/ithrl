@@ -134,11 +134,46 @@ def test_search_indexes_replayed_and_new_trials_in_checkpoint_order() -> None:
 
 
 @pytest.fixture(scope="module")
-def recorded_trial(tmp_path_factory: pytest.TempPathFactory) -> str:
+def recorded_checkpoint(tmp_path_factory: pytest.TempPathFactory) -> ReductionCheckpoint:
     evidence = _evidence()
     store = ObservationStore(tmp_path_factory.mktemp("trial-contract") / "observations.sqlite")
     result = asyncio.run(_reducer(evidence, store, maximum=1).reduce(evidence))
-    return result.checkpoint.trials[0].model_dump_json()
+    return result.checkpoint
+
+
+@pytest.fixture(scope="module")
+def recorded_trial(recorded_checkpoint: ReductionCheckpoint) -> str:
+    return recorded_checkpoint.trials[0].model_dump_json()
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "message"),
+    [
+        ("removed_context_ids", ("ctx-b", "ctx-a"), "sorted unique"),
+        (
+            "failed_candidate_observation_ids",
+            ("failed-observation", "failed-observation"),
+            "failed candidate observation IDs must not contain duplicates",
+        ),
+    ],
+)
+def test_checkpoint_rejects_noncanonical_persisted_metadata(
+    recorded_checkpoint: ReductionCheckpoint, field: str, value: Any, message: str
+) -> None:
+    payload = recorded_checkpoint.model_dump()
+    payload[field] = value
+    with pytest.raises(ValidationError, match=message):
+        ReductionCheckpoint.model_validate(payload)
+
+
+def test_checkpoint_rejects_duplicate_trials_before_counting_executions(
+    recorded_checkpoint: ReductionCheckpoint,
+) -> None:
+    payload = recorded_checkpoint.model_dump()
+    payload["trials"] = (*payload["trials"], payload["trials"][0])
+    payload["candidate_runs_used"] = 2
+    with pytest.raises(ValidationError, match="checkpoint trial keys must not contain duplicates"):
+        ReductionCheckpoint.model_validate(payload)
 
 
 @pytest.mark.parametrize(
