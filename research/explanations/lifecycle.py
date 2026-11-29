@@ -82,6 +82,7 @@ class Family:
             "reservations": [],
             "observations": [],
             "next_at": 0,
+            "opened_at": None,
             "deadline": None,
             "reviewed": False,
             "result": None,
@@ -115,7 +116,7 @@ class Family:
         family.reconcile()
         return family
 
-    def reconcile(self) -> None:
+    def reconcile(self, *, pending: dict[str, Any] | None = None) -> None:
         """Rebuild caches from observations, refusing unresolved dispatches."""
         state = self.state
         if (
@@ -128,8 +129,23 @@ class Family:
             raise Refusal("foreign-family")
         self._validate_opening()
         reservations = state["reservations"]
-        if reservations != self.slots[: len(reservations)]:
+        if len(reservations) > len(self.slots):
             raise Refusal("foreign-wrong-cell-or-duplicate-reservation")
+        next_at = 0
+        for index, (reservation, slot) in enumerate(zip(reservations, self.slots, strict=False)):
+            if {key: value for key, value in reservation.items() if key != "reserved_at"} != slot:
+                raise Refusal("foreign-wrong-cell-or-duplicate-reservation")
+            reserved_at = reservation.get("reserved_at")
+            if type(reserved_at) is not int or reserved_at < next_at:
+                raise Refusal("invalid-reservation-time")
+            if slot["stage"] == "final":
+                if reserved_at < state["opened_at"]:
+                    raise Refusal("reservation-before-confirmation-opening")
+                if self._finish_bound(reserved_at, len(self.slots) - index) >= state["deadline"]:
+                    raise Refusal("remaining-family-exceeds-frozen-deadline")
+            next_at = reserved_at + self.selection.attempt_seconds + self.selection.pause
+        if type(state["next_at"]) is not int or state["next_at"] != next_at:
+            raise Refusal("incoherent-reservation-pacing")
         seen: set[str] = set()
         for observation in state["observations"]:
             attempt_id = observation["attempt_id"]
@@ -141,10 +157,11 @@ class Family:
                 observation[key] != value for key, value in expected.items()
             ):
                 raise Refusal("foreign-or-wrong-cell-observation")
-            calls = observation["calls"]
-            if calls is not None and (type(calls) is not int or not 0 <= calls <= 2):
-                raise Refusal("invalid-call-count")
-        if seen != {r["attempt_id"] for r in reservations}:
+            self._validate_outcome(observation["valid"], observation["match"], observation["calls"])
+        unresolved = [r for r in reservations if r["attempt_id"] not in seen]
+        if unresolved != ([] if pending is None else [pending]) or (
+            pending is not None and (not reservations or pending != reservations[-1])
+        ):
             raise Refusal("unresolved-reservation-no-redispatch")
         state["counts"] = self.counts()
         # Cached/terminal counts are derived again, never trusted as the denominator.
@@ -161,6 +178,13 @@ class Family:
         # before persisting its derived terminal summary.
         if any(not observation["valid"] for observation in state["observations"]):
             state["result"] = self._terminal_result("incomplete-operational-error")
+
+    @staticmethod
+    def _validate_outcome(valid: object, match: object, calls: object) -> None:
+        if type(valid) is not bool or type(match) is not bool:
+            raise Refusal("invalid-observation-flags")
+        if calls is not None and (type(calls) is not int or not 0 <= calls <= 2):
+            raise Refusal("invalid-call-count")
 
     def counts(self) -> dict[str, dict[str, int]]:
         return {
@@ -181,16 +205,22 @@ class Family:
         }
 
     def _validate_opening(self) -> None:
+        opened_at = self.state["opened_at"]
         deadline, reviewed = self.state["deadline"], self.state["reviewed"]
         if deadline is None:
-            if reviewed is not False or any(
-                slot["stage"] == "final" for slot in self.state["reservations"]
+            if (
+                opened_at is not None
+                or reviewed is not False
+                or any(slot["stage"] == "final" for slot in self.state["reservations"])
             ):
                 raise Refusal("incoherent-confirmation-opening")
             return
         calibration = [o for o in self.state["observations"] if o["stage"] == "calibration"]
         if (
             type(deadline) is not int
+            or type(opened_at) is not int
+            or opened_at < 0
+            or deadline != opened_at + self.selection.confirmation_window
             or reviewed is not True
             or not self._calibration_ready(calibration)
         ):
@@ -211,18 +241,21 @@ class Family:
 
     def open_confirmation(self, now: int, *, semantic_review: bool) -> None:
         self.reconcile()
+        if type(now) is not int or now < 0:
+            raise Refusal("invalid-opening-time")
         if self.state["deadline"] is not None:
             raise Refusal("confirmation-window-already-open")
         calibration = [o for o in self.state["observations"] if o["stage"] == "calibration"]
         if not self._calibration_ready(calibration):
             raise Refusal("calibration-incomplete-or-invalid")
-        if not semantic_review:
+        if semantic_review is not True:
             raise Refusal("practical-semantic-review-required")
         # Calibration is separate. Interaction has no order/rate gate; zero positive
         # calibration matches are allowed. Optional alternative match gates are absent.
         deadline = now + self.selection.confirmation_window
         self.admit(now, deadline=deadline)
         self.state["reviewed"] = True
+        self.state["opened_at"] = now
         self.state["deadline"] = deadline
 
     def admit(self, now: int, *, deadline: int | None = None) -> None:
@@ -236,30 +269,39 @@ class Family:
             raise Refusal("parent-budget-exhausted")
         deadline = self.state["deadline"] if deadline is None else deadline
         if deadline is not None and remaining:
-            finish = (
-                max(now, self.state["next_at"])
-                + len(remaining) * self.selection.attempt_seconds
-                + (len(remaining) - 1) * self.selection.pause
-            )
+            finish = self._finish_bound(max(now, self.state["next_at"]), len(remaining))
             if finish >= deadline:
                 raise Refusal("remaining-family-exceeds-frozen-deadline")
 
+    def _finish_bound(self, start: int, remaining: int) -> int:
+        return (
+            start
+            + remaining * self.selection.attempt_seconds
+            + (remaining - 1) * self.selection.pause
+        )
+
     def reserve(self, now: int) -> dict[str, Any]:
         self.reconcile()
+        if type(now) is not int or now < 0:
+            raise Refusal("invalid-reservation-time")
         if self.state["result"] is not None:
             raise Refusal("terminal-no-new-dispatch")
         index = len(self.state["reservations"])
         if index == len(self.slots):
             raise Refusal("fixed-n-no-oversampling")
         slot = self.slots[index]
-        if slot["stage"] == "final" and self.state["deadline"] is None:
-            raise Refusal("confirmation-not-open")
+        if slot["stage"] == "final":
+            if self.state["deadline"] is None:
+                raise Refusal("confirmation-not-open")
+            if now < self.state["opened_at"]:
+                raise Refusal("reservation-before-confirmation-opening")
         self.admit(now)
         if now < self.state["next_at"]:
             raise Refusal("global-pacing-not-elapsed")
-        self.state["reservations"].append(_copy(slot))
+        reservation = {**slot, "reserved_at": now}
+        self.state["reservations"].append(_copy(reservation))
         self.state["next_at"] = now + self.selection.attempt_seconds + self.selection.pause
-        return slot
+        return reservation
 
     def observe(
         self,
@@ -269,6 +311,8 @@ class Family:
         match: bool = True,
         calls: int | None = 1,
     ) -> None:
+        self._validate_outcome(valid, match, calls)
+        self.reconcile(pending=reservation)
         # Append is the simulated durable outcome record, before any cached summary.
         self.state["observations"].append(
             {**reservation, "valid": valid, "match": match, "calls": calls}
@@ -291,7 +335,7 @@ class Family:
 
     def _require_complete_collection(self) -> None:
         if (
-            self.state["reservations"] != self.slots
+            len(self.state["reservations"]) != len(self.slots)
             or any(cell["valid"] != self.selection.n for cell in self.counts().values())
             or self.state["deadline"] is None
         ):
@@ -376,6 +420,32 @@ def _exercise(selection: Selection) -> dict[str, Any]:
         "late_resume": _refusal(lambda: recovered.reserve(recovered.state["next_at"] + 1)),
         "cannot_reopen": _refusal(lambda: recovered.open_confirmation(now, semantic_review=True)),
     }
+    stale_pacing = _copy(after_observation)
+    stale_pacing["next_at"] -= selection.pause
+    traces["restored_pacing"] = {
+        "shortened_pause": _refusal(lambda: Family.reload(stale_pacing, selection)),
+        "next_at_from_last_reservation": recovered.state["next_at"]
+        == recovered.state["reservations"][-1]["reserved_at"]
+        + selection.attempt_seconds
+        + selection.pause,
+    }
+    ingestion = Family.reload(after_observation, selection)
+    current = ingestion.reserve(ingestion.state["next_at"])
+    pending_before = ingestion.checkpoint()
+    stale_observation = _refusal(lambda: ingestion.observe(slot))
+    if ingestion.checkpoint() != pending_before:
+        raise AssertionError("stale-observation-mutated-ledger")
+    malformed_outcome = _refusal(lambda: ingestion.observe(current, match=2))
+    if ingestion.checkpoint() != pending_before:
+        raise AssertionError("malformed-observation-mutated-ledger")
+    ingestion.observe(current, valid=False, match=False, calls=None)
+    traces["observation_ingestion"] = {
+        "stale_observation": stale_observation,
+        "malformed_outcome": malformed_outcome,
+        "refusals_leave_checkpoint_unchanged": True,
+        "current_operational_error_retained": ingestion.state["observations"][-1]["valid"] is False,
+        "result": ingestion.finish()["status"],
+    }
     corruptions: tuple[tuple[str, Callable[[dict[str, Any]], None]], ...] = (
         ("foreign", lambda saved: saved["observations"][0].update(family_id="other")),
         ("wrong_cell", lambda saved: saved["observations"][0].update(cell="foreign-cell")),
@@ -441,6 +511,26 @@ def _exercise(selection: Selection) -> dict[str, Any]:
             lambda corrupt=corrupt: Family.reload(corrupt, selection)
         )
     traces["forged_cached_completion"] = completion_refusals
+    invalid_flags: dict[str, str] = {}
+    for flag in ("valid", "match"):
+        for value in (2, 1, 0, "true", None):
+            corrupt = resumed.checkpoint()
+            corrupt["result"] = None
+            corrupt["observations"][-1][flag] = value
+            invalid_flags[f"{flag}={value!r}"] = _refusal(
+                lambda corrupt=corrupt: Family.reload(corrupt, selection)
+            )
+    traces["restored_observation_flags"] = invalid_flags
+    deadline_replay: dict[str, str] = {}
+    for name, overrun in (("finish_at_deadline", 0), ("finish_past_deadline", 1)):
+        corrupt = resumed.checkpoint()
+        corrupt["result"] = None
+        dispatched_at = corrupt["deadline"] - selection.attempt_seconds + overrun
+        corrupt["reservations"][-1]["reserved_at"] = dispatched_at
+        corrupt["observations"][-1]["reserved_at"] = dispatched_at
+        corrupt["next_at"] = dispatched_at + selection.attempt_seconds + selection.pause
+        deadline_replay[name] = _refusal(lambda corrupt=corrupt: Family.reload(corrupt, selection))
+    traces["restored_dispatch_deadline"] = deadline_replay
     corrupt_openings: dict[str, Any] = {}
     for name, key, value in (
         ("missing_review", "reviewed", False),
@@ -448,6 +538,9 @@ def _exercise(selection: Selection) -> dict[str, Any]:
         ("boolean_deadline", "deadline", True),
         ("fractional_deadline", "deadline", 35.5),
         ("missing_deadline", "deadline", None),
+        ("extended_deadline", "deadline", before["deadline"] + 1),
+        ("changed_opening_time", "opened_at", before["opened_at"] + 1),
+        ("boolean_opening_time", "opened_at", True),
     ):
         corrupt = _copy(before)
         corrupt[key] = value
@@ -551,6 +644,18 @@ def _exercise(selection: Selection) -> dict[str, Any]:
         "final_observations_after_recovery": sum(
             cell["valid"] for cell in reopened.counts().values()
         ),
+    }
+    delayed = Family.reload(before_rejection, short_selection)
+    delayed.open_confirmation(delayed.state["next_at"] + selection.pause, semantic_review=True)
+    before_dispatch = delayed.checkpoint()
+    refusal = _refusal(lambda: delayed.reserve(delayed.state["next_at"]))
+    if delayed.checkpoint() != before_dispatch:
+        raise AssertionError("pre-opening-dispatch-mutated-checkpoint")
+    delayed.observe(delayed.reserve(delayed.state["opened_at"]))
+    traces["delayed_opening_dispatch"] = {
+        "before_opening": refusal,
+        "refusal_leaves_checkpoint_unchanged": True,
+        "dispatch_at_opening_admitted": len(delayed.state["observations"]) == 5,
     }
     return {
         "scope": "synthetic logical checkpoint/reload only",

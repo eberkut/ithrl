@@ -38,7 +38,9 @@ import os
 import sys
 
 assert not any(name in os.environ for name in (
-    "ITHRL_PUBLICATION_TEST_AUTH", "OPENAI_API_KEY", "GH_TOKEN", "GITHUB_TOKEN"
+    "ITHRL_PUBLICATION_TEST_AUTH", "OPENAI_API_KEY", "GH_TOKEN", "GITHUB_TOKEN",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+    "http_proxy", "https_proxy", "all_proxy", "no_proxy"
 ))
 
 from typer.testing import CliRunner
@@ -88,12 +90,6 @@ def _publisher_environment(runtime: Path) -> dict[str, str]:
             "LC_ALL",
             "PATH",
             "TERM",
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "NO_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "no_proxy",
         )
         if name in os.environ
     }
@@ -158,6 +154,17 @@ def test_prepare_process_interruption_at_atomic_publication(
     runtime = tmp_path / "publisher"
     runtime.mkdir(mode=0o700)
     monkeypatch.setenv("ITHRL_PUBLICATION_TEST_AUTH", "inert-sentinel")
+    for name in (
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "NO_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+        "no_proxy",
+    ):
+        monkeypatch.setenv(name, "http://inert-user:inert-password@invalid.example")
     child_environment = _publisher_environment(runtime)
 
     # Readiness proves the child reached the chosen side of the real rename.

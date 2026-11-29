@@ -45,7 +45,9 @@ assertions.
 - `lifecycle` models separate alternative and interaction families with fixed child allocations,
   one final block per child, distinct cell observations and no baseline sharing. JSON checkpoints
   test logical reservation/reconciliation ordering only. Pacing and one global family confirmation
-  deadline survive child advancement and resume; child clocks do not renew freshness. These traces
+  deadline survive child advancement and resume: saved dispatch times bind pacing, and the opening
+  time binds the deadline to the frozen window. Malformed outcomes and stale observations refuse
+  without appending them. Child clocks do not renew freshness. These traces
   establish no filesystem atomicity, concurrency safety, runtime isolation or native support.
 - `costs` uses existing budget arithmetic for complete prospective packages, including setup,
   controls and review allowances. Primary proposals use the existing 120-second attempt bound with
@@ -62,6 +64,11 @@ The reference rounds numerical fields to twelve significant digits. Independent-
 diagnostics: verification rechecks their declared absolute tolerances (`1e-11` for endpoint checks
 and `1e-12` for convolution residuals), rather than requiring identical rounded residuals across
 platforms. The remaining report structure and values must match the frozen reference.
+Near-boundary rows retain a `theta_relation_to_lower_bound` value of `below`, `equal` or `above`,
+because display rounding can make adjacent floating-point operands look equal. To reconstruct
+those thresholds, recompute the unrounded bound from `cp_endpoints(7, FAMILY_ALPHA / 4)`, then use
+`math.nextafter(bound, -math.inf)`, the bound itself, or `math.nextafter(bound, math.inf)`.
+Both reference loaders reject duplicate JSON keys and nonfinite values.
 
 The production family runner, sampler integration and CLI are unimplemented. This package supplies
 the accepted design for provider-free implementation under

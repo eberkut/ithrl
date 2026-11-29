@@ -491,6 +491,8 @@ def installed_console(
         "benchmark_only"
     ):
         pytest.skip("explicit benchmark selection required")
+    if sys.platform != "linux":
+        pytest.skip("publication requires Linux no-replace rename")
     root = tmp_path_factory.mktemp("preparation-installed-console")
     project = Path(__file__).parents[2]
 
@@ -511,14 +513,6 @@ def installed_console(
             "XDG_CONFIG_HOME",
             "XDG_DATA_HOME",
             "UV_CACHE_DIR",
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-            "NO_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "all_proxy",
-            "no_proxy",
             "SSL_CERT_FILE",
             "SSL_CERT_DIR",
             "REQUESTS_CA_BUNDLE",
@@ -739,15 +733,15 @@ def test_installed_console_preparation(
     )
     if retained:
         common += ("--result", str(workload.snapshot), "--proposal")
+    profile_loops = (benchmark.cprofile_loops or 1) if benchmark.cprofile else 0
+    # cProfile reuses setup arguments across its loops. Allocate every path before
+    # timing, then consume one per invocation, including warmup and profile calls.
+    available = iter([output_parent / f"bundle-{index}" for index in range(8 + profile_loops)])
     destinations: list[Path] = []
 
-    def setup() -> tuple[tuple[Path], dict[str, Any]]:
-        destination = output_parent / f"bundle-{len(destinations)}"
-        assert not destination.exists()
+    def invoke() -> subprocess.CompletedProcess[str]:
+        destination = next(available)
         destinations.append(destination)
-        return (destination,), {}
-
-    def invoke(destination: Path) -> subprocess.CompletedProcess[str]:
         return subprocess.run(  # noqa: S603 - controlled installed console and sanitized fixtures.
             (*common, "--output", str(destination)),
             cwd=installed_console.runtime,
@@ -765,7 +759,7 @@ def test_installed_console_preparation(
         scope="installed console startup through durable bundle publication",
     )
     # The subprocess wrapper and stdout capture are included in the command cost.
-    result = benchmark.pedantic(invoke, setup=setup, rounds=7, iterations=1, warmup_rounds=1)
+    result = benchmark.pedantic(invoke, rounds=7, iterations=1, warmup_rounds=1)
     summary = json.loads(result.stdout)
     assert summary["provider_calls"] == summary["actions_executed"] == 0
     assert summary["status"] == "structurally-prepared; native-admission-unchecked"

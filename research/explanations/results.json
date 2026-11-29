@@ -2923,6 +2923,21 @@
             "reload": "incoherent-confirmation-opening",
             "reserve": "incoherent-confirmation-opening"
           },
+          "boolean_opening_time": {
+            "checkpoint_unchanged": true,
+            "reload": "incoherent-confirmation-opening",
+            "reserve": "incoherent-confirmation-opening"
+          },
+          "changed_opening_time": {
+            "checkpoint_unchanged": true,
+            "reload": "incoherent-confirmation-opening",
+            "reserve": "incoherent-confirmation-opening"
+          },
+          "extended_deadline": {
+            "checkpoint_unchanged": true,
+            "reload": "incoherent-confirmation-opening",
+            "reserve": "incoherent-confirmation-opening"
+          },
           "fractional_deadline": {
             "checkpoint_unchanged": true,
             "reload": "incoherent-confirmation-opening",
@@ -2943,6 +2958,11 @@
             "reload": "incoherent-confirmation-opening",
             "reserve": "incoherent-confirmation-opening"
           }
+        },
+        "delayed_opening_dispatch": {
+          "before_opening": "reservation-before-confirmation-opening",
+          "dispatch_at_opening_admitted": true,
+          "refusal_leaves_checkpoint_unchanged": true
         },
         "duplicate": "incoherent-confirmation-opening",
         "foreign": "foreign-or-wrong-cell-observation",
@@ -2981,6 +3001,13 @@
           "cannot_reopen": "confirmation-window-already-open",
           "deadline_preserved": true,
           "late_resume": "remaining-family-exceeds-frozen-deadline"
+        },
+        "observation_ingestion": {
+          "current_operational_error_retained": true,
+          "malformed_outcome": "invalid-observation-flags",
+          "refusals_leave_checkpoint_unchanged": true,
+          "result": "incomplete-operational-error",
+          "stale_observation": "unresolved-reservation-no-redispatch"
         },
         "pacing_boundary": {
           "deadline": 35,
@@ -3030,6 +3057,26 @@
           "opening_after_pacing_admitted": true,
           "refusal": "remaining-family-exceeds-frozen-deadline",
           "reload_remains_unopened": true
+        },
+        "restored_dispatch_deadline": {
+          "finish_at_deadline": "remaining-family-exceeds-frozen-deadline",
+          "finish_past_deadline": "remaining-family-exceeds-frozen-deadline"
+        },
+        "restored_observation_flags": {
+          "match='true'": "invalid-observation-flags",
+          "match=0": "invalid-observation-flags",
+          "match=1": "invalid-observation-flags",
+          "match=2": "invalid-observation-flags",
+          "match=None": "invalid-observation-flags",
+          "valid='true'": "invalid-observation-flags",
+          "valid=0": "invalid-observation-flags",
+          "valid=1": "invalid-observation-flags",
+          "valid=2": "invalid-observation-flags",
+          "valid=None": "invalid-observation-flags"
+        },
+        "restored_pacing": {
+          "next_at_from_last_reservation": true,
+          "shortened_pause": "incoherent-reservation-pacing"
         },
         "selection_frozen": "selection-changed",
         "terminal_nonreplay": {
@@ -3184,6 +3231,21 @@
             "reload": "incoherent-confirmation-opening",
             "reserve": "incoherent-confirmation-opening"
           },
+          "boolean_opening_time": {
+            "checkpoint_unchanged": true,
+            "reload": "incoherent-confirmation-opening",
+            "reserve": "incoherent-confirmation-opening"
+          },
+          "changed_opening_time": {
+            "checkpoint_unchanged": true,
+            "reload": "incoherent-confirmation-opening",
+            "reserve": "incoherent-confirmation-opening"
+          },
+          "extended_deadline": {
+            "checkpoint_unchanged": true,
+            "reload": "incoherent-confirmation-opening",
+            "reserve": "incoherent-confirmation-opening"
+          },
           "fractional_deadline": {
             "checkpoint_unchanged": true,
             "reload": "incoherent-confirmation-opening",
@@ -3204,6 +3266,11 @@
             "reload": "incoherent-confirmation-opening",
             "reserve": "incoherent-confirmation-opening"
           }
+        },
+        "delayed_opening_dispatch": {
+          "before_opening": "reservation-before-confirmation-opening",
+          "dispatch_at_opening_admitted": true,
+          "refusal_leaves_checkpoint_unchanged": true
         },
         "duplicate": "incoherent-confirmation-opening",
         "foreign": "foreign-or-wrong-cell-observation",
@@ -3242,6 +3309,13 @@
           "cannot_reopen": "confirmation-window-already-open",
           "deadline_preserved": true,
           "late_resume": "remaining-family-exceeds-frozen-deadline"
+        },
+        "observation_ingestion": {
+          "current_operational_error_retained": true,
+          "malformed_outcome": "invalid-observation-flags",
+          "refusals_leave_checkpoint_unchanged": true,
+          "result": "incomplete-operational-error",
+          "stale_observation": "unresolved-reservation-no-redispatch"
         },
         "pacing_boundary": {
           "deadline": 35,
@@ -3291,6 +3365,26 @@
           "opening_after_pacing_admitted": true,
           "refusal": "remaining-family-exceeds-frozen-deadline",
           "reload_remains_unopened": true
+        },
+        "restored_dispatch_deadline": {
+          "finish_at_deadline": "remaining-family-exceeds-frozen-deadline",
+          "finish_past_deadline": "remaining-family-exceeds-frozen-deadline"
+        },
+        "restored_observation_flags": {
+          "match='true'": "invalid-observation-flags",
+          "match=0": "invalid-observation-flags",
+          "match=1": "invalid-observation-flags",
+          "match=2": "invalid-observation-flags",
+          "match=None": "invalid-observation-flags",
+          "valid='true'": "invalid-observation-flags",
+          "valid=0": "invalid-observation-flags",
+          "valid=1": "invalid-observation-flags",
+          "valid=2": "invalid-observation-flags",
+          "valid=None": "invalid-observation-flags"
+        },
+        "restored_pacing": {
+          "next_at_from_last_reservation": true,
+          "shortened_pause": "incoherent-reservation-pacing"
         },
         "selection_frozen": "selection-changed",
         "terminal_nonreplay": {
@@ -11327,6 +11421,7 @@
           "deterministic_power": 1.0,
           "direction": "positive",
           "theta": 0.138897600107,
+          "theta_relation_to_lower_bound": "below",
           "verdict": true
         },
         {
@@ -11335,6 +11430,7 @@
           "deterministic_power": 0.0,
           "direction": "positive",
           "theta": 0.138897600107,
+          "theta_relation_to_lower_bound": "equal",
           "verdict": false
         },
         {
@@ -11343,6 +11439,7 @@
           "deterministic_power": 0.0,
           "direction": "positive",
           "theta": 0.138897600107,
+          "theta_relation_to_lower_bound": "above",
           "verdict": false
         },
         {
@@ -11351,6 +11448,7 @@
           "deterministic_power": 1.0,
           "direction": "negative",
           "theta": 0.138897600107,
+          "theta_relation_to_lower_bound": "below",
           "verdict": true
         },
         {
@@ -11359,6 +11457,7 @@
           "deterministic_power": 0.0,
           "direction": "negative",
           "theta": 0.138897600107,
+          "theta_relation_to_lower_bound": "equal",
           "verdict": false
         },
         {
@@ -11367,6 +11466,7 @@
           "deterministic_power": 0.0,
           "direction": "negative",
           "theta": 0.138897600107,
+          "theta_relation_to_lower_bound": "above",
           "verdict": false
         }
       ],

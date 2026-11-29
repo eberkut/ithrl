@@ -171,9 +171,15 @@ unchecked.
 Preparation publication supports Linux only and requires `renameat2(RENAME_NOREPLACE)` in libc,
 the kernel and destination filesystem. Other platforms refuse before writing; unsupported Linux
 filesystems also refuse publication.
+If the final directory sync fails after atomic publication, the command reports
+`preparation-published-durability-unconfirmed`. The complete bundle exists, but crash durability
+is unconfirmed. Inspect and preserve that output privately; retrying at the same path is refused.
 
 The status is `structurally-prepared; native-admission-unchecked`. Inspect the private bundle, then
 run the command printed by preparation (`next_command` in its JSON summary) for its dry run.
+When a path contains terminal control characters, the text summary prints the command as a JSON
+string labeled for decoding before use. Decode that string, or use the decoded `next_command`
+from `--format json`; the terminal-safe escapes are not literal path characters.
 For this fake-runner example, removing `A` makes
 the target unmatched; execution with these settings can confirm degradation with zero provider
 calls. The two calibration and twenty confirmation samples per arm demonstrate that deterministic

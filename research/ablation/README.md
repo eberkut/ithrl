@@ -62,7 +62,18 @@ imports may be warm. For a separate diagnostic run, append
 Do not compare profiled timings directly with unprofiled latency.
 
 To measure the complete installed command, including interpreter startup, profile parsing,
-serialization, path checks and publication with fsync, run the separate console cases:
+serialization, path checks and publication with fsync, use Linux with the publication prerequisites
+in the [comparison guide](../../docs/comparison.md#prepare-a-declared-removal). The fixture builds
+and installs offline: its build and locked runtime dependencies must remain in the uv cache.
+A synchronized `.venv` alone is insufficient after cache pruning. To repopulate that cache, run
+these commands with package-index access before the offline benchmark:
+
+```bash
+UV_PYTHON=3.14 uv sync --locked --all-groups --all-extras --reinstall
+UV_PYTHON=3.14 uv build --wheel --no-sources
+```
+
+Then run the separate console cases:
 
 ```bash
 UV_PYTHON=3.14 uv run --locked --offline --no-sync pytest \

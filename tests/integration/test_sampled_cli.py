@@ -11,6 +11,7 @@ import shutil
 import socket
 import stat
 import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta, tzinfo
@@ -2209,6 +2210,7 @@ def _comparison_authoring_settings() -> ComparisonPreparationSettings:
 
 
 @pytest.mark.parametrize("operator_case", ["extra-assistant-context"], indirect=True)
+@pytest.mark.skipif(sys.platform != "linux", reason="publication requires Linux no-replace rename")
 def test_published_edited_reproducer_prepares_ablation_without_reusing_observations(
     operator_case: OperatorCase,
     monkeypatch: pytest.MonkeyPatch,

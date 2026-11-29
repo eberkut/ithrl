@@ -21,6 +21,7 @@ from ithrl.comparison.engine import comparison_budget_bounds, comparison_budget_
 from ithrl.execution.budget import SamplingAttemptCost, sampling_freshness_refusal
 from ithrl.experiment import MAX_SAMPLING_FRESHNESS_SECONDS, SamplingArmTarget
 from ithrl.mutation import ContextSelection
+from ithrl.results.validation import loads_json
 
 from .examples import run_examples
 from .inference import run_statistics
@@ -326,6 +327,13 @@ def _check_reference_validation() -> None:
     assert not _reference_matches(0, False)
     assert not _reference_matches({"value": False}, {"value": 0})
     assert _reference_matches({"value": False}, {"value": False})
+    for malformed in ('{"schema_version": 2, "schema_version": 1}', '{"value": NaN}'):
+        try:
+            loads_json(malformed, label="explanation reference")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("ambiguous or nonfinite reference accepted")
 
 
 def report() -> dict[str, Any]:
@@ -357,7 +365,10 @@ def main() -> None:
     value = report()
     encoded = json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n"
     if options.verify:
-        if not _reference_matches(value, json.loads(REFERENCE.read_text(encoding="utf-8"))):
+        if not _reference_matches(
+            value,
+            loads_json(REFERENCE.read_text(encoding="utf-8"), label="explanation reference"),
+        ):
             raise SystemExit("Explanation study differs from results.json")
         print(  # noqa: T201
             "Verified explanation examples, exact bounds/power, lifecycle and complete cost proposals."

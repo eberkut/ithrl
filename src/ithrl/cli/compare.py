@@ -760,9 +760,14 @@ def _handle(
                     / "comparison-profiles"
                     / f"{profile.digest}.json"
                 )
-            profile_path = _observation_store_path(
-                workspace, original_workspace or workspace.root, profile_path
-            )
+            try:
+                profile_path = _observation_store_path(
+                    workspace, original_workspace or workspace.root, profile_path
+                )
+            except (OSError, ValueError):
+                raise ComparisonInputRefusal(
+                    "comparison-input-or-execution-refused", harness_started=harness_started
+                ) from None
             if profile_path in observation_storage_paths(store_path):
                 raise ComparisonInputRefusal("profile-store-overlap")
             save_comparison_profile(profile_path, profile)

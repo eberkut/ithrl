@@ -322,7 +322,10 @@ def _publish_bundle(
         if file_identity(destination.parent.lstat()) != parent_identity:
             raise PreparationError("preparation-parent-changed")
         _publish_directory_noreplace(staging, destination)
-        _sync_directory(destination.parent)
+        try:
+            _sync_directory(destination.parent)
+        except OSError:
+            raise PreparationError("preparation-published-durability-unconfirmed") from None
     finally:
         if staging.exists():
             shutil.rmtree(staging)
@@ -806,8 +809,13 @@ def prepare_compare(
                 raise PreparationError("preparation-input-changed")
         _publish_bundle(destination, files, protected=protected, workspace=protected_workspace)
     except PreparationError as error:
+        message = (
+            "The complete comparison bundle was published, but its directory durability is unconfirmed. Inspect the existing --output privately and preserve it; do not retry at the same path."
+            if error.code == "preparation-published-durability-unconfirmed"
+            else f"Comparison preparation refused ({error.code}). {_refusal_guidance(error)}"
+        )
         fail(
-            f"Comparison preparation refused ({error.code}). {_refusal_guidance(error)}",
+            message,
             ExitCode.USAGE,
             output_format,
             "prepare",
@@ -909,5 +917,12 @@ def prepare_compare(
         print_plain(console, "  historical sample credit: 0; execution authorized: false")
         print_plain(console, "  current native admission: unchecked")
         print_plain(console, summary["next_action"])
-        print_plain(console, f"  Command ({shell}): {command}", soft_wrap=True)
+        if command.isprintable():
+            print_plain(console, f"  Command ({shell}): {command}", soft_wrap=True)
+        else:
+            print_plain(
+                console,
+                f"  next_command (JSON string; decode before running in {shell}): {json.dumps(command, ensure_ascii=True)}",
+                soft_wrap=True,
+            )
         print_plain(console, "No harness probes, provider calls or actions were executed.")

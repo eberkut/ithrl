@@ -86,7 +86,7 @@ class ConvolutionCheck(TypedDict):
     absolute_error: float
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=64, typed=True)
 def cp_endpoints(n: int, gamma: float) -> tuple[tuple[float, ...], tuple[float, ...]]:
     """Return immutable lower/upper endpoint arrays with one-sided error gamma.
 
@@ -274,7 +274,7 @@ def sensitivity_alternatives_power(
     return float(np.sum(weights[accept]))
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=16, typed=True)
 def _pair_orders(n: int, gamma: float) -> tuple[np.ndarray, ...]:
     """Cache bounded immutable O(n squared) endpoint sums and sort orders."""
     lower, upper = cp_endpoints(n, gamma)
@@ -400,6 +400,20 @@ def _alternative_row(
 
 def run_statistics() -> dict[str, Any]:
     """Return the deterministic study tables and independent verification results."""
+    # Warm both caches before checking that equal-valued nonintegers still refuse.
+    cp_endpoints(1, FAMILY_ALPHA / 4)
+    interaction_power(1, (1.0, 0.0, 0.0, 1.0))
+    for calculate in (
+        lambda n: cp_endpoints(n, FAMILY_ALPHA / 4),
+        lambda n: interaction_power(n, (1.0, 0.0, 0.0, 1.0)),
+    ):
+        for invalid in (True, 1.0):
+            try:
+                calculate(invalid)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError("cached calculation accepted a noninteger sample size")
     alternatives: list[AlternativeRow] = []
     asymmetric: list[AlternativeRow] = []
     interactions: list[InteractionRow] = []
@@ -721,7 +735,11 @@ def run_statistics() -> dict[str, Any]:
         ("positive", (7, 0, 0, 7), (1.0, 0.0, 0.0, 1.0)),
         ("negative", (0, 7, 7, 0), (0.0, 1.0, 1.0, 0.0)),
     ):
-        for theta in (nextafter(boundary, -inf), boundary, nextafter(boundary, inf)):
+        for relation, theta in (
+            ("below", nextafter(boundary, -inf)),
+            ("equal", boundary),
+            ("above", nextafter(boundary, inf)),
+        ):
             verdict = fixed_interaction_decision(
                 matches, (7, 7, 7, 7), (7, 7, 7, 7), theta=theta, direction=direction
             )
@@ -730,6 +748,7 @@ def run_statistics() -> dict[str, Any]:
                 {
                     "direction": direction,
                     "theta": theta,
+                    "theta_relation_to_lower_bound": relation,
                     "computed_lower_bound": boundary,
                     "verdict": verdict,
                     "deterministic_power": power,

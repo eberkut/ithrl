@@ -272,10 +272,11 @@ def _fingerprint(metadata: os.stat_result) -> tuple[int, ...]:
 
 def _entry_names(root: Path) -> frozenset[str]:
     names: set[str] = set()
-    for entry in root.iterdir():
-        names.add(entry.name)
-        if len(names) > 8:
-            raise ValueError("snapshot has too many entries")
+    with os.scandir(root) as entries:
+        for index, entry in enumerate(entries):
+            if index == 8:
+                raise ValueError("snapshot has too many entries")
+            names.add(entry.name)
     return frozenset(names)
 
 

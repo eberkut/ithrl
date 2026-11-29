@@ -8,9 +8,12 @@ import shutil
 import sqlite3
 import subprocess
 from collections import Counter
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -392,6 +395,39 @@ def _sampled(
 
 def _forbid_runtime(*_args: Any, **_kwargs: Any) -> None:
     raise AssertionError("offline inspection must not access processes or SQLite")
+
+
+@pytest.mark.parametrize("count", [0, 8, 9, 100])
+def test_snapshot_entry_scan_stops_at_nine_and_closes_the_iterator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    from ithrl.results.inspection import _entry_names
+
+    consumed: list[int] = []
+    closed: list[bool] = []
+
+    def entries() -> Iterator[SimpleNamespace]:
+        for index in range(count):
+            consumed.append(index)
+            assert len(consumed) <= 9
+            yield SimpleNamespace(name=str(index))
+
+    @contextmanager
+    def scan(path: Path) -> Iterator[Iterator[SimpleNamespace]]:
+        assert path == tmp_path
+        try:
+            yield entries()
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr("ithrl.results.inspection.os.scandir", scan)
+    if count > 8:
+        with pytest.raises(ValueError, match="too many entries"):
+            _entry_names(tmp_path)
+    else:
+        assert _entry_names(tmp_path) == frozenset(str(index) for index in range(count))
+    assert len(consumed) == min(count, 9)
+    assert closed == [True]
 
 
 def test_inspection_refuses_a_file_that_acquires_a_link_during_its_read(

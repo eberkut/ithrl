@@ -9,6 +9,7 @@ import shlex
 import socket
 import stat
 import subprocess
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -62,6 +63,10 @@ from ithrl.preparation import NativePreparationReceipt, PreparationError
 from ithrl.synthetic import extract_inference
 from native_support import codex, copilot
 from native_support.smoke import protected_tree
+
+linux_publication = pytest.mark.skipif(
+    sys.platform != "linux", reason="publication requires Linux no-replace rename"
+)
 
 
 @dataclass(frozen=True)
@@ -305,6 +310,7 @@ def saved_native_handoff(command: list[str], profile: ComparisonProfile) -> list
     return [*command, "--acknowledge-model-execution"]
 
 
+@linux_publication
 def test_original_preparation_is_private_exact_and_offline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -349,6 +355,25 @@ def test_original_preparation_is_private_exact_and_offline(
         assert all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in output.iterdir())
 
 
+@linux_publication
+def test_text_handoff_with_a_tab_path_is_reversible_json(tmp_path: Path) -> None:
+    source = inputs(tmp_path)
+    output = tmp_path / "tab\tpath"
+    command = arguments(source, output)
+    command[command.index("--format") + 1] = "human"
+    result = CliRunner().invoke(app, command)
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    label = "next_command (JSON string; decode before running in posix): "
+    encoded = result.stdout.split(label, 1)[1].splitlines()[0]
+    handoff = shlex.split(json.loads(encoded))[1:]
+    assert handoff[handoff.index("--preparation") + 1] == str(output / "ablation.json")
+    assert "\t" not in result.output
+    checked = CliRunner().invoke(app, [*handoff, "--format", "json"])
+    assert checked.exit_code == ExitCode.SUCCESS, checked.output
+    assert json.loads(checked.stdout)["status"] == "ready"
+
+
+@linux_publication
 def test_generated_handoff_runs_fake_calibration_confirmation_and_inspection(
     tmp_path: Path,
 ) -> None:
@@ -388,6 +413,7 @@ def test_generated_handoff_runs_fake_calibration_confirmation_and_inspection(
     assert json.loads(inspected.stdout)["status"] == "confirmed-degradation"
 
 
+@linux_publication
 def test_del_and_astral_predicates_and_markers_survive_the_printed_handoff(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -421,9 +447,18 @@ def test_del_and_astral_predicates_and_markers_survive_the_printed_handoff(
         app, [*shlex.split(summary["next_command"])[1:], "--format", "json"]
     )
     assert result.exit_code == ExitCode.SUCCESS, result.output
-    assert json.loads(result.stdout)["status"] == "ready"
-    assert json.loads(result.stdout)["harness_started"] is False
-    assert marker not in result.output
+    decoded = json.loads(result.stdout)
+    assert decoded["status"] == "ready"
+    assert decoded["harness_started"] is False
+    values: list[Any] = [decoded]
+    while values:
+        value = values.pop()
+        if isinstance(value, str):
+            assert marker not in value
+        elif isinstance(value, dict):
+            values.extend(value.values())
+        elif isinstance(value, list):
+            values.extend(value)
 
 
 @pytest.mark.parametrize("invalid_rendering", ["malformed", "changed-identity"])
@@ -451,6 +486,7 @@ def test_experiment_roundtrip_is_verified_before_bundle_publication(
     assert not output.parent.exists()
 
 
+@linux_publication
 def test_explicit_retained_selection_is_a_proposal_with_common_omissions(tmp_path: Path) -> None:
     source = inputs(tmp_path)
     selection = tmp_path / "selection.json"
@@ -480,6 +516,7 @@ def test_explicit_retained_selection_is_a_proposal_with_common_omissions(tmp_pat
 
 
 @pytest.mark.parametrize("output_format", ["human", "json"])
+@linux_publication
 def test_removal_summary_distinguishes_record_closure_and_text_edits(
     tmp_path: Path, output_format: str
 ) -> None:
@@ -524,6 +561,7 @@ def test_removal_summary_distinguishes_record_closure_and_text_edits(
         assert "No harness probes, provider calls or actions were executed." in human
 
 
+@linux_publication
 def test_effective_whole_record_count_includes_dependent_records(tmp_path: Path) -> None:
     raw = json.loads((Path(__file__).parents[1] / "fixtures/synthetic-trace.json").read_text())
     raw["inferences"][0]["request"]["input"][1:3] = [
@@ -568,6 +606,7 @@ def test_missing_settings_names_are_actionable_and_content_safe(
 
 @pytest.mark.parametrize("output_format", ["human", "json"])
 @pytest.mark.parametrize("invalid_seed", ['"private-invalid-value"', "2026-11-28"])
+@linux_publication
 def test_invalid_settings_keep_input_values_and_unknown_keys_private(
     tmp_path: Path, output_format: str, invalid_seed: str
 ) -> None:
@@ -597,6 +636,7 @@ def test_invalid_settings_keep_input_values_and_unknown_keys_private(
 
 @pytest.mark.parametrize("output_format", ["human", "json"])
 @pytest.mark.parametrize("missing_field", ["confirmation.alpha", "limits.attempt_timeout_seconds"])
+@linux_publication
 def test_incomplete_settings_require_file_fields_before_explicit_overrides(
     tmp_path: Path, output_format: str, missing_field: str
 ) -> None:
@@ -795,6 +835,7 @@ def test_preparation_refusals_leave_inputs_unchanged(tmp_path: Path, variant: st
 
 
 @pytest.mark.parametrize("source_input", [True, False], ids=["source-profile", "unrelated"])
+@linux_publication
 def test_publication_leaves_a_predictably_named_sibling_untouched(
     tmp_path: Path, source_input: bool
 ) -> None:
@@ -864,9 +905,8 @@ def test_reverse_spelling_of_a_protected_junction_refuses_before_publication(
     monkeypatch.setattr(Path, "is_junction", is_junction)
     monkeypatch.setattr("ithrl.cli.comparison_preparation.prepare_target_path", forbidden)
     with pytest.raises(PreparationError, match="preparation-protected-junction"):
-        _publish_bundle(
+        _check_output(
             output,
-            {"ablation.json": "unpublished"},
             protected=(protected,),
             workspace=original,
         )
@@ -902,9 +942,8 @@ def test_resolved_alias_overlap_refuses_before_publication(
     monkeypatch.setattr(Path, "resolve", resolve)
     monkeypatch.setattr("ithrl.cli.comparison_preparation.prepare_target_path", forbidden)
     with pytest.raises(PreparationError, match="preparation-output-overlap"):
-        _publish_bundle(
+        _check_output(
             output,
-            {"ablation.json": "unpublished"},
             protected=(protected,),
             workspace=original,
         )
@@ -922,6 +961,7 @@ def test_windows_directory_publication_is_unsupported(
     staging.rename.assert_not_called()
 
 
+@linux_publication
 def test_concurrent_publishers_leave_one_complete_bundle_without_a_lock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -960,6 +1000,7 @@ def test_concurrent_publishers_leave_one_complete_bundle_without_a_lock(
     assert not list(tmp_path.glob(".ablation*"))
 
 
+@linux_publication
 def test_tampered_generated_file_refuses_before_preflight(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -976,6 +1017,7 @@ def test_tampered_generated_file_refuses_before_preflight(
     assert json.loads(result.stdout)["error_code"] == "preparation-generated-file-mismatch"
 
 
+@linux_publication
 def test_reusable_settings_accept_explicit_overrides(tmp_path: Path) -> None:
     source = inputs(tmp_path)
     prepared = tmp_path / "first"
@@ -1013,6 +1055,7 @@ def test_reusable_settings_accept_explicit_overrides(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("variant", ["config", "experiment"])
+@linux_publication
 def test_foreign_handoff_inputs_refuse_before_current_preflight(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, variant: str
 ) -> None:
@@ -1038,6 +1081,7 @@ def test_foreign_handoff_inputs_refuse_before_current_preflight(
     assert json.loads(result.stdout)["error_code"] == "preparation-input-mismatch"
 
 
+@linux_publication
 def test_current_profile_plan_drift_is_refused_before_storage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1060,6 +1104,7 @@ def test_current_profile_plan_drift_is_refused_before_storage(
     assert not (source.workspace.root / ".runs").exists()
 
 
+@linux_publication
 def test_saved_native_profile_is_bound_to_the_draft_before_current_detection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1102,6 +1147,7 @@ def test_saved_native_profile_is_bound_to_the_draft_before_current_detection(
 
 
 @pytest.mark.parametrize("drift", ["plan", "report", "saved-profile"])
+@linux_publication
 def test_post_detection_handoff_refusals_report_that_the_harness_started(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, drift: str
 ) -> None:
@@ -1141,6 +1187,7 @@ def test_post_detection_handoff_refusals_report_that_the_harness_started(
 
 
 @pytest.mark.parametrize("stage", ["capacity", "prepare-value", "admission-value"])
+@linux_publication
 def test_refusals_after_native_selection_preserve_the_known_harness_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str
 ) -> None:
@@ -1187,6 +1234,7 @@ def test_refusals_after_native_selection_preserve_the_known_harness_state(
 
 
 @pytest.mark.parametrize("path_failure", ["store-collision", "protected-path"])
+@linux_publication
 def test_default_profile_path_refusals_after_detection_do_not_claim_no_harness(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, path_failure: str
 ) -> None:
@@ -1224,9 +1272,7 @@ def test_default_profile_path_refusals_after_detection_do_not_claim_no_harness(
         else "comparison-input-or-execution-refused"
     )
     assert json.loads(result.stdout)["error_code"] == expected
-    assert json.loads(result.stdout)["harness_started"] is (
-        True if path_failure == "store-collision" else None
-    )
+    assert json.loads(result.stdout)["harness_started"] is True
     assert "private-invalid-data-root" not in result.output
     probe.assert_called_once()
     assert not default_profile.exists()
@@ -1234,6 +1280,7 @@ def test_default_profile_path_refusals_after_detection_do_not_claim_no_harness(
 
 
 @pytest.mark.parametrize("existing", ["malformed", "different"])
+@linux_publication
 def test_existing_profile_refusal_after_detection_preserves_bytes_and_known_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: str
 ) -> None:
@@ -1265,6 +1312,7 @@ def test_existing_profile_refusal_after_detection_preserves_bytes_and_known_stat
     assert not (source.workspace.root / ".runs").exists()
 
 
+@linux_publication
 def test_malformed_saved_profile_refuses_before_detection_with_no_harness(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1289,6 +1337,7 @@ def test_malformed_saved_profile_refuses_before_detection_with_no_harness(
     assert not (source.workspace.root / ".runs").exists()
 
 
+@linux_publication
 def test_result_conflict_after_detection_keeps_its_publication_details(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1326,6 +1375,46 @@ def test_result_conflict_after_detection_keeps_its_publication_details(
     assert not session.run_directory.exists()
 
 
+@linux_publication
+@pytest.mark.parametrize("boundary", ["before-rename", "after-rename"])
+def test_directory_sync_failure_reports_whether_the_bundle_was_published(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    from ithrl.cli import comparison_preparation
+
+    source = inputs(tmp_path)
+    before = protected_tree(tmp_path)
+    output = tmp_path / "ablation"
+    sync = comparison_preparation._sync_directory
+
+    def fail_sync(path: Path) -> None:
+        if (path == output.parent) == (boundary == "after-rename"):
+            raise OSError("private-sync-error")
+        sync(path)
+
+    monkeypatch.setattr(comparison_preparation, "_sync_directory", fail_sync)
+    result = CliRunner().invoke(app, arguments(source, output))
+    assert result.exit_code == ExitCode.USAGE, result.output
+    report = json.loads(result.stdout)
+    assert "private-sync-error" not in result.output
+    if boundary == "after-rename":
+        assert report["error_code"] == "preparation-published-durability-unconfirmed"
+        assert "published" in report["message"]
+        assert "preserve" in report["message"]
+        load_preparation_report(output / "ablation.json")
+        published = protected_tree(output)
+        retry = CliRunner().invoke(app, arguments(source, output))
+        assert json.loads(retry.stdout)["error_code"] == "preparation-output-exists"
+        assert protected_tree(output) == published
+    else:
+        assert report["error_code"] == "comparison-preparation-invalid"
+        assert not output.exists()
+    assert not list(tmp_path.glob(".ablation-*"))
+    after = protected_tree(tmp_path)
+    assert {path: after[path] for path in before} == before
+
+
+@linux_publication
 def test_failed_staging_removes_only_its_unpublished_output(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1358,6 +1447,7 @@ def test_preparation_output_refuses_reserved_native_state(
     assert not reserved.exists()
 
 
+@linux_publication
 def test_concurrently_created_empty_output_is_never_replaced(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1397,6 +1487,7 @@ def test_unavailable_atomic_publication_refuses_before_private_creation(
     assert not output.parent.exists()
 
 
+@linux_publication
 def test_profile_verification_rejects_a_changed_report(tmp_path: Path) -> None:
     source = inputs(tmp_path)
     output = tmp_path / "ablation"
@@ -1416,6 +1507,7 @@ def test_profile_verification_rejects_a_changed_report(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("schema", [True, 1.0, "1"])
+@linux_publication
 def test_preparation_report_requires_an_integer_schema(tmp_path: Path, schema: object) -> None:
     source = inputs(tmp_path)
     output = tmp_path / "ablation"
@@ -1426,7 +1518,9 @@ def test_preparation_report_requires_an_integer_schema(tmp_path: Path, schema: o
         ComparisonPreparationReport.model_validate_json(json.dumps(raw))
 
 
-@pytest.mark.parametrize("sink", ["profile", "selection", "report", "preflight"])
+@pytest.mark.parametrize(
+    "sink", ["profile", "selection", pytest.param("report", marks=linux_publication), "preflight"]
+)
 @pytest.mark.parametrize("variant", ["duplicate", "nonfinite", "depth"])
 def test_private_json_policy_runs_before_typed_parsing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sink: str, variant: str
@@ -1487,6 +1581,7 @@ def test_private_json_policy_runs_before_typed_parsing(
 
 @pytest.mark.parametrize("objective", ["repair", "degradation"])
 @pytest.mark.parametrize("aligned", [True, False], ids=["aligned", "reversed"])
+@linux_publication
 def test_calibration_gates_follow_the_positive_and_negative_arm(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, objective: str, aligned: bool
 ) -> None:
@@ -1546,6 +1641,7 @@ def test_calibration_gates_follow_the_positive_and_negative_arm(
 
 
 @pytest.mark.parametrize("harness", ["codex", "copilot"])
+@linux_publication
 def test_canonical_receipt_and_exact_experiment_prepare_without_runtime_access(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, harness: str
 ) -> None:
@@ -1683,6 +1779,7 @@ def graded_profile(source: Inputs) -> ComparisonProfile:
 
 
 @pytest.mark.parametrize("saved_profile", [False, True])
+@linux_publication
 def test_handcrafted_graded_handoff_refuses_before_probes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, saved_profile: bool
 ) -> None:
@@ -1728,6 +1825,7 @@ def test_handcrafted_graded_handoff_refuses_before_probes(
     assert not (source.workspace.root / ".runs").exists()
 
 
+@linux_publication
 def test_omitted_request_cap_is_forwarded_from_the_draft(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1755,6 +1853,7 @@ def test_omitted_request_cap_is_forwarded_from_the_draft(
     assert json.loads(result.stdout)["error_code"] == "recorded-cap-observed"
 
 
+@linux_publication
 def test_detection_next_command_preserves_explicit_observation_store(tmp_path: Path) -> None:
     source = inputs(tmp_path)
     output = tmp_path / "ablation"

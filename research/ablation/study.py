@@ -42,6 +42,7 @@ from ithrl.experiment import (
 from ithrl.measurement import RunnerExecutionError, normalize_run_result, observe_once
 from ithrl.mutation import ContextSelection, TextAppend, TextMutation
 from ithrl.observations import ObservationOutcome, ObservationStore
+from ithrl.results.validation import loads_json
 from ithrl.runner import PreparedAttempt
 from ithrl.runner.contracts import RunnerError, RunnerErrorCode, RunResult
 from ithrl.runner.fake import FakeRunner
@@ -866,6 +867,14 @@ def _check_reference_validation() -> None:
     for actual, expected in ((False, 0), (True, 1), (0, False), (1, True)):
         assert not _reference_matches({"value": actual}, {"value": expected})
     assert _reference_matches({"value": [False, 1]}, {"value": [False, 1]})
+    for malformed in ('{"schema_version": 2, "schema_version": 1}', '{"value": NaN}'):
+        try:
+            loads_json(malformed, label="ablation reference")
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("ambiguous or nonfinite reference accepted")
+    assert _reference_matches({"value": 1}, loads_json('{ "value" : 1 }', label="reference"))
 
 
 def main() -> None:
@@ -887,9 +896,9 @@ def main() -> None:
     assert content_digest(result) == ORIGINAL_RESULT_DIGEST, "original study record changed"
     result["power_cost_frontier"] = power_cost_frontier(original_budget)
     if args.verify:
-        assert _reference_matches(result, json.loads(REFERENCE.read_text())), (
-            "reference differs from replay"
-        )
+        assert _reference_matches(
+            result, loads_json(REFERENCE.read_text(encoding="utf-8"), label="ablation reference")
+        ), "reference differs from replay"
         sys.stdout.write(
             "Verified ablation examples, original statistics/budget and 20/40/60/80 power-cost frontier.\n"
         )
