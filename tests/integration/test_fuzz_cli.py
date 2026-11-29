@@ -51,11 +51,11 @@ max_attempts = 2
 [confirmation]
 alpha = 0.05
 [confirmation.original]
-required_valid = 20
-max_attempts = 20
+required_valid = {confirmation_samples}
+max_attempts = {confirmation_samples}
 [confirmation.mutant]
-required_valid = 20
-max_attempts = 20
+required_valid = {confirmation_samples}
+max_attempts = {confirmation_samples}
 [limits]
 max_provider_calls = 0
 max_wall_time_seconds = 10000
@@ -68,6 +68,7 @@ def inputs(
     *,
     source_backed: bool = False,
     harness: Literal["codex", "copilot"] = "codex",
+    confirmation_samples: int = 7,
 ) -> list[str]:
     if source_backed:
         if harness == "copilot":
@@ -85,7 +86,7 @@ def inputs(
             case_path=tmp_path / "case",
         )
     config = tmp_path / "fuzz.toml"
-    config.write_text(CONFIGURATION)
+    config.write_text(CONFIGURATION.format(confirmation_samples=confirmation_samples))
     config.chmod(0o600)
     return [
         "fuzz",
@@ -135,7 +136,7 @@ def test_fake_dry_run_has_no_execution_or_storage(
 
 
 def test_fake_campaign_saved_rates_and_terminal_resume(tmp_path: Path) -> None:
-    args = inputs(tmp_path)
+    args = inputs(tmp_path, confirmation_samples=20)
     config = tmp_path / "fuzz.toml"
     config.write_text(
         config.read_text().replace(
@@ -191,6 +192,7 @@ def mock_native(
     source_backed: bool = False,
     fresh: bool = False,
     harness: Literal["codex", "copilot"] = "codex",
+    confirmation_samples: int = 7,
 ):
     from fuzz_support import FuzzRunner
     from ithrl.behavior import FinalResponseTarget
@@ -204,7 +206,12 @@ def mock_native(
     from ithrl.fuzz.configuration import FuzzConfiguration
     from ithrl.runner import RunnerRegistry
 
-    args = inputs(tmp_path, source_backed=source_backed, harness=harness)
+    args = inputs(
+        tmp_path,
+        source_backed=source_backed,
+        harness=harness,
+        confirmation_samples=confirmation_samples,
+    )
     runner = FuzzRunner()
     if source_backed:
         from ithrl.runner import RunAccounting
@@ -254,7 +261,7 @@ def mock_native(
         monkeypatch.setattr(runner, "run", native_run)
     config_path = tmp_path / "fuzz.toml"
     config_path.write_text(
-        CONFIGURATION.replace("max_provider_calls = 0", "max_provider_calls = 500")
+        config_path.read_text().replace("max_provider_calls = 0", "max_provider_calls = 500")
     )
     config = FuzzConfiguration.from_toml(config_path.read_text())
     experiment = SampledExperimentDefinition(
@@ -644,7 +651,9 @@ def test_insufficient_budget_is_visible_before_storage_or_execution(tmp_path: Pa
     args = inputs(tmp_path)
     config_path = tmp_path / "fuzz.toml"
     config_path.write_text(
-        CONFIGURATION.replace("max_wall_time_seconds = 10000", "max_wall_time_seconds = 1")
+        config_path.read_text().replace(
+            "max_wall_time_seconds = 10000", "max_wall_time_seconds = 1"
+        )
     )
     result = CliRunner().invoke(app, [*args, "--dry-run"])
     report = json.loads(result.stdout)
@@ -1028,7 +1037,7 @@ def test_tampered_fuzz_resume_refuses_before_execution(
 def test_budget_exhaustion_protects_confirmation_and_is_terminal_through_cli(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    args, runner, _ = mock_native(tmp_path, monkeypatch)
+    args, runner, _ = mock_native(tmp_path, monkeypatch, confirmation_samples=20)
     config = tmp_path / "fuzz.toml"
     config.write_text(
         config.read_text()
@@ -1325,7 +1334,9 @@ def test_fuzz_preparation_preserves_a_sampled_task_grader(
     monkeypatch.setattr(preflight, "validate_grading", available)
     monkeypatch.setattr(preflight, "validate_grading_runtime", available)
     config = FuzzConfiguration.from_toml(
-        CONFIGURATION.replace("attempt_timeout_seconds = 1", "attempt_timeout_seconds = 10")
+        CONFIGURATION.format(confirmation_samples=7).replace(
+            "attempt_timeout_seconds = 1", "attempt_timeout_seconds = 10"
+        )
     )
     profile, prepared = prepare_fuzz_profile(workspace, config, None, detect=False)
     assert isinstance(prepared.experiment, SampledExperimentDefinition)

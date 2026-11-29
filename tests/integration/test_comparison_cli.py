@@ -29,6 +29,7 @@ def inputs(
     both_reduced: bool = False,
     objective: str = "repair",
     trace_path: Path | None = None,
+    confirmation_samples: int = 7,
 ) -> list[str]:
     evidence = extract_inference(
         trace_path or Path(__file__).parents[1] / "fixtures/synthetic-trace.json",
@@ -66,11 +67,11 @@ max_attempts = 2
 [confirmation]
 alpha = 0.05
 [confirmation.reference]
-required_valid = 20
-max_attempts = 20
+required_valid = {confirmation_samples}
+max_attempts = {confirmation_samples}
 [confirmation.candidate]
-required_valid = 20
-max_attempts = 20
+required_valid = {confirmation_samples}
+max_attempts = {confirmation_samples}
 [limits]
 max_provider_calls = 0
 max_wall_time_seconds = 10000
@@ -93,7 +94,7 @@ attempt_timeout_seconds = 1
 def test_dry_run_admits_pair_without_execution_or_storage(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    args = inputs(tmp_path)
+    args = inputs(tmp_path, confirmation_samples=20)
 
     def forbidden(*_args: object, **_kwargs: object) -> None:
         pytest.fail("dry run dispatched a runner or detected a native runtime")
@@ -153,7 +154,7 @@ def test_removed_codex_replay_table_refuses_before_detection(
 def test_frozen_pair_confirmation_and_completed_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, both_reduced: bool
 ) -> None:
-    args = inputs(tmp_path, both_reduced=both_reduced)
+    args = inputs(tmp_path, both_reduced=both_reduced, confirmation_samples=20)
     result = CliRunner().invoke(app, args)
     assert result.exit_code == 0, result.output
     report = json.loads(result.stdout)
@@ -939,7 +940,7 @@ def test_dry_run_refuses_impossible_complete_block_freshness_without_storage(
 def test_calibration_only_repeat_then_fresh_confirmation_preserves_one_allowance(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    args = inputs(tmp_path)
+    args = inputs(tmp_path, confirmation_samples=20)
     pilot = CliRunner().invoke(app, [*args, "--calibration-only"])
     assert pilot.exit_code == 0, pilot.output
     report = json.loads(pilot.stdout)
@@ -999,7 +1000,10 @@ def test_calibration_only_repeat_then_fresh_confirmation_preserves_one_allowance
 
 
 def test_calibration_only_dry_run_keeps_full_reserve_and_pilot_command(tmp_path: Path) -> None:
-    result = CliRunner().invoke(app, [*inputs(tmp_path), "--dry-run", "--calibration-only"])
+    result = CliRunner().invoke(
+        app,
+        [*inputs(tmp_path, confirmation_samples=20), "--dry-run", "--calibration-only"],
+    )
     assert result.exit_code == 0, result.output
     report = json.loads(result.stdout)
     assert report["planned_attempts"] == 44

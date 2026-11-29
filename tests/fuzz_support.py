@@ -96,6 +96,7 @@ def setup(
     max_tokens: int | None = None,
     screen_valid: int = 8,
     screen_attempts: int = 18,
+    confirmation_samples: int = 20,
 ):
     evidence = extract_inference(
         Path(__file__).parent / "fixtures/synthetic-trace.json",
@@ -139,8 +140,8 @@ def setup(
                 "minimum_decrease": 0.4,
             },
             "confirmation": {
-                "original": {"required_valid": 20, "max_attempts": 36},
-                "mutant": {"required_valid": 20, "max_attempts": 36},
+                "original": {"required_valid": confirmation_samples, "max_attempts": 36},
+                "mutant": {"required_valid": confirmation_samples, "max_attempts": 36},
                 "alpha": 0.05,
             },
             "minimum_decrease": 0.1,
