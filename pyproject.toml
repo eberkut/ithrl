@@ -90,7 +90,7 @@ branding = [
 ]
 
 [tool.uv]
-required-version = "==0.13.9"
+required-version = ">=0.13.7,<0.14"
 
 [tool.semantic_release]
 allow_zero_version = true
