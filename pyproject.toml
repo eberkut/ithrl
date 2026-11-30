@@ -79,7 +79,7 @@ dev = [
   "PyYAML>=6",
   "radon==6.0.1",
   "ruff==0.17.6",
-  "rumdl==0.3.4",
+  "rumdl==0.3.5",
   "scipy-stubs>=1.18",
   "types-jsonschema>=4.25",
   "types-PyYAML>=6",
