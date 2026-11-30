@@ -9,6 +9,7 @@ from ithrl.execution.budget import (
     calibration_budget_bounds,
     sampling_attempt_cost,
     sampling_budget_refusal,
+    sampling_freshness_refusal,
 )
 from ithrl.execution.contracts import CapabilityProfile, ResourceLimits
 from ithrl.experiment import SampledCalibrationPhase
@@ -52,7 +53,10 @@ def test_sampling_attempt_cost_includes_cancellation_grace() -> None:
 
 
 @pytest.mark.parametrize(("seconds", "expected"), [(145, None), (144, "wall-time-budget")])
-def test_pacing_preserves_confirmation_wall_budget(seconds: int, expected: str | None) -> None:
+@pytest.mark.parametrize("wait_completed", [False, True])
+def test_pacing_preserves_confirmation_wall_budget(
+    seconds: int, expected: str | None, wait_completed: bool
+) -> None:
     allowance = _allowance(calls=14, seconds=seconds).model_copy(
         update={"inter_attempt_delay_seconds": 15}
     )
@@ -60,11 +64,12 @@ def test_pacing_preserves_confirmation_wall_budget(seconds: int, expected: str |
         sampling_budget_refusal(
             allowance=allowance,
             charged_provider_calls=4,
-            elapsed_seconds=20,
+            elapsed_seconds=35 if wait_completed else 20,
             remaining_attempts=3,
             attempt_cost=SamplingAttemptCost(provider_calls=2, runner_seconds=10),
             confirmation_attempts=2,
             search_blocks=1,
+            initial_pause_seconds=0 if wait_completed else 15,
             role="search",
         )
         == expected
@@ -72,8 +77,9 @@ def test_pacing_preserves_confirmation_wall_budget(seconds: int, expected: str |
 
 
 @pytest.mark.parametrize(("seconds", "expected"), [(70, None), (69, "wall-time-budget")])
+@pytest.mark.parametrize("wait_completed", [False, True])
 def test_paced_confirmation_charges_only_remaining_pauses(
-    seconds: int, expected: str | None
+    seconds: int, expected: str | None, wait_completed: bool
 ) -> None:
     allowance = _allowance(calls=8, seconds=seconds).model_copy(
         update={"inter_attempt_delay_seconds": 15}
@@ -82,14 +88,73 @@ def test_paced_confirmation_charges_only_remaining_pauses(
         sampling_budget_refusal(
             allowance=allowance,
             charged_provider_calls=4,
-            elapsed_seconds=20,
+            elapsed_seconds=35 if wait_completed else 20,
             remaining_attempts=2,
             attempt_cost=SamplingAttemptCost(provider_calls=2, runner_seconds=10),
             confirmation_attempts=2,
             search_blocks=1,
+            initial_pause_seconds=0 if wait_completed else 15,
             role="confirmation",
         )
         == expected
+    )
+
+
+@pytest.mark.parametrize(("window", "expected"), [(51, None), (50, "freshness-budget")])
+@pytest.mark.parametrize("wait_completed", [False, True])
+def test_freshness_admission_does_not_charge_a_completed_initial_pause(
+    window: int, expected: str | None, wait_completed: bool
+) -> None:
+    elapsed = 15 if wait_completed else 0
+    assert (
+        sampling_freshness_refusal(
+            remaining_attempts=2,
+            attempt_cost=SamplingAttemptCost(provider_calls=1, runner_seconds=10),
+            remaining_seconds=window - elapsed,
+            initial_pause_seconds=0 if wait_completed else 15,
+            inter_attempt_delay_seconds=15,
+        )
+        == expected
+    )
+
+
+@pytest.mark.parametrize("pause", [True, -1, float("nan"), float("inf")])
+def test_budget_helpers_refuse_invalid_outstanding_pause(pause: float) -> None:
+    with pytest.raises(ValueError, match="initial pause must be finite nonnegative"):
+        sampling_freshness_refusal(
+            remaining_attempts=2,
+            attempt_cost=SamplingAttemptCost(provider_calls=1, runner_seconds=10),
+            remaining_seconds=100,
+            initial_pause_seconds=pause,
+        )
+
+
+@pytest.mark.parametrize("pause", [0, 15])
+def test_completed_confirmation_needs_no_further_pacing_capacity(pause: int) -> None:
+    cost = SamplingAttemptCost(provider_calls=2, runner_seconds=10)
+    assert (
+        sampling_freshness_refusal(
+            remaining_attempts=0,
+            attempt_cost=cost,
+            remaining_seconds=1,
+            initial_pause_seconds=pause,
+            inter_attempt_delay_seconds=15,
+        )
+        is None
+    )
+    assert (
+        sampling_budget_refusal(
+            allowance=_allowance(seconds=100),
+            charged_provider_calls=20,
+            elapsed_seconds=100,
+            remaining_attempts=0,
+            attempt_cost=cost,
+            confirmation_attempts=2,
+            search_blocks=0,
+            role="confirmation",
+            initial_pause_seconds=pause,
+        )
+        is None
     )
 
 
@@ -107,6 +172,7 @@ def test_search_budget_fits_exact_remaining_cost_and_protected_confirmation() ->
             attempt_cost=cost,
             confirmation_attempts=2,
             search_blocks=3,
+            initial_pause_seconds=0,
             role="search",
         )
         is None
@@ -134,6 +200,7 @@ def test_search_budget_refuses_insufficient_call_or_time_capacity(
             attempt_cost=SamplingAttemptCost(provider_calls=2, runner_seconds=10),
             confirmation_attempts=2,
             search_blocks=1,
+            initial_pause_seconds=0,
             role="search",
         )
         == expected
@@ -152,6 +219,7 @@ def test_confirmation_consumes_reserve_without_double_charging() -> None:
             attempt_cost=SamplingAttemptCost(provider_calls=2, runner_seconds=10),
             confirmation_attempts=2,
             search_blocks=1,
+            initial_pause_seconds=0,
             role="confirmation",
         )
         is None
@@ -170,6 +238,7 @@ def test_confirmation_fits_remaining_whole_block_after_search_usage() -> None:
             attempt_cost=SamplingAttemptCost(provider_calls=2, runner_seconds=10),
             confirmation_attempts=2,
             search_blocks=1,
+            initial_pause_seconds=0,
             role="confirmation",
         )
         == "provider-call-budget"
@@ -187,6 +256,7 @@ def test_expired_wall_time_and_comparison_limit_are_refused() -> None:
             attempt_cost=cost,
             confirmation_attempts=1,
             search_blocks=1,
+            initial_pause_seconds=0,
             role="search",
         )
         == "wall-time-budget"
@@ -200,6 +270,7 @@ def test_expired_wall_time_and_comparison_limit_are_refused() -> None:
             attempt_cost=cost,
             confirmation_attempts=1,
             search_blocks=2,
+            initial_pause_seconds=0,
             role="search",
         )
         == "candidate-limit"
@@ -218,6 +289,7 @@ def test_invalid_budget_arguments_fail_closed() -> None:
             attempt_cost=object(),  # type: ignore[arg-type]
             confirmation_attempts=1,
             search_blocks=1,
+            initial_pause_seconds=0,
             role="search",
         )
     with pytest.raises(ValueError, match="charged provider calls"):
@@ -229,6 +301,7 @@ def test_invalid_budget_arguments_fail_closed() -> None:
             attempt_cost=cost,
             confirmation_attempts=1,
             search_blocks=1,
+            initial_pause_seconds=0,
             role="search",
         )
     with pytest.raises(ValueError, match="elapsed seconds"):
@@ -240,6 +313,7 @@ def test_invalid_budget_arguments_fail_closed() -> None:
             attempt_cost=cost,
             confirmation_attempts=1,
             search_blocks=1,
+            initial_pause_seconds=0,
             role="search",
         )
     with pytest.raises(ValueError, match="remaining attempts"):
@@ -251,6 +325,7 @@ def test_invalid_budget_arguments_fail_closed() -> None:
             attempt_cost=cost,
             confirmation_attempts=1,
             search_blocks=1,
+            initial_pause_seconds=0,
             role="search",
         )
     with pytest.raises(ValueError, match="confirmation attempts"):
@@ -262,6 +337,7 @@ def test_invalid_budget_arguments_fail_closed() -> None:
             attempt_cost=cost,
             confirmation_attempts=0,
             search_blocks=1,
+            initial_pause_seconds=0,
             role="search",
         )
     with pytest.raises(ValueError, match="role"):
@@ -273,6 +349,7 @@ def test_invalid_budget_arguments_fail_closed() -> None:
             attempt_cost=cost,
             confirmation_attempts=1,
             search_blocks=1,
+            initial_pause_seconds=0,
             role=cast(Literal["search", "confirmation"], "unsupported"),
         )
 
@@ -293,6 +370,7 @@ def test_confirmation_can_run_without_any_search_blocks() -> None:
             attempt_cost=SamplingAttemptCost(provider_calls=1, runner_seconds=5),
             confirmation_attempts=2,
             search_blocks=0,
+            initial_pause_seconds=0,
             role="confirmation",
         )
         is None

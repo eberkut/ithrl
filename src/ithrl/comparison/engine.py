@@ -175,6 +175,7 @@ def comparison_budget_refusal(
         attempt_cost=cost,
         remaining_seconds=config.freshness_seconds,
         inter_attempt_delay_seconds=config.limits.inter_attempt_delay_seconds,
+        initial_pause_seconds=config.limits.inter_attempt_delay_seconds,
     ):
         return "sampling-freshness-too-small"
     allowance = SamplingBudgetAllowance(
@@ -195,6 +196,7 @@ def comparison_budget_refusal(
         confirmation_attempts=bounds.confirmation_attempts,
         search_blocks=1,
         role="calibration",
+        initial_pause_seconds=config.limits.inter_attempt_delay_seconds,
     )
 
 

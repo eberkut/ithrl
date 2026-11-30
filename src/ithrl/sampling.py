@@ -15,6 +15,7 @@ from ithrl.execution.budget import (
     sampling_attempt_cost,
     sampling_budget_refusal,
     sampling_freshness_refusal,
+    sampling_remaining_seconds,
 )
 from ithrl.experiment import (
     SampledChangePlan,
@@ -329,7 +330,15 @@ async def _collect_sampling_block_owned(
             )
             if reason is not None:
                 return SamplingCollectionResult(block, usage, reason)
-        reason = _budget_reason(state, plan, usage, remaining, cost, active)
+        initial_pause = sampling_pacing_delay(state, store, now)
+        if family_authority is not None:
+            parent_delay = family_authority.pacing_delay(now=now)
+            if not isfinite(parent_delay) or parent_delay < 0:
+                raise ValueError("family pacing delay must be finite nonnegative seconds")
+            initial_pause = max(initial_pause, parent_delay)
+        reason = _budget_reason(
+            state, plan, usage, remaining, cost, active, initial_pause_seconds=initial_pause
+        )
         if reason is not None:
             return SamplingCollectionResult(block, usage, reason)
         arm = plan.schedule[position]
@@ -344,12 +353,9 @@ async def _collect_sampling_block_owned(
             not item.allows_fresh_attempt(plan.procedure.eligibility_policy) for item in previous
         ):
             return SamplingCollectionResult(block, usage, "unsafe-prior-attempt")
-        delay = sampling_pacing_delay(state, store, clock())
-        if family_authority is not None:
-            parent_delay = family_authority.pacing_delay(now=clock())
-            if not isfinite(parent_delay) or parent_delay < 0:
-                raise ValueError("family pacing delay must be finite nonnegative seconds")
-            delay = max(delay, parent_delay)
+        # Owned progress cannot change during read-only lookup. Time spent in
+        # that lookup pays down the same pause; it does not start another one.
+        delay = max(0.0, initial_pause - (clock() - now).total_seconds())
         if delay:
             # Wait before publishing any reservation. Cancellation leaves no dispatch to replay.
             snapshot = None
@@ -380,7 +386,15 @@ async def _collect_sampling_block_owned(
             )
             if reason is not None:
                 return SamplingCollectionResult(block, refreshed, reason)
-        reason = _budget_reason(state, plan, refreshed, remaining, cost, active)
+        reason = _budget_reason(
+            state,
+            plan,
+            refreshed,
+            remaining,
+            cost,
+            active,
+            initial_pause_seconds=max(0.0, initial_pause - (reserved_at - now).total_seconds()),
+        )
         if reason is not None:
             return SamplingCollectionResult(block, refreshed, reason)
         if not plan.frozen_at <= reserved_at < plan.expires_at:
@@ -518,12 +532,15 @@ def _budget_reason(
     remaining: int,
     cost: SamplingAttemptCost,
     active: bool,
+    *,
+    initial_pause_seconds: float,
 ) -> str | None:
     elapsed = state.started_at + timedelta(seconds=usage.wall_time_seconds)
     freshness_refusal = sampling_freshness_refusal(
         remaining_attempts=remaining,
         attempt_cost=cost,
         remaining_seconds=(plan.expires_at - elapsed).total_seconds(),
+        initial_pause_seconds=initial_pause_seconds,
         inter_attempt_delay_seconds=state.allowance.inter_attempt_delay_seconds,
     )
     if freshness_refusal is not None:
@@ -539,7 +556,12 @@ def _budget_reason(
             return "provider-call-budget"
         if (
             usage.wall_time_seconds
-            + remaining * (cost.runner_seconds + allowance.inter_attempt_delay_seconds)
+            + sampling_remaining_seconds(
+                remaining_attempts=remaining,
+                attempt_cost=cost,
+                initial_pause_seconds=initial_pause_seconds,
+                inter_attempt_delay_seconds=allowance.inter_attempt_delay_seconds,
+            )
             > allowance.max_wall_time_seconds
         ):
             return "wall-time-budget"
@@ -557,6 +579,7 @@ def _budget_reason(
         search_blocks=sum(progress.plan.role != "confirmation" for progress in state.blocks)
         + int(not active and plan.role != "confirmation"),
         role=plan.role,
+        initial_pause_seconds=initial_pause_seconds,
     )
 
 

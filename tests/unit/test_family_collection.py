@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Self, override
 
 import pytest
 
 import ithrl.observations as observations
+import ithrl.sampling as sampling
 from ithrl.context import content_digest
 from ithrl.experiment import SampledFamilyCollectionPlan
 from ithrl.observations import (
@@ -30,7 +31,9 @@ from ithrl.sampling import collect_sampling_block
 from native_support.comparison import _fixture
 
 
-def _procedure(mode: Literal["discovery", "member"] = "discovery") -> SampledFamilyCollectionPlan:
+def _procedure(
+    mode: Literal["discovery", "member"] = "discovery", *, freshness_seconds: int = 600
+) -> SampledFamilyCollectionPlan:
     three = {"required_valid": 3, "max_attempts": 3}
     one = {"required_valid": 1, "max_attempts": 1}
     return SampledFamilyCollectionPlan.model_validate(
@@ -46,7 +49,7 @@ def _procedure(mode: Literal["discovery", "member"] = "discovery") -> SampledFam
             },
             "search": {"original": three, "candidate": three},
             "confirmation": {"original": one, "candidate": one},
-            "freshness_seconds": 600,
+            "freshness_seconds": freshness_seconds,
         }
     )
 
@@ -89,9 +92,11 @@ def _family(
     *,
     mode: Literal["discovery", "member"] = "discovery",
     wall_seconds: int = 1000,
+    freshness_seconds: int = 600,
+    inter_attempt_delay_seconds: int = 0,
 ):
     fixture = _fixture(tmp_path)
-    procedure = _procedure(mode)
+    procedure = _procedure(mode, freshness_seconds=freshness_seconds)
     identity = type(fixture.prepared.identity).model_validate(
         {**fixture.prepared.identity.model_dump(), "algorithm_digest": procedure.digest}
     )
@@ -118,6 +123,7 @@ def _family(
                 max_candidate_comparisons=9,
                 confirmation_provider_calls=0,
                 confirmation_runner_seconds=2,
+                inter_attempt_delay_seconds=inter_attempt_delay_seconds,
             ),
         ),
     )
@@ -213,11 +219,57 @@ def test_parent_admission_runs_again_after_global_pacing_before_reservation(
         assert state.load(fixture.store).pending is None
 
     monkeypatch.setattr("ithrl.sampling.asyncio.sleep", record_wait)
-    result = _collect(fixture, prepared, state, plan, authority)
+    result = _collect(fixture, prepared, state, plan, authority, clock=lambda: plan.frozen_at)
 
     assert result.stop_reason == "family-budget"
     assert sleeps == [2.0]
     assert fixture.runner.attempts == []
+    with state.acquire_lock(fixture.store):
+        assert state.load(fixture.store).pending is None
+
+
+@pytest.mark.parametrize(("wall", "freshness"), [(18, 600), (1000, 19)])
+def test_family_child_keeps_tight_admission_after_pacing_and_local_preparation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wall: int, freshness: int
+) -> None:
+    fixture, prepared, state, authority, plan = _family(
+        tmp_path, wall_seconds=wall, freshness_seconds=freshness, inter_attempt_delay_seconds=5
+    )
+    current = plan.frozen_at
+
+    class ClockDateTime(datetime):
+        @classmethod
+        @override
+        def now(cls, tz: tzinfo | None = None) -> Self:
+            return cls.fromtimestamp(current.timestamp(), tz)
+
+    pauses: list[float] = []
+
+    async def wait(seconds: float) -> None:
+        nonlocal current
+        assert state.load(fixture.store).pending is None
+        pauses.append(seconds)
+        current += timedelta(seconds=seconds)
+
+    prepare_attempt = sampling._attempt
+    preparations = 0
+
+    def local_preparation(*args: Any, **kwargs: Any):
+        nonlocal current, preparations
+        preparations += 1
+        if preparations == 4:
+            current += timedelta(seconds=6)
+        return prepare_attempt(*args, **kwargs)
+
+    monkeypatch.setattr(observations, "datetime", ClockDateTime)
+    monkeypatch.setattr(sampling.asyncio, "sleep", wait)
+    monkeypatch.setattr(sampling, "_attempt", local_preparation)
+    result = _collect(fixture, prepared, state, plan, authority, clock=lambda: current)
+
+    assert result.complete
+    assert pauses == [5, 5]
+    assert len(fixture.runner.attempts) == 3
+    assert result.usage.wall_time_seconds == 16
     with state.acquire_lock(fixture.store):
         assert state.load(fixture.store).pending is None
 
