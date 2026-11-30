@@ -470,9 +470,11 @@ gh workflow run release.yml --repo eberkut/ithrl --ref main \
 
 1. After source verification and validation pass, approve the `testpypi` deployment on the run's
    GitHub page. This authorizes the public TestPyPI upload.
+
 2. Inspect the successful **Publish TestPyPI rehearsal** job. Its summary records
    the source, version, immutable artifact ID and checksum-manifest digest. The production job
    waits at the `pypi` environment. TestPyPI files, logs and artifacts are public.
+
 3. Download that run's `release-distributions` artifact into a new review directory. For example:
 
    ```bash
@@ -484,6 +486,7 @@ gh workflow run release.yml --repo eberkut/ithrl --ref main \
    from the review directory. Inspect the release notes and confirm TestPyPI serves the same
    distribution hashes. Complete a clean TestPyPI installation/example rehearsal before approval;
    resolve dependencies only from the normal PyPI index, without mixing indexes.
+
 4. After the rehearsal passes and tag creation is approved, create and verify the signed tag at
    the frozen source commit, then push only that tag through the permitted tag-rules path:
 
@@ -498,6 +501,7 @@ gh workflow run release.yml --repo eberkut/ithrl --ref main \
    rechecks the tag/files and creates the GitHub Release with those distributions, notes and
    checksums. Signature verification belongs to the preceding maintainer tag check; the workflow
    checks the tag object and target commit.
+
 6. Verify the published versions, hashes, attestations and installed example. A successful upload
    alone does not complete release acceptance.
 
