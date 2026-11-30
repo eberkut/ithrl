@@ -1075,28 +1075,61 @@ def test_interrupted_pause_resumes_after_elapsed_delay_without_replay(
     assert len(runner.calls) == 2
 
 
-def test_wait_overrun_rechecks_budget_before_dispatch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("wait_seconds", "preparation_seconds", "wall_seconds", "freshness", "expected"),
+    [
+        (121, 0, 120, 600, "wall-time-budget"),
+        (15, 6, 90, 600, None),
+        (15, 6, 300, 41, None),
+    ],
+)
+def test_wait_and_local_preparation_recheck_only_outstanding_pacing_before_dispatch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    wait_seconds: int,
+    preparation_seconds: int,
+    wall_seconds: int,
+    freshness: int,
+    expected: str | None,
 ) -> None:
     now = datetime.now(UTC)
-    case, prepared, runner, removed = _prepared(tmp_path, outcomes=(True,) * 2, max_attempts=1)
+    case, prepared, runner, removed = _prepared(
+        tmp_path, outcomes=(True,) * 2, max_attempts=1, freshness_seconds=freshness
+    )
     state_file, store = _run_state(
         tmp_path,
         case,
         prepared,
         now=now,
         inter_attempt_delay_seconds=15,
+        max_wall_time_seconds=wall_seconds,
     )
     plan = _plan(case, prepared, removed, now=now, required_valid=1, max_attempts=1, seed=2)
     clock = MutableClock(now)
 
-    async def overrun(_seconds: float) -> None:
-        clock.advance(121)
+    async def wait(seconds: float) -> None:
+        assert seconds == 15
+        assert state_file.load(store).pending is None
+        clock.advance(wait_seconds)
 
-    monkeypatch.setattr(sampling_module.asyncio, "sleep", overrun)
+    prepare_attempt = sampling_module._attempt
+    preparations = 0
+
+    def local_preparation(*args: Any, **kwargs: Any) -> PreparedAttempt:
+        nonlocal preparations
+        preparations += 1
+        # Two input validations precede the first attempt; advance only after
+        # the second attempt's wait, where elapsed local work remains charged.
+        if preparations == 4:
+            clock.advance(preparation_seconds)
+        return prepare_attempt(*args, **kwargs)
+
+    monkeypatch.setattr(sampling_module.asyncio, "sleep", wait)
+    monkeypatch.setattr(sampling_module, "_attempt", local_preparation)
     result = asyncio.run(_collect(case, prepared, removed, plan, state_file, store, clock))
-    assert result.stop_reason == "wall-time-budget"
-    assert len(runner.calls) == 1
+    assert result.stop_reason == expected
+    assert result.complete == (expected is None)
+    assert len(runner.calls) == (2 if expected is None else 1)
     with state_file.acquire_lock(store):
         assert state_file.load(store).pending is None
 

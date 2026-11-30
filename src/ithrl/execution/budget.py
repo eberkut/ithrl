@@ -38,17 +38,44 @@ class SamplingAttemptCost:
             raise ValueError("runner seconds per attempt must be a positive integer")
 
 
+def sampling_remaining_seconds(
+    *,
+    remaining_attempts: int,
+    attempt_cost: SamplingAttemptCost,
+    initial_pause_seconds: float,
+    inter_attempt_delay_seconds: int,
+) -> float:
+    """Reserve remaining runner ceilings, the outstanding pause and later pauses."""
+
+    if (
+        isinstance(initial_pause_seconds, bool)
+        or not isinstance(initial_pause_seconds, (int, float))
+        or not math.isfinite(initial_pause_seconds)
+        or initial_pause_seconds < 0
+    ):
+        raise ValueError("initial pause must be finite nonnegative seconds")
+    return (
+        remaining_attempts * attempt_cost.runner_seconds
+        + (initial_pause_seconds if remaining_attempts else 0)
+        + max(remaining_attempts - 1, 0) * inter_attempt_delay_seconds
+    )
+
+
 def sampling_freshness_refusal(
     *,
     remaining_attempts: int,
     attempt_cost: SamplingAttemptCost,
     remaining_seconds: float,
+    initial_pause_seconds: float,
     inter_attempt_delay_seconds: int = 0,
 ) -> str | None:
     """Reserve complete attempt ceilings and pacing within the strict freshness window."""
 
-    required_seconds = remaining_attempts * (
-        attempt_cost.runner_seconds + inter_attempt_delay_seconds
+    required_seconds = sampling_remaining_seconds(
+        remaining_attempts=remaining_attempts,
+        attempt_cost=attempt_cost,
+        initial_pause_seconds=initial_pause_seconds,
+        inter_attempt_delay_seconds=inter_attempt_delay_seconds,
     )
     return "freshness-budget" if required_seconds >= remaining_seconds else None
 
@@ -140,6 +167,7 @@ def reduction_budget_bounds(
         remaining_attempts=max(search, confirmation),
         attempt_cost=attempt_cost,
         remaining_seconds=reduction.freshness_seconds,
+        initial_pause_seconds=inter_attempt_delay_seconds,
         inter_attempt_delay_seconds=inter_attempt_delay_seconds,
     ):
         refusal = "sampling-freshness-too-small"
@@ -227,6 +255,7 @@ def sampling_budget_refusal(
     confirmation_attempts: int,
     search_blocks: int,
     role: Literal["calibration", "search", "discovery", "simplification", "confirmation"],
+    initial_pause_seconds: float,
 ) -> str | None:
     """Return why remaining sampling and protected confirmation capacity do not fit."""
 
@@ -262,8 +291,11 @@ def sampling_budget_refusal(
 
     # During confirmation, its reserve is already included in the remaining attempts.
     future_calls = remaining_attempts * attempt_cost.provider_calls
-    future_seconds = remaining_attempts * (
-        attempt_cost.runner_seconds + allowance.inter_attempt_delay_seconds
+    future_seconds = sampling_remaining_seconds(
+        remaining_attempts=remaining_attempts,
+        attempt_cost=attempt_cost,
+        initial_pause_seconds=initial_pause_seconds,
+        inter_attempt_delay_seconds=allowance.inter_attempt_delay_seconds,
     )
     if role != "confirmation":
         future_calls += allowance.confirmation_provider_calls

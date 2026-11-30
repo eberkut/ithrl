@@ -184,7 +184,8 @@ def run_owned_calibration(
         delay = sampling_pacing_delay(state, store, datetime.now(UTC))
         if delay:
             time.sleep(delay)
-        usage = state_file.usage(store, now=datetime.now(UTC))
+        now = datetime.now(UTC)
+        usage = state_file.usage(store, now=now)
         remaining = max(0, phase.max_attempts - len(state.calibration_observation_ids))
         refusal = sampling_budget_refusal(
             allowance=state.allowance,
@@ -192,6 +193,7 @@ def run_owned_calibration(
             elapsed_seconds=usage.wall_time_seconds,
             remaining_attempts=remaining + first_comparison_attempts,
             attempt_cost=cost,
+            initial_pause_seconds=sampling_pacing_delay(state, store, now),
             confirmation_attempts=confirmation_attempts,
             search_blocks=0,
             role="search",

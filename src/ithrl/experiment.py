@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tomllib
+from functools import lru_cache
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, model_validator
@@ -19,7 +20,7 @@ from ithrl.behavior import (
 )
 from ithrl.context import content_digest
 from ithrl.grading.contracts import PatchGradingConfig
-from ithrl.mutation import ContextSelection
+from ithrl.mutation import ContextSelection, TextMutation
 from ithrl.text_sections import TextSectionRemoval
 from ithrl.tool_output_text import ToolOutputTextSpanRemoval
 
@@ -384,7 +385,84 @@ class SampledComparisonPlan(_ImmutableContract):
         }
 
 
-type SamplingProcedure = SampledReductionPlan | SampledChangePlan | SampledComparisonPlan
+class FamilySamplingArmTarget(SamplingArmTarget):
+    """A family calibration arm may be absent; ordinary sampling arms stay positive."""
+
+    required_valid: Annotated[int, Field(ge=0, le=MAX_SAMPLING_ATTEMPTS)]
+    max_attempts: Annotated[int, Field(ge=0, le=MAX_SAMPLING_ATTEMPTS)]
+
+    @model_validator(mode="after")
+    def validate_absent_arm(self) -> FamilySamplingArmTarget:
+        if (self.required_valid == 0) != (self.max_attempts == 0):
+            raise ValueError("an absent family arm must have zero targets and attempts")
+        return self
+
+
+class FamilySamplingPairTargets(_ImmutableContract):
+    original: FamilySamplingArmTarget
+    candidate: FamilySamplingArmTarget
+
+
+class SampledFamilyCollectionPlan(_ImmutableContract):
+    """Parent-bound collection policy; the parent owns selection and statistical claims."""
+
+    kind: Literal["family-collection"] = "family-collection"
+    family_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    slot: Annotated[str, Field(pattern=r"^(?:discovery|member-[12])$")]
+    mode: Literal["discovery", "member"]
+    calibration: FamilySamplingPairTargets
+    search: SamplingPairTargets
+    confirmation: SamplingPairTargets
+    background: TextMutation = Field(default_factory=TextMutation)
+    eligibility_policy: Literal["independent-safe-preaccept-only"] = (
+        "independent-safe-preaccept-only"
+    )
+    freshness_seconds: Annotated[int, Field(ge=1, le=MAX_SAMPLING_FRESHNESS_SECONDS)]
+
+    @model_validator(mode="after")
+    def validate_family_policy(self) -> SampledFamilyCollectionPlan:
+        if (self.mode == "discovery") != (self.slot == "discovery"):
+            raise ValueError("family collection slot differs from its run mode")
+        expected_candidate = 0 if self.mode == "discovery" else 3
+        if (
+            self.calibration.original.required_valid != 3
+            or self.calibration.original.max_attempts != 3
+            or self.calibration.candidate.required_valid != expected_candidate
+            or self.calibration.candidate.max_attempts != expected_candidate
+        ):
+            raise ValueError("family calibration requires its fixed three-observation arms")
+        if any(
+            arm.required_valid != 3 or arm.max_attempts != 3
+            for arm in (self.search.original, self.search.candidate)
+        ):
+            raise ValueError("family exploration requires three observations in each arm")
+        if any(
+            arm.required_valid != arm.max_attempts
+            for arm in (self.confirmation.original, self.confirmation.candidate)
+        ):
+            raise ValueError("family confirmation permits no replacement attempts")
+        if len(self.background.edits) > 1 or any(
+            not isinstance(edit, TextSectionRemoval) for edit in self.background.edits
+        ):
+            raise ValueError("family background permits only one frozen paragraph removal")
+        return self
+
+    @property
+    def digest(self) -> str:
+        return _family_collection_digest(self)
+
+
+@lru_cache(maxsize=16)
+def _family_collection_digest(plan: SampledFamilyCollectionPlan) -> str:
+    # Plans and every nested field are frozen and hashable. The key therefore
+    # follows field values across JSON hydration and model_copy updates; a copied
+    # model cannot inherit a stale cached digest. Retain only a small working set.
+    return content_digest(plan.model_dump(mode="json"))
+
+
+type SamplingProcedure = (
+    SampledReductionPlan | SampledChangePlan | SampledComparisonPlan | SampledFamilyCollectionPlan
+)
 
 
 class SampledExperimentDefinition(_ImmutableContract):

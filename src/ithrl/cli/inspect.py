@@ -8,6 +8,7 @@ from typing import Annotated, Any
 
 import typer
 
+from ithrl.cli.alternatives import inspect_alternatives
 from ithrl.cli.output import (
     ExitCode,
     JsonAwareGroup,
@@ -24,6 +25,8 @@ app = typer.Typer(
     no_args_is_help=True,
     pretty_exceptions_enable=False,
 )
+
+app.command("alternatives")(inspect_alternatives)
 
 
 @app.command("costs")

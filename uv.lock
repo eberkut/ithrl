@@ -753,6 +753,9 @@ dependencies = [
 all = [
     { name = "scipy" },
 ]
+alternatives = [
+    { name = "scipy" },
+]
 compare = [
     { name = "scipy" },
 ]
@@ -798,17 +801,18 @@ requires-dist = [
     { name = "filelock", specifier = ">=3.32.4" },
     { name = "genai-prices", specifier = "==0.2.4" },
     { name = "github-copilot-sdk", specifier = "==1.0.28" },
-    { name = "ithrl", extras = ["compare", "fuzz"], marker = "extra == 'all'" },
+    { name = "ithrl", extras = ["alternatives", "compare", "fuzz"], marker = "extra == 'all'" },
     { name = "jsonschema", specifier = ">=4.25" },
     { name = "packaging", specifier = ">=24.2" },
     { name = "platformdirs", specifier = ">=4.3" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "rich", specifier = ">=14" },
+    { name = "scipy", marker = "extra == 'alternatives'", specifier = ">=1.18" },
     { name = "scipy", marker = "extra == 'compare'", specifier = ">=1.18" },
     { name = "scipy", marker = "extra == 'fuzz'", specifier = ">=1.18" },
     { name = "typer", specifier = ">=0.16" },
 ]
-provides-extras = ["all", "compare", "fuzz"]
+provides-extras = ["all", "alternatives", "compare", "fuzz"]
 
 [package.metadata.requires-dev]
 audit = [{ name = "pip-audit", specifier = "==2.10.1" }]

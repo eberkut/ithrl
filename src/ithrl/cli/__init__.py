@@ -23,6 +23,8 @@ from ithrl.case import (
     UnsafeCasePathError,
 )
 from ithrl.case.filesystem import read_safe_text
+from ithrl.cli.alternatives import app as alternatives_app
+from ithrl.cli.alternatives import prepare_alternatives as prepare_alternatives_command
 from ithrl.cli.compare import compare as compare_command
 from ithrl.cli.comparison_preparation import prepare_compare as prepare_compare_command
 from ithrl.cli.cost import cost as cost_command
@@ -87,6 +89,8 @@ app.command()(fuzz_command)
 app.command()(compare_command)
 app.command()(cost_command)
 preparation_app.command("compare")(prepare_compare_command)
+preparation_app.command("alternatives")(prepare_alternatives_command)
+app.add_typer(alternatives_app, name="alternatives")
 app.add_typer(inspect_app, name="inspect")
 app.add_typer(preparation_app, name="prepare")
 

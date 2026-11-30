@@ -24,6 +24,7 @@ The skill installer does not install or upgrade ithrl.
 | Prepare and execute context removal | `docs/reduction.md` |
 | Configure and run text-append fuzzing | `docs/fuzzing.md` |
 | Prepare an ablation or compare two explicit contexts | `docs/comparison.md` |
+| Discover and confirm a bounded family of preserving contexts | `docs/alternatives.md` |
 | Select an exact tool output text span | `docs/comparison.md#select-tool-output-text` |
 | Inspect results, resume work and estimate token costs | `docs/results.md` |
 | Resolve reported failures | `docs/troubleshooting.md` |
@@ -156,6 +157,36 @@ collection, keeping valid-sample targets fixed. Follow the Comparison guide's el
 the Results guide's conditional match-rate interpretation; retain failed attempts and their full
 charges. Preserve completed progress; never edit saved state, discard samples or extend a terminal
 plan to retry a failure.
+
+## Discover alternative contexts
+
+Read the matching source ref's Alternative contexts guide and install the `alternatives` extra.
+Native alternatives remain unqualified; use its provider-free walkthrough for execution. Existing
+qualified reduction or comparison profiles do not qualify this workflow. Preparation and result
+publication require Linux with atomic no-replace rename support.
+
+Prepare with `ithrl prepare alternatives CASE --profile PROFILE --output PLAN`, supplying the
+guide's explicit margin, family alpha, original/candidate sample counts, seed, freshness and
+complete-family call/time ceilings. A receipt requires its already-saved exact resolved
+experiment. Preparation imports execution facts, not prior selections or sample credit. Optional
+`--selection` accepts only a frozen paragraph edit; the reference remains the full unedited
+original. Keep the resulting plan private.
+
+Inspect `ithrl alternatives discover PLAN --dry-run --format json` before execution. Successful
+`discover PLAN --observation-store STORE` uses a private store outside the case, plan directory and
+protected workspace, such as a private sibling of the plan. It freezes up to two structurally
+incomparable contexts, calibrates them and stops at
+`review`. Inspect the canonical run with `ithrl inspect alternatives RUN --format json`, review
+calibration and conservative charges, then invoke `ithrl alternatives confirm RUN` only within
+existing authorization. Each member requires its own fresh original and candidate observations;
+there is no baseline sharing or partial-family promotion. `resume RUN` continues an interrupted
+phase and does not open confirmation at review. Keep selected contexts, sampling counts, margin,
+alpha, budgets and source identities unchanged.
+
+Use `inspect alternatives RUN --member 1` or `--member 2` for a fixed selected slot. A complete
+unconfirmed bound is unresolved, not demonstrated loss. One confirmed member is one reproducer;
+two confirmed members are structural alternatives. Neither establishes semantic diversity,
+minimality, exhaustive discovery or preservation of their combined removals.
 
 ## Interpret results and costs
 

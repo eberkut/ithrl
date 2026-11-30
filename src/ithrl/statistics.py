@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from math import hypot, isfinite, sqrt
 from statistics import NormalDist
+from typing import Literal
 
 
 @dataclass(frozen=True)
@@ -45,7 +46,7 @@ def require_exact_numerics() -> None:
     """Require the optional exact-binomial dependency without choosing a workflow extra."""
 
     try:
-        from scipy.special import betaincinv  # noqa: F401
+        from scipy.special import betainccinv, betaincinv  # noqa: F401
     except ImportError as error:
         raise ImportError("exact-binomial inference requires scipy") from error
 
@@ -58,6 +59,44 @@ def validate_exact_change_parameters(*, alpha: float, minimum_effect: float) -> 
         raise ValueError("alpha requires representable one-sided tail probabilities")
     if not 0 <= minimum_effect < 1:
         raise ValueError("minimum effect must be within [0, 1)")
+
+
+def exact_binomial_bound(
+    sample: BinomialSample, *, tail_error: float, side: Literal["lower", "upper"]
+) -> float:
+    """Return one Clopper-Pearson bound with the declared one-sided tail error.
+
+    Workflow owners choose the tail allocation and inference inequality. This
+    calculation supplies no selection, eligibility or family-level verdict.
+    """
+
+    gamma = _finite_number(tail_error, "tail error")
+    if not 0 < gamma < 1 or 1 - gamma == 1:
+        raise ValueError("tail error requires representable one-sided probabilities")
+    if side != "lower" and side != "upper":
+        raise ValueError("bound side must be lower or upper")
+    if sample.valid < 1:
+        raise ValueError("exact-binomial bounds require a positive valid sample")
+    require_exact_numerics()
+    from scipy.special import betainccinv, betaincinv
+
+    if side == "lower":
+        bound = (
+            0.0
+            if sample.matches == 0
+            else float(betaincinv(sample.matches, sample.valid - sample.matches + 1, gamma))
+        )
+    else:
+        bound = (
+            1.0
+            if sample.matches == sample.valid
+            # Invert the survival probability directly: 1-gamma can round enough
+            # to understate the upper bound even while gamma remains admissible.
+            else float(betainccinv(sample.matches + 1, sample.valid - sample.matches, gamma))
+        )
+    if not isfinite(bound) or not 0 <= bound <= 1:
+        raise ValueError("exact-binomial computation returned invalid probability bounds")
+    return bound
 
 
 def confirm_exact_change(
@@ -84,21 +123,9 @@ def confirm_exact_change(
             raise ValueError("confirmation samples exceed their frozen target")
     if positive.valid != required_positive or negative.valid != required_negative:
         return ExactChangeConfirmation(None, None, None, None, None)
-    from scipy.special import betaincinv
-
     gamma = alpha / 2
-    lower = (
-        0.0
-        if positive.matches == 0
-        else float(betaincinv(positive.matches, positive.valid - positive.matches + 1, gamma))
-    )
-    upper = (
-        1.0
-        if negative.matches == negative.valid
-        else float(betaincinv(negative.matches + 1, negative.valid - negative.matches, 1 - gamma))
-    )
-    if not (isfinite(lower) and isfinite(upper) and 0 <= lower <= 1 and 0 <= upper <= 1):
-        raise ValueError("exact-binomial computation returned invalid probability bounds")
+    lower = exact_binomial_bound(positive, tail_error=gamma, side="lower")
+    upper = exact_binomial_bound(negative, tail_error=gamma, side="upper")
     bound = lower - upper
     return ExactChangeConfirmation(
         bound > minimum_effect,

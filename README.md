@@ -28,10 +28,12 @@ uv tool install 'ithrl[all]'
 
 This installs all features. You can also use `pipx install 'ithrl[all]'` or, in an existing virtual
 environment, `python -m pip install 'ithrl[all]'`. For a smaller installation, use `ithrl` without
-extras, or select `'ithrl[fuzz]'` for context fuzzing and `'ithrl[compare]'` for context comparison.
+extras, or select `'ithrl[fuzz]'` for context fuzzing, `'ithrl[compare]'` for context comparison,
+or `'ithrl[alternatives]'` for bounded alternative discovery.
 
-Tested on Python 3.12–3.14. Native runners require Linux. APIs and saved formats may change before
-1.0; keep your source sessions and record the version used for each case.
+Tested on Python 3.12–3.14. Linux is required for native runners and for preparing or running
+alternatives. APIs and saved formats may change before 1.0; keep your source sessions and record
+the version used for each case.
 
 ## Try it
 
@@ -91,6 +93,7 @@ Choose a workflow for your debugging question:
 | Find text appends that decrease the target's match rate | `ithrl fuzz` | [Context fuzzing](https://github.com/eberkut/ithrl/blob/main/docs/fuzzing.md) |
 | Test a declared removal from original or retained context | `ithrl prepare compare`, then `ithrl compare` | [Prepare an ablation](https://github.com/eberkut/ithrl/blob/main/docs/comparison.md#prepare-a-declared-removal) |
 | Test a selected context change | `ithrl compare` | [Context comparison](https://github.com/eberkut/ithrl/blob/main/docs/comparison.md) |
+| Discover a bounded family of preserving contexts | `ithrl prepare alternatives`, then `ithrl alternatives` | [Alternative contexts](https://github.com/eberkut/ithrl/blob/main/docs/alternatives.md) |
 | Inspect saved context, compaction or results without model calls | `ithrl inspect` | [Results and privacy](https://github.com/eberkut/ithrl/blob/main/docs/results.md) |
 | Estimate costs from recorded or hypothetical token usage | `ithrl cost` | [Token-cost estimates](https://github.com/eberkut/ithrl/blob/main/docs/results.md#estimate-token-costs) |
 
@@ -113,11 +116,15 @@ private.
 
 ## Supported inputs
 
-| Input | Extracted decisions | Reduction | Fuzzing | Comparison | Passive inspection |
-| --- | --- | --- | --- | --- | --- |
-| Bundled synthetic example | Synthetic tool request | Deterministic local runner | Local fake runner | Local fake runner | — |
-| Codex CLI rollouts | Final responses | Experimental native runner; [paragraph-removal measurements](https://github.com/eberkut/ithrl/blob/main/docs/measurements.md#ordinary-session-paragraph-removal) | Experimental prior-user text appends | Experimental final-response [context bundles](https://github.com/eberkut/ithrl/blob/main/docs/research/comparative-debugging.md) and [tool output text spans](https://github.com/eberkut/ithrl/blob/main/docs/research/tool-output-interventions.md) under their qualified profiles | Exact recorded-operation and captured-result comparisons across compaction |
-| Copilot CLI session events | Final responses and shell requests | Experimental final-response paragraph removal and denied `bash` runner | Experimental prior-user text appends for final-response targets | Experimental final-response and denied `bash` [context bundles](https://github.com/eberkut/ithrl/blob/main/docs/research/comparative-debugging.md); final-response [tool output text spans](https://github.com/eberkut/ithrl/blob/main/docs/research/tool-output-interventions.md) under their qualified profiles | Exact recorded-operation and captured-result comparisons across compaction |
+| Input | Extracted decisions | Reduction | Fuzzing | Comparison | Alternatives | Passive inspection |
+| --- | --- | --- | --- | --- | --- | --- |
+| Bundled synthetic example | Synthetic tool request | Deterministic local runner | Local fake runner | Local fake runner | Local fake runner | — |
+| Codex CLI rollouts | Final responses | Experimental native runner; [paragraph-removal measurements](https://github.com/eberkut/ithrl/blob/main/docs/measurements.md#ordinary-session-paragraph-removal) | Experimental prior-user text appends | Experimental final-response [context bundles](https://github.com/eberkut/ithrl/blob/main/docs/research/comparative-debugging.md) and [tool output text spans](https://github.com/eberkut/ithrl/blob/main/docs/research/tool-output-interventions.md) under their qualified profiles | Unqualified | Exact recorded-operation and captured-result comparisons across compaction |
+| Copilot CLI session events | Final responses and shell requests | Experimental final-response paragraph removal and denied `bash` runner | Experimental prior-user text appends for final-response targets | Experimental final-response and denied `bash` [context bundles](https://github.com/eberkut/ithrl/blob/main/docs/research/comparative-debugging.md); final-response [tool output text spans](https://github.com/eberkut/ithrl/blob/main/docs/research/tool-output-interventions.md) under their qualified profiles | Unqualified | Exact recorded-operation and captured-result comparisons across compaction |
+
+[Alternative discovery](https://github.com/eberkut/ithrl/blob/main/docs/alternatives.md) has
+provider-free validation only. Native reconstruction and existing comparison qualification do not
+qualify the alternative-family workflow.
 
 Passive inspection reads saved evidence without a harness or model access. The
 [worked investigation](https://github.com/eberkut/ithrl/blob/main/docs/research/passive-compaction-investigation.md)

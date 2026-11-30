@@ -975,7 +975,7 @@ def test_windows_directory_publication_is_unsupported(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     staging = Mock(spec=Path)
-    monkeypatch.setattr("ithrl.cli.comparison_preparation.os", SimpleNamespace(name="nt"))
+    monkeypatch.setattr("ithrl.case.filesystem.os", SimpleNamespace(name="nt"))
     with pytest.raises(PreparationError, match=r"^preparation-atomic-publication-unsupported$"):
         _publish_directory_noreplace(staging, tmp_path / "existing")
     staging.rename.assert_not_called()

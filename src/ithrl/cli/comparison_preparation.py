@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import ctypes
-import errno
 import hashlib
 import json
 import os
@@ -29,8 +27,10 @@ from ithrl.case.filesystem import (
     prepare_target_path,
     read_safe_bytes,
     reject_symlink_components,
+    rename_noreplace,
     validate_existing_root,
 )
+from ithrl.case.filesystem import sync_directory as _sync_directory
 from ithrl.cli.comparison_session import ComparisonProfile
 from ithrl.cli.output import (
     ExitCode,
@@ -264,35 +264,15 @@ def _check_output(path: Path, *, protected: tuple[Path, ...], workspace: Path) -
     return destination
 
 
-def _sync_directory(path: Path) -> None:
-    if os.name != "posix":
-        return
-    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
 def _publish_directory_noreplace(staging: Path, destination: Path) -> None:
     """Atomically publish a complete directory while refusing every existing leaf."""
 
-    if os.name != "posix" or sys.platform != "linux":
-        raise PreparationError("preparation-atomic-publication-unsupported")
     try:
-        rename = ctypes.CDLL(None, use_errno=True).renameat2
-    except (AttributeError, OSError):
+        rename_noreplace(staging, destination)
+    except NotImplementedError:
         raise PreparationError("preparation-atomic-publication-unsupported") from None
-    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-    rename.restype = ctypes.c_int
-    # Linux AT_FDCWD and RENAME_NOREPLACE keep the absence check in the rename itself.
-    if rename(-100, os.fsencode(staging), -100, os.fsencode(destination), 1) != 0:
-        code = ctypes.get_errno()
-        if code == errno.EEXIST:
-            raise PreparationError("preparation-output-exists")
-        if code in {errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP}:
-            raise PreparationError("preparation-atomic-publication-unsupported")
-        raise OSError(code, os.strerror(code))
+    except FileExistsError:
+        raise PreparationError("preparation-output-exists") from None
 
 
 def _publish_bundle(

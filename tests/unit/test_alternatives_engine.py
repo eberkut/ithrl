@@ -1,0 +1,478 @@
+"""Alternative orchestration uses real private state and credential-free attempts."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, Literal
+
+import pytest
+
+from ithrl.alternatives.contracts import (
+    AlternativesConfiguration,
+    AlternativesError,
+    AlternativesLimits,
+    AlternativesProfile,
+    AlternativesState,
+)
+from ithrl.alternatives.engine import (
+    create_alternatives_run,
+    prepare_alternatives,
+    run_alternatives,
+)
+from ithrl.alternatives.preparation import bind_alternatives_profile
+from ithrl.alternatives.results import AlternativesEvidence, load_alternatives_result
+from ithrl.alternatives.storage import AlternativesStateFile
+from native_support.comparison import ComparisonFixture, CountingRunner, _fixture
+
+
+def _campaign(
+    tmp_path: Path, *, original_matches: bool = True, max_proposals: int = 32, samples: int = 1
+) -> tuple[ComparisonFixture, AlternativesProfile, AlternativesStateFile]:
+    runner = CountingRunner()
+    runner.required_markers = frozenset({"A" if original_matches else "MISSING"})
+    runner.alternative_marker_sets = (frozenset({"C"}),) if original_matches else ()
+    fixture = _fixture(tmp_path, runner=runner)
+    config = AlternativesConfiguration(
+        margin=0.5,
+        alpha=0.05,
+        original_samples=samples,
+        candidate_samples=samples,
+        seed=42,
+        freshness_seconds=1000,
+        max_proposals=max_proposals,
+        limits=AlternativesLimits(
+            max_provider_calls=0,
+            max_wall_time_seconds=1000,
+            attempt_timeout_seconds=1,
+        ),
+    )
+    profile = bind_alternatives_profile(
+        fixture.evidence,
+        case_path=tmp_path / "case",
+        original_workspace=None,
+        experiment=fixture.prepared.experiment,
+        execution_plan=fixture.prepared.execution_plan,
+        configuration=config,
+    )
+    state = create_alternatives_run(
+        case_path=profile.case_path,
+        evidence=fixture.evidence,
+        prepared=fixture.prepared,
+        profile=profile,
+        store=fixture.store,
+    )
+    return fixture, profile, state
+
+
+def _run(
+    fixture: ComparisonFixture,
+    state: AlternativesStateFile,
+    action: Literal["discover", "confirm", "resume"] = "discover",
+) -> AlternativesEvidence:
+    return asyncio.run(
+        run_alternatives(
+            evidence=fixture.evidence,
+            prepared=fixture.prepared,
+            state_file=state,
+            store=fixture.store,
+            action=action,
+        )
+    )
+
+
+def test_discovery_stops_for_review_and_fresh_complete_family_confirms(tmp_path: Path) -> None:
+    fixture, profile, state = _campaign(tmp_path, samples=7)
+    before = fixture.evidence.digest
+    discovery = _run(fixture, state)
+
+    assert discovery.state.phase == "review"
+    assert len(discovery.state.selected) == 2
+    assert len(discovery.state.trials) <= 32
+    assert sum(trial.sampled for trial in discovery.state.trials) <= 8
+    assert {trial.proposal.branch for trial in discovery.state.trials} == {1, 2}
+    assert all(discovery.member_preservation(index).confirmed is None for index in (1, 2))
+    observed = len(fixture.runner.attempts)
+    assert not any(attempt.phase == "confirmation" for attempt in fixture.runner.attempts)
+
+    # Resume grants no authority to cross the explicit post-calibration gate.
+    resumed = _run(fixture, AlternativesStateFile.open(state.path.parent), "resume")
+    assert resumed.state.phase == "review"
+    assert len(fixture.runner.attempts) == observed
+
+    completed = _run(fixture, AlternativesStateFile.open(state.path.parent), "confirm")
+    assert completed.state.phase == "complete"
+    assert all(completed.member_preservation(index).confirmed is True for index in (1, 2))
+    final = [attempt for attempt in fixture.runner.attempts if attempt.phase == "confirmation"]
+    assert len(final) == 2 * (
+        profile.configuration.original_samples + profile.configuration.candidate_samples
+    )
+    assert all(
+        not attempt.candidate.removed_context_ids and attempt.candidate.mutation.is_empty
+        for attempt in final
+        if attempt.arm == "baseline"
+    )
+    assert len({attempt.attempt_id for attempt in fixture.runner.attempts}) == len(
+        fixture.runner.attempts
+    )
+    assert fixture.evidence.digest == before
+
+    count = len(fixture.runner.attempts)
+    assert _run(fixture, state, "resume").state.phase == "complete"
+    assert _run(fixture, state, "confirm").state.phase == "complete"
+    assert len(fixture.runner.attempts) == count
+    saved = load_alternatives_result(
+        profile.case_path / "results" / f"{completed.state.run_id}.json",
+        case_evidence=fixture.evidence,
+    )
+    assert saved.state == completed.state
+    assert all(saved.member_preservation(index).confirmed is True for index in (1, 2))
+
+
+def test_failed_initial_calibration_stops_without_search_or_selection(tmp_path: Path) -> None:
+    fixture, _, state = _campaign(tmp_path, original_matches=False)
+    result = _run(fixture, state)
+
+    assert result.state.phase == "stopped"
+    assert result.state.refusal == "alternatives-calibration-failed"
+    assert result.state.trials == ()
+    assert result.state.selected == ()
+    assert len(fixture.runner.attempts) == 3
+    assert all(
+        attempt.phase == "calibration" and attempt.arm == "baseline"
+        for attempt in fixture.runner.attempts
+    )
+    assert _run(fixture, state, "resume").state.phase == "stopped"
+    assert len(fixture.runner.attempts) == 3
+
+
+def test_confirm_before_review_refuses_without_attempts(tmp_path: Path) -> None:
+    fixture, _, state = _campaign(tmp_path)
+    with pytest.raises(AlternativesError, match="calibration-review-required"):
+        _run(fixture, state, "confirm")
+    assert fixture.runner.attempts == []
+
+
+def test_clock_rollback_cannot_commit_confirmation_before_calibration(
+    tmp_path: Path,
+) -> None:
+    from ithrl.alternatives.engine import _Campaign
+
+    fixture, _, state = _campaign(tmp_path)
+    reviewed = _run(fixture, state)
+    assert reviewed.state.selected_at is not None
+    before = state.path.read_bytes()
+    attempts = len(fixture.runner.attempts)
+    with state.acquire_lock():
+        campaign = _Campaign(
+            fixture.evidence,
+            fixture.prepared,
+            state,
+            fixture.store,
+            lambda: reviewed.state.selected_at + timedelta(microseconds=1),
+        )
+        with pytest.raises(AlternativesError, match="clock-precedes-progress"):
+            campaign.open_confirmation()
+    assert state.path.read_bytes() == before
+    assert len(fixture.runner.attempts) == attempts
+    assert _run(fixture, state, "confirm").state.phase == "complete"
+
+
+def test_clock_rollback_cannot_commit_selection_before_discovery_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ithrl.alternatives.engine import _Campaign
+
+    fixture, _, state = _campaign(tmp_path)
+    select = _Campaign.select
+
+    def rolled_back(campaign: _Campaign) -> None:
+        before = campaign.file.path.read_bytes()
+        clock = campaign.clock
+        campaign.clock = lambda: campaign.state.started_at
+        try:
+            with pytest.raises(AlternativesError, match="clock-precedes-progress"):
+                select(campaign)
+            assert campaign.file.path.read_bytes() == before
+        finally:
+            campaign.clock = clock
+        raise SystemExit("selection clock rollback")
+
+    monkeypatch.setattr(_Campaign, "select", rolled_back)
+    with pytest.raises(SystemExit, match="selection clock rollback"):
+        _run(fixture, state)
+    before = len([attempt for attempt in fixture.runner.attempts if attempt.phase == "discovery"])
+    monkeypatch.setattr(_Campaign, "select", select)
+    reviewed = _run(fixture, state, "resume")
+    assert reviewed.state.phase == "review"
+    assert (
+        len([attempt for attempt in fixture.runner.attempts if attempt.phase == "discovery"])
+        == before
+    )
+
+
+@pytest.mark.parametrize("execution_error", [None, RuntimeError("execution"), SystemExit("loss")])
+def test_snapshot_failure_preserves_the_primary_execution_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    execution_error: BaseException | None,
+) -> None:
+    from ithrl.alternatives.engine import _Campaign
+
+    fixture, _, state = _campaign(tmp_path)
+    snapshot = _Campaign.snapshot
+    executed = False
+    failure = OSError("snapshot publication failed")
+
+    async def discover(_campaign: _Campaign) -> None:
+        nonlocal executed
+        executed = True
+        if execution_error is not None:
+            raise execution_error
+
+    def publish(campaign: _Campaign) -> AlternativesEvidence:
+        if executed:
+            raise failure
+        return snapshot(campaign)
+
+    monkeypatch.setattr(_Campaign, "discover", discover)
+    monkeypatch.setattr(_Campaign, "snapshot", publish)
+    expected = failure if execution_error is None else execution_error
+    with pytest.raises(type(expected)) as stopped:
+        _run(fixture, state)
+    assert stopped.value is expected
+    if execution_error is not None:
+        assert stopped.value.__cause__ is failure
+
+
+def test_insufficient_complete_budget_refuses_before_dispatch(tmp_path: Path) -> None:
+    fixture, profile, _ = _campaign(tmp_path)
+    limits = profile.configuration.limits.model_copy(update={"max_wall_time_seconds": 1})
+    bounded = profile.model_copy(
+        update={"configuration": profile.configuration.model_copy(update={"limits": limits})}
+    )
+    with pytest.raises(AlternativesError, match="time-budget-insufficient"):
+        prepare_alternatives(fixture.evidence, fixture.prepared, bounded)
+    assert fixture.runner.attempts == []
+
+
+def test_process_loss_leaves_unresolved_dispatch_and_resume_does_not_replay(tmp_path: Path) -> None:
+    fixture, _, state = _campaign(tmp_path)
+    fixture.runner.power_loss = True
+    with pytest.raises(SystemExit, match="simulated process loss"):
+        _run(fixture, state)
+    assert len(fixture.runner.attempts) == 1
+    fixture.runner.power_loss = False
+    resumed = _run(fixture, AlternativesStateFile.open(state.path.parent), "resume")
+    assert len(fixture.runner.attempts) == 1
+    assert resumed.state.phase == "initial-calibration"
+    assert any(run.pending is not None for run in resumed.runs)
+    assert not resumed.state.selected
+
+
+def test_elapsed_parent_deadline_refuses_before_first_dispatch(tmp_path: Path) -> None:
+    fixture, _, state = _campaign(tmp_path)
+    late = datetime.now(UTC) + timedelta(seconds=1001)
+    result = asyncio.run(
+        run_alternatives(
+            evidence=fixture.evidence,
+            prepared=fixture.prepared,
+            state_file=state,
+            store=fixture.store,
+            action="resume",
+            clock=lambda: late,
+        )
+    )
+
+    assert result.state.phase == "initial-calibration"
+    assert result.state.refusal == "wall-time-budget"
+    assert fixture.runner.attempts == []
+    assert not result.state.selected
+
+
+def test_completed_screen_is_reconciled_after_parent_checkpoint_interruption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithrl.alternatives.engine import _Campaign
+
+    fixture, _, state = _campaign(tmp_path, max_proposals=1)
+    publish = _Campaign.update
+
+    def interrupt(self: _Campaign, **changes: object) -> None:
+        if "trials" in changes:
+            raise SystemExit("interrupted before parent trial publication")
+        return publish(self, **changes)
+
+    monkeypatch.setattr(_Campaign, "update", interrupt)
+    with pytest.raises(SystemExit, match="parent trial publication"):
+        _run(fixture, state)
+    count = len(fixture.runner.attempts)
+    assert count == 9  # Initial original-only calibration, then one complete 3+3 screen.
+
+    monkeypatch.setattr(_Campaign, "update", publish)
+    resumed = _run(fixture, AlternativesStateFile.open(state.path.parent), "resume")
+    assert resumed.state.phase == "stopped"
+    assert resumed.state.refusal == "alternatives-no-selection"
+    assert len(resumed.state.trials) == 1
+    assert resumed.state.active_proposal is None
+    assert len(fixture.runner.attempts) == count
+
+
+def test_completed_member_calibration_survives_review_publication_interruption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithrl.alternatives.engine import _Campaign
+
+    fixture, _, state = _campaign(tmp_path, max_proposals=2)
+    publish = _Campaign.update
+
+    def interrupt(self: _Campaign, **changes: object) -> None:
+        if changes.get("phase") == "review":
+            raise SystemExit("interrupted before review publication")
+        return publish(self, **changes)
+
+    monkeypatch.setattr(_Campaign, "update", interrupt)
+    with pytest.raises(SystemExit, match="review publication"):
+        _run(fixture, state)
+    count = len(fixture.runner.attempts)
+
+    monkeypatch.setattr(_Campaign, "update", publish)
+    resumed = _run(fixture, AlternativesStateFile.open(state.path.parent), "resume")
+    assert resumed.state.phase == "review"
+    assert len(resumed.state.members) == 1
+    assert len(fixture.runner.attempts) == count
+    assert not any(attempt.phase == "confirmation" for attempt in fixture.runner.attempts)
+
+
+def test_committed_confirmation_resumes_after_child_selection_publication_interruption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithrl.run_state import SampledRunStateFile
+
+    fixture, profile, state = _campaign(tmp_path, max_proposals=2)
+    assert _run(fixture, state).state.phase == "review"
+    before = len(fixture.runner.attempts)
+    select = SampledRunStateFile.select_family_candidate
+
+    def interrupt(self: SampledRunStateFile, *args: Any, **kwargs: Any) -> None:
+        select(self, *args, **kwargs)
+        raise SystemExit("interrupted after child selection publication")
+
+    monkeypatch.setattr(SampledRunStateFile, "select_family_candidate", interrupt)
+    with pytest.raises(SystemExit, match="child selection publication"):
+        _run(fixture, state, "confirm")
+    assert len(fixture.runner.attempts) == before
+
+    monkeypatch.setattr(SampledRunStateFile, "select_family_candidate", select)
+    resumed = _run(fixture, AlternativesStateFile.open(state.path.parent), "resume")
+    assert resumed.state.phase == "complete"
+    assert len(resumed.state.members) == 1
+    assert resumed.member_preservation(1).confirmed is False
+    assert len(fixture.runner.attempts) == before + (
+        profile.configuration.original_samples + profile.configuration.candidate_samples
+    )
+
+
+@pytest.mark.parametrize("phase", ["calibration", "review", "complete"])
+@pytest.mark.parametrize("publication", ["before", "after"])
+def test_parent_publication_failure_reports_only_durable_state_and_resumes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    phase: str,
+    publication: str,
+) -> None:
+    fixture, profile, state = _campaign(tmp_path, max_proposals=2)
+    if phase == "complete":
+        assert _run(fixture, state).state.phase == "review"
+    write = AlternativesStateFile.write
+    interrupted = False
+
+    def fail(self: AlternativesStateFile, incoming: AlternativesState) -> None:
+        nonlocal interrupted
+        if self.path != state.path or incoming.phase != phase or interrupted:
+            write(self, incoming)
+            return
+        interrupted = True
+        if publication == "after":
+            write(self, incoming)
+        raise OSError("injected parent publication failure")
+
+    monkeypatch.setattr(AlternativesStateFile, "write", fail)
+    with pytest.raises(OSError, match="injected parent publication failure"):
+        _run(fixture, state, "confirm" if phase == "complete" else "discover")
+    assert interrupted
+    monkeypatch.setattr(AlternativesStateFile, "write", write)
+
+    with state.acquire_lock():
+        durable = state.load(fixture.store)
+    expected_phase = (
+        phase
+        if publication == "after"
+        else {
+            "calibration": "discovery",
+            "review": "calibration",
+            "complete": "confirmation",
+        }[phase]
+    )
+    assert durable.phase == expected_phase
+    saved = load_alternatives_result(
+        profile.case_path / "results" / f"{durable.run_id}.json",
+        case_evidence=fixture.evidence,
+    )
+    assert saved.state == durable
+    count = len(fixture.runner.attempts)
+    plans = durable.confirmation_plans
+
+    resumed = _run(fixture, AlternativesStateFile.open(state.path.parent), "resume")
+    if phase == "complete":
+        assert resumed.state.phase == "complete"
+        assert resumed.state.confirmation_plans == plans
+        assert len(fixture.runner.attempts) == count
+    else:
+        assert resumed.state.phase == "review"
+        assert not any(attempt.phase == "confirmation" for attempt in fixture.runner.attempts)
+        # Selection may still need its first member calibration. Completed screens and
+        # completed calibration observations retain their unique original attempt IDs.
+        assert len(fixture.runner.attempts) == count + (6 if phase == "calibration" else 0)
+        resumed = _run(fixture, state, "confirm")
+        assert resumed.state.phase == "complete"
+    assert resumed.member_preservation(1).confirmed is False
+    assert len({attempt.attempt_id for attempt in fixture.runner.attempts}) == len(
+        fixture.runner.attempts
+    )
+    final_count = sum(attempt.phase == "confirmation" for attempt in fixture.runner.attempts)
+    assert (
+        final_count
+        == profile.configuration.original_samples + profile.configuration.candidate_samples
+    )
+
+
+def test_known_model_reroute_receives_no_valid_credit_or_further_dispatch(tmp_path: Path) -> None:
+    fixture, _, state = _campaign(tmp_path)
+    fixture.runner.model_drift = True
+
+    result = _run(fixture, state)
+
+    assert result.state.phase == "initial-calibration"
+    assert result.state.refusal == "ineligible-block"
+    assert len(fixture.runner.attempts) == 1
+    assert len(result.blocks) == 1
+    block = result.blocks[0]
+    assert not block.eligible
+    assert block.original_counts.valid == 0
+    assert block.candidate_counts.valid == 0
+    assert block.original_counts.runner_errors == 1
+    attempt = block.attempts[0].observation.attempt_evidence
+    assert attempt.reason_code == "model-mismatch"
+    assert attempt.model_requested == fixture.prepared.execution_plan.model_requested
+    assert attempt.model_returned == "different-model"
+    assert attempt.accounting is not None
+    assert attempt.accounting.provider_calls_started == 0
+    assert result.state.selected == ()
+
+    resumed = _run(fixture, state, "resume")
+    assert resumed.state.phase == "initial-calibration"
+    assert resumed.state.refusal == "ineligible-block"
+    assert len(fixture.runner.attempts) == 1

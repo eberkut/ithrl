@@ -26,6 +26,7 @@ SITE_PAGES = frozenset(
         "reduction.md",
         "fuzzing.md",
         "comparison.md",
+        "alternatives.md",
         "results.md",
         "cli.md",
         "troubleshooting.md",
