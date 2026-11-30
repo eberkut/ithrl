@@ -52,7 +52,7 @@ def test_exclusive_store_initialization_never_opens_or_modifies_an_existing_file
     if collision == "at-open":
         original_open = os.open
 
-        def create_race(target: Any, flags: int, mode: int = 0o777, **kwargs: Any) -> int:
+        def create_race(target: Any, flags: int, mode: int, **kwargs: Any) -> int:
             if Path(target) == path:
                 competing_file()
             return original_open(target, flags, mode, **kwargs)
