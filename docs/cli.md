@@ -19,11 +19,11 @@ $ ithrl [OPTIONS] COMMAND [ARGS]...
 
 * `fuzz`: Find text appends that decrease the...
 * `compare`: Test whether a context change improves or...
-* `prepare`: Generate a native reduction configuration...
 * `cost`: Estimate recorded or hypothetical token...
 * `extract`: Create a case from a saved session or...
 * `shrink`: Find a smaller context that preserves the...
 * `inspect`: Inspect saved sessions, cases and reports...
+* `prepare`: Prepare private experiment configurations...
 
 ## `ithrl fuzz`
 
@@ -83,6 +83,7 @@ $ ithrl compare [OPTIONS] {CASE_OR_RUN}
 * `--config <path>`: Private TOML selecting both contexts, direction, samples and limits.
 * `--experiment <path>`: Existing experiment with the fixed target, oracle and optional grader.
 * `--profile <path>`: Private structural profile; output path with --detect-capabilities.
+* `--preparation <path>`: Private preparation report binding this exact draft and profile.
 * `--original-workspace <path>`: Protected original workspace for native execution.
 * `--max-provider-calls-per-attempt <int range>`: Hard native request ceiling per attempt; resume preserves its saved value.  [1&lt;=x&lt;=16]
 * `--observation-store <path>`: Private SQLite store outside protected inputs.
@@ -91,37 +92,6 @@ $ ithrl compare [OPTIONS] {CASE_OR_RUN}
 * `--resume`: Continue the same frozen comparison without redispatching completed work.
 * `--calibration-only`: Stop after calibration; the plan must still reserve confirmation capacity.
 * `--acknowledge-model-execution`: Approve the inspected native execution within its frozen limits.
-* `--format <human|json>`: Output format.  [default: human]
-* `--help`: Show this message and exit.
-
-## `ithrl prepare`
-
-Generate a native reduction configuration from a saved preflight receipt.
-
-Combine --preflight with statistical choices in --settings and explicit
-call/time limits. Writes a new private experiment TOML and prints its
-dry-run command without starting a harness or making provider requests.
-
-**Usage**:
-
-```console
-$ ithrl prepare [OPTIONS] {case}
-```
-
-**Arguments**:
-
-* `case`: Extracted native case directory.  [required]
-
-**Options**:
-
-* `--preflight <path>`: Private native preflight receipt.  [required]
-* `--settings <path>`: Explicit reduction preparation TOML.  [required]
-* `--output <path>`: New private experiment TOML; never overwritten.  [required]
-* `--max-candidates <int range>`: Maximum candidate tests across coarse and fine search.  [1&lt;=x&lt;=10000; required]
-* `--max-provider-calls <int range>`: Maximum total provider calls for calibration, search and confirmation.  [x&gt;=1; required]
-* `--max-wall-time <int range>`: Total elapsed-time limit in seconds, including calibration.  [x&gt;=1; required]
-* `--inter-attempt-delay <int range>`: Seconds between attempts; included in admission bounds.  [default: 0; 0&lt;=x&lt;=86400]
-* `--observation-store <path>`: Forward a store path without opening it.
 * `--format <human|json>`: Output format.  [default: human]
 * `--help`: Show this message and exit.
 
@@ -409,4 +379,101 @@ $ ithrl inspect retained [OPTIONS] {case}
 * `--show-text`: Include bounded retained content; keep output private.
 * `--text-node <str>`: Display text only for this retained unit ID; requires --show-text.
 * `--max-text-bytes <int range>`: Maximum total UTF-8 bytes of escaped retained content with --show-text.  [default: 4096; 1&lt;=x&lt;=65536]
+* `--help`: Show this message and exit.
+
+## `ithrl prepare`
+
+Prepare private experiment configurations without starting a harness.
+
+**Usage**:
+
+```console
+$ ithrl prepare [OPTIONS] COMMAND [ARGS]...
+```
+
+**Options**:
+
+* `--help`: Show this message and exit.
+
+**Commands**:
+
+* `shrink`: Generate a native reduction configuration...
+* `compare`: Prepare one source-bound ablation without...
+
+### `ithrl prepare shrink`
+
+Generate a native reduction configuration from a saved preflight receipt.
+
+Combine --preflight with statistical choices in --settings and explicit
+call/time limits. Writes a new private experiment TOML and prints its
+dry-run command without starting a harness or making provider requests.
+
+**Usage**:
+
+```console
+$ ithrl prepare shrink [OPTIONS] {case}
+```
+
+**Arguments**:
+
+* `case`: Extracted native case directory.  [required]
+
+**Options**:
+
+* `--preflight <path>`: Private native preflight receipt.  [required]
+* `--settings <path>`: Explicit reduction preparation TOML.  [required]
+* `--output <path>`: New private experiment TOML; never overwritten.  [required]
+* `--max-candidates <int range>`: Maximum candidate tests across coarse and fine search.  [1&lt;=x&lt;=10000; required]
+* `--max-provider-calls <int range>`: Maximum total provider calls for calibration, search and confirmation.  [x&gt;=1; required]
+* `--max-wall-time <int range>`: Total elapsed-time limit in seconds, including calibration.  [x&gt;=1; required]
+* `--inter-attempt-delay <int range>`: Seconds between attempts; included in admission bounds.  [default: 0; 0&lt;=x&lt;=86400]
+* `--observation-store <path>`: Forward a store path without opening it.
+* `--format <human|json>`: Output format.  [default: human]
+* `--help`: Show this message and exit.
+
+### `ithrl prepare compare`
+
+Prepare one source-bound ablation without detecting or starting a harness.
+
+Choose an original or retained baseline and original removal IDs. Supply recorded
+execution facts and explicit statistical limits, directly or through --settings.
+The private output remains subject to current preflight and separate execution approval.
+
+**Usage**:
+
+```console
+$ ithrl prepare compare [OPTIONS] {case}
+```
+
+**Arguments**:
+
+* `case`: Immutable source case directory.  [required]
+
+**Options**:
+
+* `--output <path>`: New private comparison bundle directory.  [required]
+* `--original-workspace <path>`: Independently verified protected workspace root.  [required]
+* `--baseline <original|retained>`: Reference context to ablate.  [required]
+* `--objective <degradation|repair>`: Prespecified direction; defaults to degradation unless settings supply it.
+* `--preflight <path>`: Recorded native preparation receipt.
+* `--profile <path>`: Existing private comparison profile supplying execution facts.
+* `--experiment <path>`: Exact experiment for the receipt; defaults to the case experiment.
+* `--result <path>`: Published retained reduction snapshot.
+* `--selection <path>`: Private explicit ContextSelection JSON; always a proposal.
+* `--proposal`: Accept an unconfirmed or incompatible saved selection without preservation claims.
+* `--remove <str>`: Original context ID to remove; repeat for more IDs.
+* `--section <str>`: Original CONTEXT:INDEX:SECTION_ID to remove; repeat within one field.
+* `--span <str>`: One original tool text FIELD_ID:START:END span.
+* `--settings <path>`: Optional reusable comparison preparation TOML; explicit options override it.
+* `--calibration-samples <int range>`: Valid calibration samples per arm, without replacement slots.  [x&gt;=1]
+* `--confirmation-samples <int range>`: Fresh confirmation samples per arm, without replacement slots.  [x&gt;=1]
+* `--positive-minimum-matches <int range>`: Minimum calibration matches: reference for degradation, candidate for repair.  [x&gt;=1]
+* `--negative-maximum-matches <int range>`: Maximum calibration matches: candidate for degradation, reference for repair.  [x&gt;=0]
+* `--alpha <float range>`: Prespecified comparison error allocation.  [0&lt;=x&lt;=1]
+* `--minimum-effect <float range>`: [0&lt;=x&lt;=1]
+* `--seed <int range>`: [x&gt;=0]
+* `--freshness <int range>`: Frozen sampling freshness window in seconds.  [x&gt;=1]
+* `--max-provider-calls <int range>`: [x&gt;=0]
+* `--max-wall-time <int range>`: Comparison wall allowance in seconds.  [x&gt;=1]
+* `--format <human|json>`: Human-readable or JSON output.  [default: human]
 * `--help`: Show this message and exit.

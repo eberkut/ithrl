@@ -11,10 +11,15 @@ from typing import Any, Literal, override
 
 import pytest
 
+from ithrl.case import CaseEvidence
 from ithrl.cli.comparison_output import result_report
 from ithrl.comparison import engine as comparison_engine
 from ithrl.comparison.contracts import (
+    BoundComparison,
+    ComparisonCalibration,
     ComparisonConfiguration,
+    ComparisonConfirmation,
+    ComparisonLimits,
     ComparisonOutcome,
 )
 from ithrl.comparison.engine import (
@@ -27,23 +32,38 @@ from ithrl.comparison.results import (
     validate_comparison_source,
     write_comparison_result,
 )
-from ithrl.execution import CapabilityProfile
+from ithrl.context import content_digest
+from ithrl.execution import (
+    CapabilityProfile,
+    ResolvedExecutionPlan,
+    ResourceLimits,
+    SafetyPolicy,
+    resolve_execution_plan,
+)
 from ithrl.execution.budget import SamplingAttemptCost
 from ithrl.experiment import (
     CodexReplayConfig,
+    FakeRunnerConfig,
+    SampledCalibrationPhase,
+    SampledExperimentDefinition,
+    SamplingArmTarget,
+    StructuralOracleConfig,
 )
-from ithrl.mutation import ContextSelection, MutationError, TextMutation
+from ithrl.mutation import ContextSelection, MutationError, TextAppend, TextMutation
 from ithrl.observations import SamplingBlockEvidence
-from ithrl.run_state import RunStateError
+from ithrl.run_state import RunStateError, SampledRunState
 from ithrl.runner import (
+    Candidate,
     NativeOutputReference,
     PreparedAttempt,
     ProviderAcceptanceState,
     RunAccounting,
     RunResult,
+    prepare_candidate,
 )
 from ithrl.runner.contracts import RunnerError, RunnerErrorCode
 from ithrl.tool_output_text import ToolOutputTextSpanRemoval
+from ithrl.workflow import prepare_experiment
 from native_support.comparison import (
     CountingRunner,
     _fixture,
@@ -162,6 +182,23 @@ def test_tool_span_comparison_refuses_different_record_partitions_before_dispatc
     )
     with pytest.raises(ValueError, match="identical record partitions"):
         prepare_comparison(fixture.evidence, fixture.prepared, configuration)
+    assert fixture.runner.attempts == []
+
+
+@pytest.mark.parametrize("harness", ["codex", "copilot"])
+def test_tool_span_candidate_requires_its_source_node_to_be_retained(
+    tmp_path: Path, harness: Literal["codex", "copilot"]
+) -> None:
+    fixture = _tool_output_text_fixture(tmp_path, harness=harness)
+    candidate = fixture.admission.binding.candidate
+    assert Candidate.model_validate_json(candidate.model_dump_json()) == candidate
+    edited_node = candidate.mutation.edits[0].context_id
+    payload = candidate.model_dump()
+    payload["retained_context_ids"] = tuple(
+        node_id for node_id in candidate.retained_context_ids if node_id != edited_node
+    )
+    with pytest.raises(ValueError, match="mutation must address a retained context node"):
+        Candidate.model_validate(payload)
     assert fixture.runner.attempts == []
 
 
@@ -700,6 +737,264 @@ def completed_evidence(tmp_path_factory: pytest.TempPathFactory) -> ComparisonEv
     return _fixture(tmp_path_factory.mktemp("comparison-evidence")).run()
 
 
+@pytest.fixture(scope="module", params=["codex", "copilot"])
+def native_append_pair(
+    request: pytest.FixtureRequest,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> tuple[CaseEvidence, ResolvedExecutionPlan, ComparisonConfiguration]:
+    from native_support.codex import _case as codex_case
+    from native_support.copilot import _case
+
+    root = tmp_path_factory.mktemp(f"native-append-{request.param}")
+    if request.param == "codex":
+        _, evidence = codex_case(root, context_sensitive=True)
+    else:
+        _, _, evidence = _case(root, "final-response", context_sensitive=True)
+    capability = CapabilityProfile.model_validate(
+        {
+            **CapabilityProfile.deterministic_fake().model_dump(),
+            "harness": request.param,
+            "source_schema": evidence.manifest.source_schema,
+            "supported_capture_types": ("logical-session",),
+            "supported_materializations": ("source-backed",),
+            "reconstruction_method": "offline-source-validation-fixture-v1",
+        }
+    )
+    assert evidence.decision is not None
+    experiment = SampledExperimentDefinition(
+        target=evidence.decision.selected_target,
+        oracle=StructuralOracleConfig(),
+        runner=FakeRunnerConfig(
+            required_markers=("unused",), final_text=evidence.decision.observation.final_response
+        ),
+        calibration=SampledCalibrationPhase(required_valid=1, minimum_matches=1, max_attempts=1),
+    )
+    report = resolve_execution_plan(
+        capability,
+        experiment,
+        evidence=evidence,
+        runner_fingerprint="native-append-source-check",
+        safety_policy=SafetyPolicy.credential_free(),
+        resource_limits=ResourceLimits(max_provider_calls=0, max_wall_time_seconds=1),
+    )
+    assert report.ready
+    assert report.plan is not None
+    site = evidence.editable_text()[0]
+    reference_edit = TextAppend(
+        context_id=site.context_id,
+        content_index=site.content_index,
+        original_text_digest=content_digest(site.original_text),
+        text="Reference addition.",
+    )
+    candidate_edit = TextAppend.model_validate(
+        {**reference_edit.model_dump(), "text": "Candidate addition."}
+    )
+    reference = TextMutation(edits=(reference_edit,))
+    candidate = TextMutation(edits=(candidate_edit,))
+    one = SamplingArmTarget(required_valid=1, max_attempts=1)
+    configuration = ComparisonConfiguration(
+        objective="repair",
+        reference=ContextSelection(mutation=reference),
+        candidate=ContextSelection(mutation=candidate),
+        calibration=ComparisonCalibration(
+            reference=one, candidate=one, positive_minimum_matches=1, negative_maximum_matches=0
+        ),
+        confirmation=ComparisonConfirmation(reference=one, candidate=one, alpha=0.05),
+        minimum_effect=0.1,
+        seed=1,
+        eligibility_policy="independent-safe-preaccept-only",
+        freshness_seconds=60,
+        limits=ComparisonLimits(
+            max_provider_calls=0, max_wall_time_seconds=4, attempt_timeout_seconds=1
+        ),
+    )
+    return evidence, report.plan, configuration
+
+
+@pytest.mark.parametrize("defect", [None, "partition", "missing-field", "stale-digest"])
+def test_native_append_source_validation_rechecks_saved_partitions_and_fields(
+    native_append_pair: tuple[CaseEvidence, ResolvedExecutionPlan, ComparisonConfiguration],
+    defect: str | None,
+) -> None:
+    evidence, plan, configuration = native_append_pair
+    binding = BoundComparison(
+        procedure=configuration.procedure,
+        reference=prepare_candidate(evidence, plan, mutation=configuration.reference.mutation),
+        candidate=prepare_candidate(evidence, plan, mutation=configuration.candidate.mutation),
+    )
+    before = binding.model_dump_json()
+    validate_comparison_source(binding, plan.inspection_metadata, evidence)
+    if defect is None:
+        assert binding.model_dump_json() == before
+        return
+    payload = binding.model_dump()
+    if defect == "partition":
+        payload["reference"]["retained_context_ids"] = payload["reference"]["retained_context_ids"][
+            :-1
+        ]
+        message = "comparison context differs from its immutable source"
+    else:
+        settings = configuration.model_dump()
+        edit = settings["candidate"]["mutation"]["edits"][0]
+        edit["content_index" if defect == "missing-field" else "original_text_digest"] = (
+            999 if defect == "missing-field" else "0" * 64
+        )
+        changed_configuration = ComparisonConfiguration.model_validate(settings)
+        payload["procedure"] = changed_configuration.procedure
+        payload["candidate"]["mutation"] = changed_configuration.candidate.mutation
+        message = "comparison append differs from its source field"
+    changed = BoundComparison.model_validate(payload)
+    with pytest.raises(ValueError, match=message):
+        validate_comparison_source(changed, plan.inspection_metadata, evidence)
+    assert binding.model_dump_json() == before
+
+
+@pytest.mark.parametrize("overrun", [0, 1], ids=["exact-limit", "one-byte-over"])
+def test_comparison_result_size_limit_precedes_publication(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    completed_evidence: ComparisonEvidence,
+    overrun: int,
+) -> None:
+    size = len((completed_evidence.model_dump_json(indent=2) + "\n").encode())
+    monkeypatch.setattr("ithrl.comparison.results._MAX_BYTES", size - overrun)
+    path = tmp_path / "private" / "comparison.json"
+    if overrun:
+        with pytest.raises(ValueError, match="comparison result exceeds its size limit"):
+            write_comparison_result(path, completed_evidence)
+        assert not path.parent.exists()
+    else:
+        assert write_comparison_result(path, completed_evidence) == path
+        assert path.stat().st_size == size
+        assert load_comparison_result(path) == completed_evidence
+
+
+@pytest.mark.parametrize("role", ["calibration", "confirmation"])
+@pytest.mark.parametrize("refusal", ["partial", "stale"])
+def test_frozen_comparison_verdict_requires_complete_eligible_evidence(
+    completed_evidence: ComparisonEvidence, role: str, refusal: str
+) -> None:
+    block = completed_evidence.blocks[0 if role == "calibration" else 1]
+    payload = block.model_dump()
+    if refusal == "partial":
+        payload["attempts"] = payload["attempts"][:1]
+    else:
+        for index, attempt in enumerate(payload["attempts"]):
+            attempt["observation"]["recorded_at"] = block.plan.expires_at + timedelta(
+                microseconds=index
+            )
+    refused = SamplingBlockEvidence.model_validate(payload)
+    if refusal == "stale":
+        assert refused.complete
+        assert refused.eligibility_refusal == "stale-observation"
+    else:
+        assert not refused.complete
+        assert refused.eligible
+    if role == "calibration":
+        assert comparison_engine.calibration_passes(refused) is None
+    else:
+        assert comparison_engine.confirm_comparison(refused) == (
+            ComparisonOutcome.INCOMPLETE,
+            None,
+            None,
+        )
+
+
+def test_calibration_and_confirmation_blocks_cannot_exchange_purposes(
+    completed_evidence: ComparisonEvidence,
+) -> None:
+    calibration, confirmation = completed_evidence.blocks
+    with pytest.raises(ValueError, match="exact calibration block"):
+        comparison_engine.calibration_passes(confirmation)
+    with pytest.raises(ValueError, match="selected confirmation block"):
+        comparison_engine.confirm_comparison(calibration)
+
+
+def test_completed_eligible_confirmation_keeps_its_verdict_after_expiry(
+    completed_evidence: ComparisonEvidence,
+) -> None:
+    confirmation = completed_evidence.blocks[-1]
+    expired = confirmation.plan.expires_at + timedelta(seconds=1)
+    assert (
+        comparison_engine._timing_refusal(
+            completed_evidence.state, completed_evidence.blocks, expired
+        )
+        is None
+    )
+    assert comparison_engine.confirm_comparison(confirmation)[0] is completed_evidence.outcome
+
+
+def test_unstarted_comparison_has_only_the_approved_wall_time_deadline(tmp_path: Path) -> None:
+    fixture = _fixture(tmp_path)
+    with fixture.state.acquire_lock(fixture.store):
+        state = fixture.state.load(fixture.store)
+    assert comparison_engine._timing_refusal(state, (), state.started_at) is None
+    exhausted = state.started_at + timedelta(seconds=state.allowance.max_wall_time_seconds + 1)
+    assert comparison_engine._timing_refusal(state, (), exhausted) == "wall-time-exhausted"
+    assert fixture.runner.attempts == []
+
+
+def test_comparison_requires_a_sampled_execution_experiment(tmp_path: Path) -> None:
+    fixture = _fixture(tmp_path)
+    deterministic = prepare_experiment(fixture.evidence)
+    with pytest.raises(ValueError, match="requires a sampled experiment"):
+        prepare_comparison(fixture.evidence, deterministic, fixture.configuration)
+    with pytest.raises(ValueError, match="requires a sampled experiment"):
+        comparison_engine.bind_comparison(
+            fixture.evidence,
+            deterministic.experiment,  # type: ignore[arg-type] - Exercise the runtime refusal.
+            deterministic.execution_plan,
+            fixture.configuration,
+        )
+    assert fixture.runner.attempts == []
+
+
+@pytest.mark.parametrize(
+    ("changed", "message"),
+    [
+        ("resource-limits", "resource limits differ"),
+        ("context-removal", "does not support context removal"),
+        ("bound-timeout", "timeout differs"),
+    ],
+)
+def test_comparison_binding_refuses_incompatible_execution_contracts(
+    tmp_path: Path, changed: str, message: str
+) -> None:
+    fixture = _fixture(tmp_path)
+    prepared = fixture.prepared
+    experiment = prepared.experiment
+    assert isinstance(experiment, SampledExperimentDefinition)
+    plan = prepared.execution_plan
+    if changed == "resource-limits":
+        prepared = replace(
+            prepared,
+            resource_limits=prepared.resource_limits.model_copy(update={"max_input_tokens": 100}),
+        )
+    else:
+        if changed == "context-removal":
+            capability = plan.capability.model_copy(update={"supported_context_operations": ()})
+            plan = plan.model_copy(update={"capability": capability})
+        else:
+            plan = plan.model_copy(
+                update={
+                    "resource_limits": plan.resource_limits.model_copy(
+                        update={"max_wall_time_seconds": 2}
+                    )
+                }
+            )
+    admitted = len(fixture.runner.admissions)
+    if changed == "resource-limits":
+        with pytest.raises(ValueError, match=message):
+            prepare_comparison(fixture.evidence, prepared, fixture.configuration)
+    else:
+        with pytest.raises(ValueError, match=message):
+            comparison_engine.bind_comparison(
+                fixture.evidence, experiment, plan, fixture.configuration
+            )
+    assert len(fixture.runner.admissions) == admitted
+    assert fixture.runner.attempts == []
+
+
 @pytest.mark.parametrize(
     "defect",
     [
@@ -708,6 +1003,7 @@ def completed_evidence(tmp_path_factory: pytest.TempPathFactory) -> ComparisonEv
         "early-time",
         "metadata",
         "missing-block",
+        "missing-progress",
         "late-stop",
         "reference-count",
         "reference",
@@ -729,6 +1025,11 @@ def test_offline_result_rejects_inconsistent_persisted_evidence(
         payload["execution_metadata"]["plan_content_digest"] = "0" * 64
     elif defect == "missing-block":
         payload["blocks"] = payload["blocks"][:-1]
+    elif defect == "missing-progress":
+        payload["state"].update(blocks=(), selection=None, pending=None, comparison_progress=None)
+        payload["blocks"] = ()
+        # A generic run state may have no comparison; comparison evidence may not.
+        SampledRunState.model_validate_json(json.dumps(payload["state"]))
     elif defect == "late-stop":
         payload["state"]["comparison_progress"].update(
             terminal="incomplete",
@@ -745,13 +1046,13 @@ def test_offline_result_rejects_inconsistent_persisted_evidence(
         ] = "0" * 64
     else:
         payload["refusal"] = "unresolved-dispatch"
-    if defect in {"late-stop", "reference-count"}:
-        message = (
-            "stop follows its evidence snapshot"
-            if defect == "late-stop"
-            else "references omit recorded attempts"
-        )
-        with pytest.raises(ValueError, match=message):
+    boundary_messages = {
+        "late-stop": "stop follows its evidence snapshot",
+        "reference-count": "references omit recorded attempts",
+        "missing-progress": "comparison progress is missing",
+    }
+    if defect in boundary_messages:
+        with pytest.raises(ValueError, match=boundary_messages[defect]):
             ComparisonEvidence.model_validate_json(json.dumps(payload))
     path = tmp_path / "invalid.json"
     path.write_text(json.dumps(payload))

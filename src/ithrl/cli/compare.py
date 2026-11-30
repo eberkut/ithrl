@@ -32,10 +32,12 @@ from ithrl.cli.comparison_session import (
 )
 from ithrl.cli.output import OutputFormat, error_console, shell_command
 from ithrl.comparison.contracts import (
+    COMPARISON_CALIBRATION,
     ComparisonConfiguration,
     ComparisonConfigurationError,
     ComparisonProgress,
     load_comparison_configuration,
+    project_comparison_experiment,
 )
 from ithrl.execution import MAX_PROVIDER_CALLS_PER_ATTEMPT
 
@@ -50,6 +52,10 @@ if TYPE_CHECKING:
 
 class ComparisonInputRefusal(ValueError):
     """A fixed diagnostic for a comparison input or mode refusal."""
+
+    def __init__(self, code: str, *, harness_started: bool = False) -> None:
+        super().__init__(code)
+        self.harness_started = harness_started
 
 
 class ComparisonResultConflict(ComparisonSessionError):
@@ -75,7 +81,6 @@ def prepare_comparison_profile(
     from ithrl.experiment import (
         FakeRunnerConfig,
         NativeRunnerConfig,
-        SampledCalibrationPhase,
         SampledExperimentDefinition,
         UnavailableRunnerConfig,
     )
@@ -83,23 +88,13 @@ def prepare_comparison_profile(
 
     evidence = workspace.load()
     persisted = experiment
+    harness_started = False
     if not isinstance(
         persisted.runner, (FakeRunnerConfig, NativeRunnerConfig, UnavailableRunnerConfig)
     ):
         raise ComparisonInputRefusal("unsupported-comparison-runner")
-    # The generic execution identity still has a calibration field. Comparison collection
-    # uses its separately frozen two-arm plan, not the legacy full-context collector.
-    placeholder = SampledCalibrationPhase(required_valid=1, minimum_matches=1, max_attempts=1)
     if not isinstance(persisted.runner, UnavailableRunnerConfig):
-        experiment = SampledExperimentDefinition(
-            target=persisted.target,
-            oracle=persisted.oracle,
-            runner=persisted.runner,
-            calibration=placeholder,
-            grading=persisted.grading
-            if isinstance(persisted, SampledExperimentDefinition)
-            else None,
-        )
+        experiment = project_comparison_experiment(persisted)
     if isinstance(experiment, SampledExperimentDefinition) and isinstance(
         experiment.runner, FakeRunnerConfig
     ):
@@ -127,37 +122,67 @@ def prepare_comparison_profile(
             evidence,
             original_workspace=original_workspace,
             experiment=experiment,
-            calibration=placeholder,
+            calibration=COMPARISON_CALIBRATION,
             max_provider_calls_per_attempt=max_provider_calls_per_attempt,
             attempt_timeout_seconds=configuration.limits.attempt_timeout_seconds,
             model=configuration.model,
             reasoning_effort=configuration.reasoning_effort,
             provider=configuration.provider,
         )
-        prepared = prepare_experiment(
-            evidence,
-            experiment=selection.experiment,
-            require_observed_match=False,
-            registry=selection.registry,
-            safety_policy=selection.safety_policy,
-            resource_limits=selection.resource_limits,
-        )
+        harness_started = True
+        try:
+            prepared = prepare_experiment(
+                evidence,
+                experiment=selection.experiment,
+                require_observed_match=False,
+                registry=selection.registry,
+                safety_policy=selection.safety_policy,
+                resource_limits=selection.resource_limits,
+            )
+        except ComparisonInputRefusal as error:
+            raise ComparisonInputRefusal(str(error), harness_started=harness_started) from None
+        except ComparisonSessionError as error:
+            error.harness_started = True
+            raise
+        except ComparisonConfigurationError:
+            raise
+        except ValueError:
+            raise ComparisonInputRefusal(
+                "comparison-input-or-execution-refused", harness_started=harness_started
+            ) from None
     try:
         admission = prepare_comparison(evidence, prepared, configuration)
+        prepared, binding = admission.prepared, admission.binding
+        if not isinstance(prepared.experiment, SampledExperimentDefinition):
+            raise ComparisonInputRefusal(
+                "sampled-experiment-required", harness_started=harness_started
+            )
+        return ComparisonProfile(
+            case_path=workspace.root.absolute(),
+            original_workspace=original_workspace.absolute() if original_workspace else None,
+            configuration=configuration,
+            experiment=prepared.experiment,
+            execution_plan=prepared.execution_plan,
+            identity=prepared.identity,
+            binding=binding,
+        ), admission
     except ComparisonCapacityError:
-        raise ComparisonInputRefusal("comparison-evidence-capacity") from None
-    prepared, binding = admission.prepared, admission.binding
-    if not isinstance(prepared.experiment, SampledExperimentDefinition):
-        raise ComparisonInputRefusal("sampled-experiment-required")
-    return ComparisonProfile(
-        case_path=workspace.root.absolute(),
-        original_workspace=original_workspace.absolute() if original_workspace else None,
-        configuration=configuration,
-        experiment=prepared.experiment,
-        execution_plan=prepared.execution_plan,
-        identity=prepared.identity,
-        binding=binding,
-    ), admission
+        raise ComparisonInputRefusal(
+            "comparison-evidence-capacity", harness_started=harness_started
+        ) from None
+    except ComparisonInputRefusal as error:
+        if harness_started and not error.harness_started:
+            raise ComparisonInputRefusal(str(error), harness_started=True) from None
+        raise
+    except ComparisonSessionError as error:
+        error.harness_started = error.harness_started or harness_started
+        raise
+    except ComparisonConfigurationError:
+        raise
+    except ValueError:
+        raise ComparisonInputRefusal(
+            "comparison-input-or-execution-refused", harness_started=harness_started
+        ) from None
 
 
 def report_for_profile(profile: ComparisonProfile, *, harness_started: bool) -> ComparisonOutput:
@@ -171,7 +196,9 @@ def report_for_profile(profile: ComparisonProfile, *, harness_started: bool) -> 
     config, plan = profile.configuration, profile.execution_plan
     harness = plan.capability.runner_type
     if harness not in {"fake", "codex", "copilot"}:
-        raise ComparisonInputRefusal("unsupported-comparison-runner")
+        raise ComparisonInputRefusal(
+            "unsupported-comparison-runner", harness_started=harness_started
+        )
     cost = sampling_attempt_cost(plan.capability, plan.resource_limits)
     bounds = comparison_budget_bounds(
         config,
@@ -508,6 +535,7 @@ def _handle(
     acknowledge: bool,
     max_provider_calls_per_attempt: int | None,
     calibration_only: bool = False,
+    preparation_path: Path | None = None,
 ) -> ComparisonOutput:
     from ithrl.case import CaseWorkspace
     from ithrl.cli.paths import observation_storage_paths
@@ -519,6 +547,8 @@ def _handle(
     from ithrl.run_state import SampledRunStateFile
 
     _require_comparison_numerics()
+    if preparation_path is not None and resume:
+        raise ComparisonInputRefusal("resume-input-conflict")
     if detect and (dry_run or resume or calibration_only):
         raise ComparisonInputRefusal("conflicting-modes")
     session = load_comparison_session(source) if resume else None
@@ -595,6 +625,35 @@ def _handle(
         )
     else:
         persisted = parse_experiment_toml(evidence.default_experiment)
+    draft = None
+    if preparation_path is not None:
+        from ithrl.cli.comparison_preparation import (
+            load_preparation_report,
+            validate_preparation_inputs,
+            validate_preparation_profile,
+        )
+        from ithrl.preparation import PreparationError
+
+        try:
+            draft = load_preparation_report(preparation_path)
+            validate_preparation_inputs(
+                draft,
+                workspace.root,
+                configuration,
+                persisted,
+                original_workspace,
+                max_provider_calls_per_attempt,
+            )
+            if profile is not None:
+                validate_preparation_profile(
+                    preparation_path, profile, evidence, expected_report=draft
+                )
+        except PreparationError as error:
+            raise ComparisonInputRefusal(error.code) from None
+        if draft.case_digest != evidence.digest:
+            raise ComparisonInputRefusal("preparation-input-mismatch")
+        if max_provider_calls_per_attempt is None:
+            max_provider_calls_per_attempt = draft.max_provider_calls_per_attempt
     native = isinstance(persisted.runner, (NativeRunnerConfig, UnavailableRunnerConfig))
     if native and original_workspace is None:
         raise ComparisonInputRefusal("original-workspace-required")
@@ -620,9 +679,10 @@ def _handle(
             != (original_workspace.absolute() if original_workspace else None)
         ):
             raise ComparisonInputRefusal("profile-input-mismatch")
-        validate_comparison_source(
-            profile.binding, profile.execution_plan.inspection_metadata, evidence
-        )
+        if draft is None:
+            validate_comparison_source(
+                profile.binding, profile.execution_plan.inspection_metadata, evidence
+            )
     if native and profile is None and not detect:
         if not dry_run:
             raise ComparisonInputRefusal("detection-required")
@@ -640,6 +700,8 @@ def _handle(
             arguments += ("--experiment", str(experiment_path))
         if max_provider_calls_per_attempt is not None:
             arguments += ("--max-provider-calls-per-attempt", str(max_provider_calls_per_attempt))
+        if preparation_path is not None:
+            arguments += ("--preparation", str(preparation_path.absolute()))
         command, shell = shell_command(arguments)
         return ComparisonOutput(
             status="detection-required",
@@ -659,83 +721,131 @@ def _handle(
             next_action="Inspect --dry-run, then pass --acknowledge-model-execution.",
         )
     admission = None
-    if not native or detect or not dry_run:
-        current, admission = prepare_comparison_profile(
-            workspace,
-            configuration,
-            original_workspace,
-            detect=native,
-            experiment=persisted,
-            max_provider_calls_per_attempt=max_provider_calls_per_attempt,
-        )
-        if profile is not None and current != profile:
-            raise ComparisonInputRefusal("capability-profile-mismatch")
-        profile = current
-    if profile is None:
-        raise ComparisonInputRefusal("comparison-profile-required")
-    report = report_for_profile(profile, harness_started=native and (detect or not dry_run))
-    if native and dry_run:
-        report = report.model_copy(update={"capability_source": "saved-detection"})
-    if detect:
-        if profile_path is None:
-            profile_path = (
-                user_data_path("ithrl", ensure_exists=False)
-                / "comparison-profiles"
-                / f"{profile.digest}.json"
+    harness_started = False
+    try:
+        if not native or detect or not dry_run:
+            current, admission = prepare_comparison_profile(
+                workspace,
+                configuration,
+                original_workspace,
+                detect=native,
+                experiment=persisted,
+                max_provider_calls_per_attempt=max_provider_calls_per_attempt,
             )
-        profile_path = _observation_store_path(
-            workspace, original_workspace or workspace.root, profile_path
+            harness_started = native
+            if profile is not None and current != profile:
+                raise ComparisonInputRefusal(
+                    "capability-profile-mismatch", harness_started=harness_started
+                )
+            profile = current
+        if profile is None:
+            raise ComparisonInputRefusal("comparison-profile-required")
+        if preparation_path is not None:
+            from ithrl.cli.comparison_preparation import validate_preparation_profile
+            from ithrl.preparation import PreparationError
+
+            try:
+                validate_preparation_profile(
+                    preparation_path, profile, evidence, expected_report=draft
+                )
+            except PreparationError as error:
+                raise ComparisonInputRefusal(error.code, harness_started=harness_started) from None
+        report = report_for_profile(profile, harness_started=harness_started)
+        if native and dry_run:
+            report = report.model_copy(update={"capability_source": "saved-detection"})
+        if detect:
+            if profile_path is None:
+                profile_path = (
+                    user_data_path("ithrl", ensure_exists=False)
+                    / "comparison-profiles"
+                    / f"{profile.digest}.json"
+                )
+            try:
+                profile_path = _observation_store_path(
+                    workspace, original_workspace or workspace.root, profile_path
+                )
+            except (OSError, ValueError):
+                raise ComparisonInputRefusal(
+                    "comparison-input-or-execution-refused", harness_started=harness_started
+                ) from None
+            if profile_path in observation_storage_paths(store_path):
+                raise ComparisonInputRefusal("profile-store-overlap")
+            save_comparison_profile(profile_path, profile)
+            dry_arguments = (
+                "ithrl",
+                "compare",
+                str(workspace.root),
+                "--config",
+                str(config_path),
+                "--profile",
+                str(profile_path),
+                "--dry-run",
+            )
+            if original_workspace is not None:
+                dry_arguments += ("--original-workspace", str(original_workspace))
+            if observation_store is not None:
+                dry_arguments += ("--observation-store", str(store_path))
+            if preparation_path is not None:
+                dry_arguments += ("--preparation", str(preparation_path.absolute()))
+            command, shell = shell_command(dry_arguments)
+            return report.model_copy(
+                update={
+                    "status": "refused" if report.status == "refused" else "detected",
+                    "profile_path": str(profile_path),
+                    "next_command": command if report.status != "refused" else None,
+                    "next_command_shell": shell if report.status != "refused" else None,
+                    "next_action": "Revise the refused limits or configuration and detect again with a new profile."
+                    if report.status == "refused"
+                    else "Inspect a harness-free --dry-run with this --profile before acknowledging execution.",
+                }
+            )
+        if report.status == "refused":
+            return report
+        if dry_run:
+            command_args = (
+                "ithrl",
+                "compare",
+                str(workspace.root),
+                "--config",
+                str(config_path),
+                "--observation-store",
+                str(store_path),
+            )
+            if experiment_path is not None:
+                command_args += ("--experiment", str(experiment_path))
+            if profile_path is not None:
+                command_args += ("--profile", str(profile_path))
+            if original_workspace is not None:
+                command_args += ("--original-workspace", str(original_workspace))
+            if preparation_path is not None:
+                command_args += ("--preparation", str(preparation_path.absolute()))
+            if native:
+                command_args += ("--acknowledge-model-execution",)
+            if calibration_only:
+                command_args += ("--calibration-only",)
+            command, shell = shell_command(command_args)
+            return report.model_copy(
+                update={
+                    "profile_path": str(profile_path) if profile_path else None,
+                    "next_action": "Inspect both context selections, objective, samples and limits before execution.",
+                    "next_command": command,
+                    "next_command_shell": shell,
+                }
+            )
+        return execute_comparison(
+            session,
+            admission,
+            profile=profile,
+            store_path=store_path,
+            calibration_only=calibration_only,
         )
-        if profile_path in observation_storage_paths(store_path):
-            raise ComparisonInputRefusal("profile-store-overlap")
-        save_comparison_profile(profile_path, profile)
-        return report.model_copy(
-            update={
-                "status": "refused" if report.status == "refused" else "detected",
-                "profile_path": str(profile_path),
-                "next_action": "Revise the refused limits or configuration and detect again with a new profile."
-                if report.status == "refused"
-                else "Inspect a harness-free --dry-run with this --profile before acknowledging execution.",
-            }
-        )
-    if report.status == "refused":
-        return report
-    if dry_run:
-        command_args = (
-            "ithrl",
-            "compare",
-            str(workspace.root),
-            "--config",
-            str(config_path),
-            "--observation-store",
-            str(store_path),
-        )
-        if experiment_path is not None:
-            command_args += ("--experiment", str(experiment_path))
-        if profile_path is not None:
-            command_args += ("--profile", str(profile_path))
-        if original_workspace is not None:
-            command_args += ("--original-workspace", str(original_workspace))
-        if native:
-            command_args += ("--acknowledge-model-execution",)
-        if calibration_only:
-            command_args += ("--calibration-only",)
-        command, shell = shell_command(command_args)
-        return report.model_copy(
-            update={
-                "profile_path": str(profile_path) if profile_path else None,
-                "next_action": "Inspect both context selections, objective, samples and limits before execution.",
-                "next_command": command,
-                "next_command_shell": shell,
-            }
-        )
-    return execute_comparison(
-        session,
-        admission,
-        profile=profile,
-        store_path=store_path,
-        calibration_only=calibration_only,
-    )
+    except ComparisonInputRefusal as error:
+        if harness_started and not error.harness_started:
+            raise ComparisonInputRefusal(str(error), harness_started=True) from None
+        raise
+    except ComparisonSessionError as error:
+        error.harness_started = error.harness_started or harness_started
+        raise
 
 
 def compare(
@@ -760,6 +870,12 @@ def compare(
         Path | None,
         typer.Option(
             "--profile", help="Private structural profile; output path with --detect-capabilities."
+        ),
+    ] = None,
+    preparation: Annotated[
+        Path | None,
+        typer.Option(
+            "--preparation", help="Private preparation report binding this exact draft and profile."
         ),
     ] = None,
     original_workspace: Annotated[
@@ -845,6 +961,7 @@ def compare(
             acknowledge_model_execution,
             max_provider_calls_per_attempt,
             calibration_only,
+            preparation,
         )
     except ImportError:
         report = ComparisonOutput(
@@ -856,6 +973,7 @@ def compare(
         report = ComparisonOutput(
             status="refused",
             error_code=str(error),
+            harness_started=error.harness_started,
             next_action="Check the indicated input and inspect --dry-run before execution.",
         )
     except ComparisonConfigurationError:
@@ -870,16 +988,18 @@ def compare(
         report = ComparisonOutput(
             status="refused",
             error_code="result-destination-conflict",
+            harness_started=error.harness_started,
             result_path=str(session.result_path),
             run_state_path=str(session.run_directory),
             next_action="Preserve the conflicting result file elsewhere, then resume the canonical run to publish its saved evidence.",
             next_command=command,
             next_command_shell=shell,
         )
-    except ComparisonSessionError:
+    except ComparisonSessionError as error:
         report = ComparisonOutput(
             status="refused",
             error_code="invalid-comparison-session",
+            harness_started=error.harness_started,
             next_action="Check the canonical private profile/run and observation store.",
         )
     except NativeSelectionError as error:

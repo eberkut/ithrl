@@ -1,4 +1,4 @@
-"""Live native tests are dormant unless explicitly selected outside CI."""
+"""Isolate provider-free application data and require explicit opt-in for live native tests."""
 
 from __future__ import annotations
 
@@ -7,8 +7,26 @@ from pathlib import Path
 from typing import cast
 
 import pytest
+from platformdirs import user_data_path
 
 from native_support.smoke import PROFILES, Profile, SmokeOptions
+
+
+@pytest.fixture(autouse=True)
+def isolated_application_data(
+    request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep provider-free defaults away from user state; live profiles own their data root."""
+
+    if request.node.get_closest_marker("native_smoke") is not None:
+        return
+    data_home = tmp_path / "application-data"
+    monkeypatch.setenv("XDG_DATA_HOME", str(data_home))
+    # Windows known-folder APIs ignore XDG and LOCALAPPDATA; platformdirs owns
+    # these explicit overrides and checks them before consulting the host.
+    monkeypatch.setenv("WIN_PD_OVERRIDE_LOCAL_APPDATA", str(data_home))
+    monkeypatch.setenv("WIN_PD_OVERRIDE_APPDATA", str(data_home))
+    assert user_data_path("ithrl").is_relative_to(data_home)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:

@@ -4,6 +4,7 @@ import asyncio
 from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from pydantic import ValidationError
@@ -12,15 +13,18 @@ import ithrl.runner as runner_module
 from ithrl.adapters import enumerate_decisions, parse_session
 from ithrl.behavior import FinalResponseTarget
 from ithrl.case import CaseEvidence
+from ithrl.context import content_digest
 from ithrl.execution import (
     CapabilityProfile,
     PreflightIssue,
+    ResolvedExecutionPlan,
     ResourceLimits,
     SafetyPolicy,
     resolve_execution_plan,
 )
 from ithrl.experiment import ExperimentDefinition, FakeRunnerConfig, NativeRunnerConfig
 from ithrl.extraction import extract_decision
+from ithrl.mutation import TextAppend, TextMutation
 from ithrl.observations import (
     Observation,
     ObservationArm,
@@ -805,6 +809,71 @@ def test_registry_refuses_missing_and_misregistered_factories(tmp_path: Path) ->
         registry.resolve(config, evidence)
 
 
+def test_candidate_preparation_rejects_append_with_an_unrelated_record_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    evidence = _synthetic_evidence(tmp_path)
+    prepared = prepare_experiment(evidence)
+    site = evidence.editable_text()[0]
+    edit = TextAppend(
+        context_id=site.context_id,
+        content_index=site.content_index,
+        original_text_digest=content_digest(site.original_text),
+        text="Fixture addition.",
+    )
+    removal = next(
+        node.id
+        for node in evidence.context.nodes
+        if node.mutable
+        and not node.protected
+        and node.id != site.context_id
+        and site.context_id not in evidence.context.dependency_closure((node.id,))
+    )
+    mutation = TextMutation(edits=(edit,))
+    assert (
+        prepare_candidate(evidence, prepared.execution_plan, mutation=mutation).mutation == mutation
+    )
+    assert (
+        removal
+        in prepare_candidate(evidence, prepared.execution_plan, (removal,)).removed_context_ids
+    )
+    materialize = Mock(side_effect=AssertionError("invalid combination reached materialization"))
+    monkeypatch.setattr(CaseEvidence, "materialize", materialize)
+    with pytest.raises(ValueError, match="text mutation requires the unchanged original context"):
+        prepare_candidate(evidence, prepared.execution_plan, (removal,), mutation=mutation)
+    materialize.assert_not_called()
+
+
+def test_candidate_preparation_rejects_a_valid_plan_for_the_wrong_capture_type(
+    tmp_path: Path,
+) -> None:
+    evidence = _synthetic_evidence(tmp_path)
+    plan = prepare_experiment(evidence).execution_plan
+    capability = CapabilityProfile.model_validate(
+        {
+            **plan.capability.model_dump(),
+            "harness": "fixture",
+            "source_schema": "fixture-v1",
+            "supported_capture_types": ("logical-session",),
+            "supported_materializations": ("source-backed",),
+        }
+    )
+    changed = ResolvedExecutionPlan.model_validate(
+        {
+            **plan.model_dump(),
+            "capture_type": "logical-session",
+            "candidate_materialization": "source-backed",
+            "capability": capability,
+            "harness": "fixture",
+            "source_schema": "fixture-v1",
+        }
+    )
+    with pytest.raises(
+        ValueError, match="candidate materialization does not match the execution plan"
+    ):
+        prepare_candidate(evidence, changed)
+
+
 def test_candidate_contract_rejects_overlapping_context_partitions() -> None:
     with pytest.raises(ValueError, match="disjoint"):
         Candidate(
@@ -813,6 +882,119 @@ def test_candidate_contract_rejects_overlapping_context_partitions() -> None:
             retained_context_ids=("ctx-a",),
             removed_context_ids=("ctx-a",),
             materialization="exact-request",
+        )
+
+
+@pytest.mark.parametrize(
+    ("counts", "message"),
+    [
+        ({"provider_calls_completed": 1}, "completed provider calls cannot exceed started"),
+        (
+            {"actions_requested": 1, "actions_denied": 1, "actions_executed": 1},
+            "denied and executed actions cannot exceed requested",
+        ),
+        ({"residual_disposable_state_bytes": 1}, "residual disposable state cannot exceed"),
+        ({"residual_disposable_state_entries": 1}, "residual disposable entries cannot exceed"),
+        ({"disposable_state_bytes": 1}, "disposable state requires a cleanup outcome"),
+        ({"disposable_state_entries": 1}, "disposable state requires a cleanup outcome"),
+        (
+            {
+                "disposable_state_bytes": 1,
+                "residual_disposable_state_bytes": 1,
+                "cleanup_outcome": "verified",
+            },
+            "verified cleanup cannot leave disposable state",
+        ),
+        (
+            {
+                "disposable_state_entries": 1,
+                "residual_disposable_state_entries": 1,
+                "cleanup_outcome": "verified",
+            },
+            "verified cleanup cannot leave disposable state",
+        ),
+    ],
+)
+def test_accounting_rejects_contradictory_effect_counts(
+    counts: dict[str, object], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        RunAccounting.model_validate(counts)
+
+
+def test_accounting_accepts_exact_effect_boundaries_and_verified_cleanup() -> None:
+    accounting = RunAccounting(
+        provider_calls_started=1,
+        provider_calls_completed=1,
+        actions_requested=2,
+        actions_denied=1,
+        actions_executed=1,
+        disposable_state_bytes=1,
+        disposable_state_entries=1,
+        cleanup_outcome="verified",
+    )
+    assert RunAccounting.model_validate_json(accounting.model_dump_json()) == accounting
+    failed_cleanup = RunAccounting(
+        disposable_state_bytes=1,
+        residual_disposable_state_bytes=1,
+        disposable_state_entries=1,
+        residual_disposable_state_entries=1,
+        cleanup_outcome="failed",
+    )
+    assert failed_cleanup.residual_disposable_state_bytes == failed_cleanup.disposable_state_bytes
+    assert (
+        failed_cleanup.residual_disposable_state_entries == failed_cleanup.disposable_state_entries
+    )
+
+
+@pytest.mark.parametrize("attempt_id", ["attempt-short", "attempt-" + "g" * 32])
+def test_prepared_attempt_requires_generated_identifier_format(
+    tmp_path: Path, attempt_id: str
+) -> None:
+    _, attempt = _attempt(_synthetic_evidence(tmp_path))
+    with pytest.raises(ValueError, match="generated attempt identifier format"):
+        replace(attempt, attempt_id=attempt_id)
+
+
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [
+        ("case", "attempt case identities do not match"),
+        ("plan", "candidate does not belong to the execution plan"),
+        ("target", "attempt target does not match the execution plan"),
+        ("policy", "attempt safety policy does not match the execution plan"),
+        ("limits", "attempt resource limits do not match the execution plan"),
+    ],
+)
+def test_prepared_attempt_rejects_mismatched_execution_inputs(
+    tmp_path: Path, field: str, message: str
+) -> None:
+    _, attempt = _attempt(_synthetic_evidence(tmp_path))
+    candidate = attempt.candidate
+    target = attempt.target
+    policy = attempt.safety_policy
+    limits = attempt.resource_limits
+    candidate_data = attempt.candidate.model_dump()
+    if field in {"case", "plan"}:
+        candidate_data["case_digest" if field == "case" else "execution_plan_digest"] = "f" * 64
+        candidate = Candidate.model_validate(candidate_data)
+    elif field == "target":
+        target = FinalResponseTarget(text_equals="different target")
+    elif field == "policy":
+        policy = SafetyPolicy(
+            provider_transport="allowed",
+            allowed_provider="fixture-provider",
+            allowed_endpoint="https://provider.invalid/responses",
+        )
+    else:
+        limits = ResourceLimits(max_wall_time_seconds=1)
+    with pytest.raises(ValueError, match=message):
+        replace(
+            attempt,
+            candidate=candidate,
+            target=target,
+            safety_policy=policy,
+            resource_limits=limits,
         )
 
 

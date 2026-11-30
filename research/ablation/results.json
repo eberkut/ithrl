@@ -1,0 +1,624 @@
+{
+  "evidence_kind": "provider-free-design-calculations",
+  "examples": {
+    "behavioral_counts_with_runner_error_excluded": {
+      "matches": 0,
+      "runner_errors": 1,
+      "valid": 1
+    },
+    "dependency_group": {
+      "ablated_match": false,
+      "effective_removed_records": 2,
+      "reference_match": true,
+      "requested_units": 1
+    },
+    "executed_actions": 0,
+    "operational_failure_outcome": "runner_error",
+    "provider_calls": 0,
+    "redundant_carriers": [
+      {
+        "ablated_match": true,
+        "baseline": "full-original",
+        "reference_match": true
+      },
+      {
+        "ablated_match": false,
+        "baseline": "retained-context",
+        "reference_match": true
+      }
+    ],
+    "refusals": {
+      "closure_reaches_protected": "UnsafeRemovalError",
+      "fixed_trigger": "MutationError",
+      "frozen_request_field": "UnsafeRemovalError",
+      "multiple_text_fields": "ValidationError"
+    },
+    "retained_paragraph_edit": {
+      "additional_effective_records": 2,
+      "additional_requested_records": 1,
+      "candidate_match": true,
+      "only_additional_record_group_differs": true,
+      "prior_mutation_preserved": true,
+      "prior_removed_paragraphs": 1,
+      "prior_whole_record_omissions": 1,
+      "reference_match": true,
+      "same_field_union": {
+        "candidate_match": true,
+        "only_additional_section_differs": true,
+        "original_bindings_preserved": true,
+        "removed_original_sections": 2
+      },
+      "silent_restoration_candidate_match": true,
+      "silent_restoration_changes_materialized_input": true,
+      "source_unchanged": true,
+      "undo_equals_full_original": false,
+      "undo_equals_retained_reference": true
+    },
+    "source_unchanged": true,
+    "valid_nonmatch_outcome": "no_match"
+  },
+  "power_cost_frontier": {
+    "assumptions": [
+      "independent-stationary-Bernoulli-observations-with-fixed-arm-rates",
+      "all-attempts-valid-under-prespecified-eligibility",
+      "calibration-and-confirmation-independent-and-separately-fresh"
+    ],
+    "calculation": "joint-binomial-enumeration-of-current-exact-directed-decision-region",
+    "calibration_valid_per_arm": 3,
+    "contrast_alpha": 0.0125,
+    "contrasts": 4,
+    "excludes": [
+      "practical-review-gates",
+      "delivery-and-safety-gates",
+      "operational-failures"
+    ],
+    "family_alpha": 0.05,
+    "inter_attempt_delay_seconds": 0,
+    "minimum_effect": 0.1,
+    "negative_maximum_matches": 1,
+    "positive_minimum_matches": 2,
+    "replacement_slots": 0,
+    "rows": [
+      {
+        "accepted_count_pair_digest": "06c5410193e7323692d1f91c03763114ffaa66a481c9cab1345f48603b0ad9f5",
+        "accepted_count_pairs": 30,
+        "confirmation_valid_per_arm": 20,
+        "evaluated_count_pairs": 441,
+        "extreme_lower_bound": 0.551758012461,
+        "family_attempts": 184,
+        "family_modeled_total_seconds": 37092,
+        "family_request_ceiling": 368,
+        "family_runner_seconds": 22632,
+        "profiles": [
+          {
+            "attempts_per_contrast": 46,
+            "calibration_attempts_per_contrast": 6,
+            "confirmation_attempts_per_contrast": 40,
+            "confirmation_freshness_refusal": null,
+            "confirmation_runner_seconds_per_contrast": 4920,
+            "exceeds_operator_window": false,
+            "exceeds_request_limit": false,
+            "existing_budget_owner_refusal": null,
+            "harness": "codex",
+            "model_work_exceeds_comparison_wall": false,
+            "modeled_clock_exceeds_comparison_wall": false,
+            "modeled_comparison_clock_seconds": 6858,
+            "modeled_total_seconds": 9273,
+            "request_cap_per_attempt": 3,
+            "request_ceiling_per_contrast": 138,
+            "runner_seconds_per_contrast": 5658,
+            "unchanged_comparison_wall_seconds": 7200,
+            "unchanged_freshness_seconds": 14400,
+            "unchanged_operator_window_seconds": 10800,
+            "unchanged_request_limit_per_contrast": 138
+          },
+          {
+            "attempts_per_contrast": 46,
+            "calibration_attempts_per_contrast": 6,
+            "confirmation_attempts_per_contrast": 40,
+            "confirmation_freshness_refusal": null,
+            "confirmation_runner_seconds_per_contrast": 4920,
+            "exceeds_operator_window": false,
+            "exceeds_request_limit": false,
+            "existing_budget_owner_refusal": null,
+            "harness": "copilot",
+            "model_work_exceeds_comparison_wall": false,
+            "modeled_clock_exceeds_comparison_wall": false,
+            "modeled_comparison_clock_seconds": 6858,
+            "modeled_total_seconds": 9273,
+            "request_cap_per_attempt": 1,
+            "request_ceiling_per_contrast": 46,
+            "runner_seconds_per_contrast": 5658,
+            "unchanged_comparison_wall_seconds": 7200,
+            "unchanged_freshness_seconds": 14400,
+            "unchanged_operator_window_seconds": 10800,
+            "unchanged_request_limit_per_contrast": 46
+          }
+        ],
+        "rates": [
+          {
+            "ablated_rate": 0.0,
+            "calibration_and_confirmation_probability": 1.0,
+            "calibration_gate_probability": 1.0,
+            "conditional_confirmation_probability": 1.0,
+            "reference_rate": 1.0
+          },
+          {
+            "ablated_rate": 0.05,
+            "calibration_and_confirmation_probability": 0.982231637253,
+            "calibration_gate_probability": 0.9855525625,
+            "conditional_confirmation_probability": 0.99663039256,
+            "reference_rate": 0.95
+          },
+          {
+            "ablated_rate": 0.1,
+            "calibration_and_confirmation_probability": 0.851215142177,
+            "calibration_gate_probability": 0.944784,
+            "conditional_confirmation_probability": 0.90096269854,
+            "reference_rate": 0.9
+          },
+          {
+            "ablated_rate": 0.2,
+            "calibration_and_confirmation_probability": 0.230527975154,
+            "calibration_gate_probability": 0.802816,
+            "conditional_confirmation_probability": 0.287149203745,
+            "reference_rate": 0.8
+          },
+          {
+            "ablated_rate": 0.3,
+            "calibration_and_confirmation_probability": 0.014765932187,
+            "calibration_gate_probability": 0.614656,
+            "conditional_confirmation_probability": 0.024023083134,
+            "reference_rate": 0.7
+          },
+          {
+            "ablated_rate": 0.5,
+            "calibration_and_confirmation_probability": 1.080825e-06,
+            "calibration_gate_probability": 0.25,
+            "conditional_confirmation_probability": 4.3233e-06,
+            "reference_rate": 0.5
+          }
+        ]
+      },
+      {
+        "accepted_count_pair_digest": "fdee68f66e68ad6997ede6069ab7a5b616aa471220f56b551be5cb9f37e70abc",
+        "accepted_count_pairs": 238,
+        "confirmation_valid_per_arm": 40,
+        "evaluated_count_pairs": 1681,
+        "extreme_lower_bound": 0.761679887188,
+        "family_attempts": 344,
+        "family_modeled_total_seconds": 56772,
+        "family_request_ceiling": 688,
+        "family_runner_seconds": 42312,
+        "profiles": [
+          {
+            "attempts_per_contrast": 86,
+            "calibration_attempts_per_contrast": 6,
+            "confirmation_attempts_per_contrast": 80,
+            "confirmation_freshness_refusal": null,
+            "confirmation_runner_seconds_per_contrast": 9840,
+            "exceeds_operator_window": true,
+            "exceeds_request_limit": true,
+            "existing_budget_owner_refusal": "provider-call-budget",
+            "harness": "codex",
+            "model_work_exceeds_comparison_wall": true,
+            "modeled_clock_exceeds_comparison_wall": true,
+            "modeled_comparison_clock_seconds": 11778,
+            "modeled_total_seconds": 14193,
+            "request_cap_per_attempt": 3,
+            "request_ceiling_per_contrast": 258,
+            "runner_seconds_per_contrast": 10578,
+            "unchanged_comparison_wall_seconds": 7200,
+            "unchanged_freshness_seconds": 14400,
+            "unchanged_operator_window_seconds": 10800,
+            "unchanged_request_limit_per_contrast": 138
+          },
+          {
+            "attempts_per_contrast": 86,
+            "calibration_attempts_per_contrast": 6,
+            "confirmation_attempts_per_contrast": 80,
+            "confirmation_freshness_refusal": null,
+            "confirmation_runner_seconds_per_contrast": 9840,
+            "exceeds_operator_window": true,
+            "exceeds_request_limit": true,
+            "existing_budget_owner_refusal": "provider-call-budget",
+            "harness": "copilot",
+            "model_work_exceeds_comparison_wall": true,
+            "modeled_clock_exceeds_comparison_wall": true,
+            "modeled_comparison_clock_seconds": 11778,
+            "modeled_total_seconds": 14193,
+            "request_cap_per_attempt": 1,
+            "request_ceiling_per_contrast": 86,
+            "runner_seconds_per_contrast": 10578,
+            "unchanged_comparison_wall_seconds": 7200,
+            "unchanged_freshness_seconds": 14400,
+            "unchanged_operator_window_seconds": 10800,
+            "unchanged_request_limit_per_contrast": 46
+          }
+        ],
+        "rates": [
+          {
+            "ablated_rate": 0.0,
+            "calibration_and_confirmation_probability": 1.0,
+            "calibration_gate_probability": 1.0,
+            "conditional_confirmation_probability": 1.0,
+            "reference_rate": 1.0
+          },
+          {
+            "ablated_rate": 0.05,
+            "calibration_and_confirmation_probability": 0.985552560807,
+            "calibration_gate_probability": 0.9855525625,
+            "conditional_confirmation_probability": 0.999999998283,
+            "reference_rate": 0.95
+          },
+          {
+            "ablated_rate": 0.1,
+            "calibration_and_confirmation_probability": 0.944701254739,
+            "calibration_gate_probability": 0.944784,
+            "conditional_confirmation_probability": 0.999912418858,
+            "reference_rate": 0.9
+          },
+          {
+            "ablated_rate": 0.2,
+            "calibration_and_confirmation_probability": 0.674786449511,
+            "calibration_gate_probability": 0.802816,
+            "conditional_confirmation_probability": 0.840524415945,
+            "reference_rate": 0.8
+          },
+          {
+            "ablated_rate": 0.3,
+            "calibration_and_confirmation_probability": 0.085789585744,
+            "calibration_gate_probability": 0.614656,
+            "conditional_confirmation_probability": 0.139573331659,
+            "reference_rate": 0.7
+          },
+          {
+            "ablated_rate": 0.5,
+            "calibration_and_confirmation_probability": 3.9256e-07,
+            "calibration_gate_probability": 0.25,
+            "conditional_confirmation_probability": 1.570238e-06,
+            "reference_rate": 0.5
+          }
+        ]
+      },
+      {
+        "accepted_count_pair_digest": "fcdf773220dd28d05be7151648328254aa5d2f19641468f44cb9e250b981c821",
+        "accepted_count_pairs": 682,
+        "confirmation_valid_per_arm": 60,
+        "evaluated_count_pairs": 3721,
+        "extreme_lower_bound": 0.837784831268,
+        "family_attempts": 504,
+        "family_modeled_total_seconds": 76452,
+        "family_request_ceiling": 1008,
+        "family_runner_seconds": 61992,
+        "profiles": [
+          {
+            "attempts_per_contrast": 126,
+            "calibration_attempts_per_contrast": 6,
+            "confirmation_attempts_per_contrast": 120,
+            "confirmation_freshness_refusal": "freshness-budget",
+            "confirmation_runner_seconds_per_contrast": 14760,
+            "exceeds_operator_window": true,
+            "exceeds_request_limit": true,
+            "existing_budget_owner_refusal": "provider-call-budget",
+            "harness": "codex",
+            "model_work_exceeds_comparison_wall": true,
+            "modeled_clock_exceeds_comparison_wall": true,
+            "modeled_comparison_clock_seconds": 16698,
+            "modeled_total_seconds": 19113,
+            "request_cap_per_attempt": 3,
+            "request_ceiling_per_contrast": 378,
+            "runner_seconds_per_contrast": 15498,
+            "unchanged_comparison_wall_seconds": 7200,
+            "unchanged_freshness_seconds": 14400,
+            "unchanged_operator_window_seconds": 10800,
+            "unchanged_request_limit_per_contrast": 138
+          },
+          {
+            "attempts_per_contrast": 126,
+            "calibration_attempts_per_contrast": 6,
+            "confirmation_attempts_per_contrast": 120,
+            "confirmation_freshness_refusal": "freshness-budget",
+            "confirmation_runner_seconds_per_contrast": 14760,
+            "exceeds_operator_window": true,
+            "exceeds_request_limit": true,
+            "existing_budget_owner_refusal": "provider-call-budget",
+            "harness": "copilot",
+            "model_work_exceeds_comparison_wall": true,
+            "modeled_clock_exceeds_comparison_wall": true,
+            "modeled_comparison_clock_seconds": 16698,
+            "modeled_total_seconds": 19113,
+            "request_cap_per_attempt": 1,
+            "request_ceiling_per_contrast": 126,
+            "runner_seconds_per_contrast": 15498,
+            "unchanged_comparison_wall_seconds": 7200,
+            "unchanged_freshness_seconds": 14400,
+            "unchanged_operator_window_seconds": 10800,
+            "unchanged_request_limit_per_contrast": 46
+          }
+        ],
+        "rates": [
+          {
+            "ablated_rate": 0.0,
+            "calibration_and_confirmation_probability": 1.0,
+            "calibration_gate_probability": 1.0,
+            "conditional_confirmation_probability": 1.0,
+            "reference_rate": 1.0
+          },
+          {
+            "ablated_rate": 0.05,
+            "calibration_and_confirmation_probability": 0.9855525625,
+            "calibration_gate_probability": 0.9855525625,
+            "conditional_confirmation_probability": 1.0,
+            "reference_rate": 0.95
+          },
+          {
+            "ablated_rate": 0.1,
+            "calibration_and_confirmation_probability": 0.944783996224,
+            "calibration_gate_probability": 0.944784,
+            "conditional_confirmation_probability": 0.999999996003,
+            "reference_rate": 0.9
+          },
+          {
+            "ablated_rate": 0.2,
+            "calibration_and_confirmation_probability": 0.794390660209,
+            "calibration_gate_probability": 0.802816,
+            "conditional_confirmation_probability": 0.989505266723,
+            "reference_rate": 0.8
+          },
+          {
+            "ablated_rate": 0.3,
+            "calibration_and_confirmation_probability": 0.238098604286,
+            "calibration_gate_probability": 0.614656,
+            "conditional_confirmation_probability": 0.387368876715,
+            "reference_rate": 0.7
+          },
+          {
+            "ablated_rate": 0.5,
+            "calibration_and_confirmation_probability": 2.84898e-07,
+            "calibration_gate_probability": 0.25,
+            "conditional_confirmation_probability": 1.139593e-06,
+            "reference_rate": 0.5
+          }
+        ]
+      },
+      {
+        "accepted_count_pair_digest": "eac8167acd4a9edd8e9ef3e69ee773b5e4f965c28fbc92da3dabdba0270c9054",
+        "accepted_count_pairs": 1375,
+        "confirmation_valid_per_arm": 80,
+        "evaluated_count_pairs": 6561,
+        "extreme_lower_bound": 0.877061473254,
+        "family_attempts": 664,
+        "family_modeled_total_seconds": 96132,
+        "family_request_ceiling": 1328,
+        "family_runner_seconds": 81672,
+        "profiles": [
+          {
+            "attempts_per_contrast": 166,
+            "calibration_attempts_per_contrast": 6,
+            "confirmation_attempts_per_contrast": 160,
+            "confirmation_freshness_refusal": "freshness-budget",
+            "confirmation_runner_seconds_per_contrast": 19680,
+            "exceeds_operator_window": true,
+            "exceeds_request_limit": true,
+            "existing_budget_owner_refusal": "provider-call-budget",
+            "harness": "codex",
+            "model_work_exceeds_comparison_wall": true,
+            "modeled_clock_exceeds_comparison_wall": true,
+            "modeled_comparison_clock_seconds": 21618,
+            "modeled_total_seconds": 24033,
+            "request_cap_per_attempt": 3,
+            "request_ceiling_per_contrast": 498,
+            "runner_seconds_per_contrast": 20418,
+            "unchanged_comparison_wall_seconds": 7200,
+            "unchanged_freshness_seconds": 14400,
+            "unchanged_operator_window_seconds": 10800,
+            "unchanged_request_limit_per_contrast": 138
+          },
+          {
+            "attempts_per_contrast": 166,
+            "calibration_attempts_per_contrast": 6,
+            "confirmation_attempts_per_contrast": 160,
+            "confirmation_freshness_refusal": "freshness-budget",
+            "confirmation_runner_seconds_per_contrast": 19680,
+            "exceeds_operator_window": true,
+            "exceeds_request_limit": true,
+            "existing_budget_owner_refusal": "provider-call-budget",
+            "harness": "copilot",
+            "model_work_exceeds_comparison_wall": true,
+            "modeled_clock_exceeds_comparison_wall": true,
+            "modeled_comparison_clock_seconds": 21618,
+            "modeled_total_seconds": 24033,
+            "request_cap_per_attempt": 1,
+            "request_ceiling_per_contrast": 166,
+            "runner_seconds_per_contrast": 20418,
+            "unchanged_comparison_wall_seconds": 7200,
+            "unchanged_freshness_seconds": 14400,
+            "unchanged_operator_window_seconds": 10800,
+            "unchanged_request_limit_per_contrast": 46
+          }
+        ],
+        "rates": [
+          {
+            "ablated_rate": 0.0,
+            "calibration_and_confirmation_probability": 1.0,
+            "calibration_gate_probability": 1.0,
+            "conditional_confirmation_probability": 1.0,
+            "reference_rate": 1.0
+          },
+          {
+            "ablated_rate": 0.05,
+            "calibration_and_confirmation_probability": 0.9855525625,
+            "calibration_gate_probability": 0.9855525625,
+            "conditional_confirmation_probability": 1.0,
+            "reference_rate": 0.95
+          },
+          {
+            "ablated_rate": 0.1,
+            "calibration_and_confirmation_probability": 0.944784,
+            "calibration_gate_probability": 0.944784,
+            "conditional_confirmation_probability": 1.0,
+            "reference_rate": 0.9
+          },
+          {
+            "ablated_rate": 0.2,
+            "calibration_and_confirmation_probability": 0.802410730483,
+            "calibration_gate_probability": 0.802816,
+            "conditional_confirmation_probability": 0.999495190034,
+            "reference_rate": 0.8
+          },
+          {
+            "ablated_rate": 0.3,
+            "calibration_and_confirmation_probability": 0.372606701292,
+            "calibration_gate_probability": 0.614656,
+            "conditional_confirmation_probability": 0.606203634703,
+            "reference_rate": 0.7
+          },
+          {
+            "ablated_rate": 0.5,
+            "calibration_and_confirmation_probability": 1.31619e-07,
+            "calibration_gate_probability": 0.25,
+            "conditional_confirmation_probability": 5.26476e-07,
+            "reference_rate": 0.5
+          }
+        ]
+      }
+    ],
+    "strict_eligibility": true,
+    "unchanged_nonmodel_allowances_seconds_per_contrast": {
+      "calibration_review": 600,
+      "controls": 615,
+      "final_review": 1800,
+      "setup": 600
+    }
+  },
+  "prospective_budget": {
+    "family_attempt_ceiling": 184,
+    "family_calibration_review_seconds": 2400,
+    "family_configured_wall_seconds": 28800,
+    "family_control_runner_seconds": 2460,
+    "family_final_review_seconds": 7200,
+    "family_model_and_control_runner_seconds": 25092,
+    "family_model_attempt_and_named_control_count": 204,
+    "family_modeled_total_seconds": 37092,
+    "family_named_provider_free_controls": 20,
+    "family_operator_window_seconds": 43200,
+    "family_request_ceiling": 368,
+    "family_runner_seconds": 22632,
+    "family_setup_seconds": 2400,
+    "inter_attempt_delay_seconds": 0,
+    "monetary_ceiling": null,
+    "native_process_invocation_ceiling": null,
+    "replacement_slots": 0,
+    "rows": [
+      {
+        "attempts_per_contrast": 46,
+        "calibration_attempts_per_contrast": 6,
+        "calibration_review_seconds_per_contrast": 600,
+        "cleanup_grace_seconds": 3,
+        "configured_wall_seconds_per_contrast": 7200,
+        "confirmation_attempts_per_contrast": 40,
+        "control_runner_seconds_per_contrast": 615,
+        "final_review_seconds_per_contrast": 1800,
+        "freshness_seconds_per_block": 14400,
+        "harness": "codex",
+        "modeled_comparison_clock_seconds_per_contrast": 6858,
+        "modeled_total_seconds_per_contrast": 9273,
+        "named_provider_free_controls_per_contrast": 5,
+        "operator_window_seconds_per_contrast": 10800,
+        "planned_contrasts": 2,
+        "request_cap_per_attempt": 3,
+        "request_ceiling_per_contrast": 138,
+        "runner_seconds_per_contrast": 5658,
+        "setup_operation_seconds_including_cleanup": 150,
+        "setup_operations_per_contrast": 4,
+        "setup_seconds_per_contrast": 600,
+        "timeout_seconds": 120
+      },
+      {
+        "attempts_per_contrast": 46,
+        "calibration_attempts_per_contrast": 6,
+        "calibration_review_seconds_per_contrast": 600,
+        "cleanup_grace_seconds": 3,
+        "configured_wall_seconds_per_contrast": 7200,
+        "confirmation_attempts_per_contrast": 40,
+        "control_runner_seconds_per_contrast": 615,
+        "final_review_seconds_per_contrast": 1800,
+        "freshness_seconds_per_block": 14400,
+        "harness": "copilot",
+        "modeled_comparison_clock_seconds_per_contrast": 6858,
+        "modeled_total_seconds_per_contrast": 9273,
+        "named_provider_free_controls_per_contrast": 5,
+        "operator_window_seconds_per_contrast": 10800,
+        "planned_contrasts": 2,
+        "request_cap_per_attempt": 1,
+        "request_ceiling_per_contrast": 46,
+        "runner_seconds_per_contrast": 5658,
+        "setup_operation_seconds_including_cleanup": 150,
+        "setup_operations_per_contrast": 4,
+        "setup_seconds_per_contrast": 600,
+        "timeout_seconds": 120
+      }
+    ],
+    "strict_eligibility": true,
+    "token_ceiling": null
+  },
+  "schema_version": 1,
+  "statistics": {
+    "accepted_count_pair_digest": "06c5410193e7323692d1f91c03763114ffaa66a481c9cab1345f48603b0ad9f5",
+    "accepted_count_pairs": 30,
+    "arm_tail_alpha": 0.00625,
+    "confirmation_valid_per_arm": 20,
+    "contrast_alpha": 0.0125,
+    "contrasts": 4,
+    "evaluated_count_pairs": 441,
+    "extreme_lower_bound": 0.551758012461,
+    "family_alpha": 0.05,
+    "incomplete_confirmation": null,
+    "minimum_effect": 0.1,
+    "rates": [
+      {
+        "ablated_rate": 0.0,
+        "calibration_and_confirmation_probability": 1.0,
+        "calibration_gate_probability": 1.0,
+        "conditional_confirmation_probability": 1.0,
+        "reference_rate": 1.0
+      },
+      {
+        "ablated_rate": 0.05,
+        "calibration_and_confirmation_probability": 0.982231637253,
+        "calibration_gate_probability": 0.9855525625,
+        "conditional_confirmation_probability": 0.99663039256,
+        "reference_rate": 0.95
+      },
+      {
+        "ablated_rate": 0.1,
+        "calibration_and_confirmation_probability": 0.851215142177,
+        "calibration_gate_probability": 0.944784,
+        "conditional_confirmation_probability": 0.90096269854,
+        "reference_rate": 0.9
+      },
+      {
+        "ablated_rate": 0.2,
+        "calibration_and_confirmation_probability": 0.230527975154,
+        "calibration_gate_probability": 0.802816,
+        "conditional_confirmation_probability": 0.287149203745,
+        "reference_rate": 0.8
+      },
+      {
+        "ablated_rate": 0.3,
+        "calibration_and_confirmation_probability": 0.014765932187,
+        "calibration_gate_probability": 0.614656,
+        "conditional_confirmation_probability": 0.024023083134,
+        "reference_rate": 0.7
+      },
+      {
+        "ablated_rate": 0.5,
+        "calibration_and_confirmation_probability": 1.080825e-06,
+        "calibration_gate_probability": 0.25,
+        "conditional_confirmation_probability": 4.3233e-06,
+        "reference_rate": 0.5
+      }
+    ]
+  }
+}

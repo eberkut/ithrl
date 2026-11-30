@@ -23,7 +23,7 @@ The skill installer does not install or upgrade ithrl.
 | Select evidence, extract a case and check native prerequisites | `docs/native-runs.md` |
 | Prepare and execute context removal | `docs/reduction.md` |
 | Configure and run text-append fuzzing | `docs/fuzzing.md` |
-| Compare two explicit contexts for repair or degradation | `docs/comparison.md` |
+| Prepare an ablation or compare two explicit contexts | `docs/comparison.md` |
 | Select an exact tool output text span | `docs/comparison.md#select-tool-output-text` |
 | Inspect results, resume work and estimate token costs | `docs/results.md` |
 | Resolve reported failures | `docs/troubleshooting.md` |
@@ -68,12 +68,13 @@ different source when reconstruction refuses the original.
 ## Prepare native reduction
 
 Read the matching release's Native reduction guide in order: export a fresh preflight receipt, write
-statistical settings, generate the configuration with `ithrl prepare`, then run its `next_command`
-with `--dry-run`. Inspect the resulting complete plan and runtime checks before executing an
-acknowledged continuation within the user's authorization. Preflight can probe the local harness
-without provider calls; `prepare` consumes the receipt without starting a harness. Keep the original
-workspace available for protection. Place user-chosen receipts, configuration and the observation
-store outside both it and the case. Leave ithrl's generated run directory in place for resume.
+statistical settings, generate the configuration with `ithrl prepare shrink`, then run its
+`next_command` with `--dry-run`. Inspect the resulting complete plan and runtime checks before
+executing an acknowledged continuation within the user's authorization. Preflight can probe the
+local harness without provider calls; `prepare shrink` consumes the receipt without starting a
+harness. Keep the original workspace available for protection. Place user-chosen receipts,
+configuration and the observation store outside both it and the case. Leave ithrl's generated run
+directory in place for resume.
 
 Choose a budget for the actual question and account for fresh-confirmation reserves. Use
 `inspect sections` before configuring optional paragraph removal. Fixed field choices, section IDs,
@@ -113,6 +114,31 @@ Read the matching source ref's Context comparison guide and use an installation 
 extra. Bind reference and candidate selections to one immutable case. Keep the triggering input,
 target, grader and current execution profile identical between arms. A historical capture may
 suggest a change but supplies no experimental sample credit.
+
+For a declared removal, use `ithrl prepare compare` from that guide. Choose a full-original or
+retained baseline explicitly. A saved reduction is admitted as recorded-preserving only when its
+complete eligible confirmation and behavior-profile compatibility can be established. An explicit
+selection is a proposal; opting into proposal mode for a saved result preserves its recorded loss,
+incomplete evidence or profile mismatch. Do not turn a saved selection into a preserving claim.
+
+Prefer an existing comparison profile for execution facts: it embeds the exact resolved experiment
+and imports no observations. If one is unavailable, follow the guide's normal profile-detection
+procedure within the user's authorization; native detection may inspect authentication and start
+bounded local harness probes without model requests. Use a receipt only with its already-saved
+exact resolved experiment. A fresh `shrink --dry-run --save-preflight` exports the receipt, not that
+experiment; the case default or original input file may differ after native resolution. If the
+exact experiment is unavailable, use the profile route rather than reconstructing missing target
+settings or weakening identity checks.
+
+Preparation preserves common omissions and supported paragraph edits, derives dependency-group
+removals from immutable source and writes a new private comparison bundle. It starts no harness,
+looks up no authentication and grants no execution authority. Independently verify the protected
+workspace root and output separation; a recorded path is not proof of that boundary. Inspect the
+reported complete removal, baseline label and resource ceilings. Keep
+`--preparation BUNDLE/ablation.json` in detection, dry run and initial execution so the detected
+profile can be checked against the draft.
+Current native admission remains a separate gate; offline preparation establishes no new native
+qualification.
 
 For tool output edits, follow the matching source ref's span-selection guide above. Keep the
 reference unmutated and both dependency-closed record partitions identical, with one candidate span

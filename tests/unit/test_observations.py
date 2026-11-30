@@ -13,6 +13,7 @@ from threading import Barrier
 import pytest
 from pydantic import ValidationError
 
+from ithrl.grading.contracts import GradeEvidence
 from ithrl.observations import (
     Observation,
     ObservationArm,
@@ -25,7 +26,12 @@ from ithrl.observations import (
     ObservationStoreError,
     UnsupportedObservationSchemaError,
 )
-from ithrl.runner import AttemptEvidence, ProviderAcceptanceState, RunAccounting
+from ithrl.runner import (
+    AttemptEvidence,
+    NativeOutputReference,
+    ProviderAcceptanceState,
+    RunAccounting,
+)
 
 _TEST_DIGEST = "0" * 64
 
@@ -201,6 +207,90 @@ def test_behavior_verdict_and_attempt_completion_cannot_disagree(
             error_category="transport" if outcome is ObservationOutcome.RUNNER_ERROR else None,
             attempt_evidence=opposite,
         )
+
+
+@pytest.mark.parametrize("conflict", ["candidate", "outcome"])
+def test_observation_requires_matching_candidate_and_grading_verdict(conflict: str) -> None:
+    evidence = _observation(attempt=1).attempt_evidence
+    grading = GradeEvidence(
+        config_digest=_TEST_DIGEST,
+        candidate_digest=_TEST_DIGEST,
+        response_digest=_TEST_DIGEST,
+        attempt_id=evidence.attempt_id,
+        status="fail",
+        elapsed_milliseconds=0,
+    )
+    graded_evidence = AttemptEvidence.model_validate(evidence.model_dump() | {"grading": grading})
+    observation = _observation(
+        attempt=1,
+        candidate_digest=_TEST_DIGEST,
+        outcome=ObservationOutcome.NO_MATCH,
+        attempt_evidence=graded_evidence,
+    )
+    assert observation.target_observed is False
+    assert observation.attempt_evidence.grading == grading
+
+    changes = (
+        {"candidate_digest": "other-candidate"}
+        if conflict == "candidate"
+        else {"outcome": ObservationOutcome.MATCH}
+    )
+    message = (
+        "grading evidence belongs to another context candidate"
+        if conflict == "candidate"
+        else "observation outcome contradicts grading evidence"
+    )
+    with pytest.raises(ValidationError, match=message):
+        Observation.model_validate(observation.model_dump() | changes)
+
+
+@pytest.mark.parametrize("conflict", ["category", "outcome"])
+def test_overload_replacement_requires_structured_runner_error(conflict: str) -> None:
+    evidence = AttemptEvidence(
+        attempt_id="attempt-" + "0" * 32,
+        attempt_digest=_TEST_DIGEST,
+        termination_reason="failed",
+        provider_acceptance_state=ProviderAcceptanceState.UNKNOWN,
+        provider_calls_possible=1,
+        effective_policy_digest=_TEST_DIGEST,
+        accounting=RunAccounting(
+            provider_calls_started=1,
+            provider_connections_started=1,
+            process_outcome="exited",
+            cleanup_outcome="verified",
+            native_output_bytes=1,
+        ),
+        native_output=NativeOutputReference(
+            artifact_id="overload-response",
+            sha256=_TEST_DIGEST,
+            media_type="text/plain",
+            size_bytes=1,
+        ),
+        overload_replacement_safe=True,
+    )
+    observation = _observation(
+        attempt=1,
+        outcome=ObservationOutcome.RUNNER_ERROR,
+        error_category="provider-overloaded",
+        attempt_evidence=evidence,
+    )
+    assert observation.safe_provider_overload
+    changes = (
+        {"error_category": "transport"}
+        if conflict == "category"
+        else {"outcome": ObservationOutcome.INVALID_OBSERVATION}
+    )
+    with pytest.raises(
+        ValidationError, match="overload replacement evidence requires the structured"
+    ):
+        Observation.model_validate(observation.model_dump() | changes)
+
+
+def test_snapshot_rejects_unbounded_limit_without_creating_store(tmp_path: Path) -> None:
+    store = ObservationStore(tmp_path / "missing" / "observations.sqlite")
+    with pytest.raises(ValueError, match="snapshot requires a case, experiment and bounded limit"):
+        store.read_snapshot(case_digest="case", experiment_digest="experiment", limit=0)
+    assert not store.path.parent.exists()
 
 
 def test_database_directory_is_refused_without_changing_it(tmp_path: Path) -> None:

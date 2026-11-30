@@ -317,7 +317,9 @@ def test_historical_result_points_to_current_live_authority(bundle: Bundle) -> N
     assert len(tuple(destination.parent.iterdir())) == 1
 
 
-@pytest.mark.parametrize("change", [None, "selection-time", "missing-confirmation", "plan"])
+@pytest.mark.parametrize(
+    "change", [None, "selection-time", "missing-confirmation", "plan", "not-selected"]
+)
 def test_result_binds_durable_selection_and_unstarted_confirmation(
     bundle: Bundle, change: str | None
 ) -> None:
@@ -343,12 +345,21 @@ def test_result_binds_durable_selection_and_unstarted_confirmation(
         plan=plan,
     )
     state_file = SampledRunStateFile.open(bundle.session.run_directory)
-    with state_file.acquire_lock(bundle.store):
-        bundle.state = state_file.select_candidate(bundle.store, selection)
+    if change != "not-selected":
+        with state_file.acquire_lock(bundle.store):
+            bundle.state = state_file.select_candidate(bundle.store, selection)
     confirmation = SampledConfirmation.from_evidence(SamplingBlockEvidence(plan=plan, attempts=()))
     bundle.result = bundle.result.model_copy(
         update={"selected_at": selection.selected_at, "confirmation": confirmation}
     )
+    if change == "not-selected":
+        SampledReductionEvidence.model_validate_json(bundle.result.model_dump_json())
+        with pytest.raises(SampledCliSessionError) as refused:
+            _publish(bundle)
+        assert str(refused.value.__cause__) == "result confirmation requires durable selection"
+        assert not (bundle.workspace.root / "results").exists()
+        assert load_cli_run_state(bundle.session.run_directory) == bundle.state
+        return
     destination = _publish(bundle)
     assert load_cli_session(destination) == bundle.session
     if change is None:
@@ -376,21 +387,30 @@ def test_result_binds_durable_selection_and_unstarted_confirmation(
         _publish(bundle)
 
 
+@pytest.mark.parametrize("change", ["execution-metadata", "original-workspace"])
 def test_result_rejects_changed_pointer_and_unrelated_location(
-    bundle: Bundle, tmp_path: Path
+    bundle: Bundle, tmp_path: Path, change: str
 ) -> None:
     destination = _publish(bundle)
     pointer = destination / "cli-session.json"
-    changed = bundle.session.model_copy(
-        update={
-            "execution_metadata": bundle.session.execution_metadata.model_copy(
-                update={"resource_limits": ResourceLimits(max_provider_calls=2)}
-            )
-        }
-    )
+    if change == "execution-metadata":
+        changed = bundle.session.model_copy(
+            update={
+                "execution_metadata": bundle.session.execution_metadata.model_copy(
+                    update={"resource_limits": ResourceLimits(max_provider_calls=2)}
+                )
+            }
+        )
+    else:
+        changed = bundle.session.model_copy(
+            update={"original_workspace": tmp_path / "different-original"}
+        )
+        SampledRunMetadata.model_validate_json(changed.model_dump_json())
     pointer.write_text(changed.model_dump_json(), encoding="utf-8")
-    with pytest.raises(SampledCliSessionError):
+    with pytest.raises(SampledCliSessionError) as refused:
         load_cli_session(destination)
+    if change == "original-workspace":
+        assert str(refused.value.__cause__) == "result session differs from its live run"
     pointer.write_text(bundle.session.model_dump_json(), encoding="utf-8")
     destination.rename(tmp_path / "unrelated")
     with pytest.raises(SampledCliSessionError):
@@ -444,6 +464,89 @@ def test_publication_rejects_mismatched_state_without_creating_results(bundle: B
     with pytest.raises(SampledCliSessionError):
         _publish(bundle)
     assert not (bundle.workspace.root / "results").exists()
+
+
+def test_session_save_refuses_another_run_directory(bundle: Bundle, tmp_path: Path) -> None:
+    foreign = tmp_path / "foreign-run"
+    foreign.mkdir(mode=0o700)
+    with pytest.raises(SampledCliSessionError) as refused:
+        save_cli_session(foreign, bundle.session)
+    assert str(refused.value.__cause__) == "session destination does not match the live run"
+    assert not tuple(foreign.iterdir())
+    assert load_cli_session(bundle.session.run_directory) == bundle.session
+
+
+def test_session_byte_limit_preserves_existing_live_metadata(
+    bundle: Bundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = bundle.session.run_directory / "cli-session.json"
+    before = path.read_bytes()
+    monkeypatch.setattr(sessions, "_MAX_SESSION_BYTES", len(before) - 1)
+    with pytest.raises(SampledCliSessionError) as refused:
+        save_cli_session(bundle.session.run_directory, bundle.session)
+    assert str(refused.value.__cause__) == "sampled CLI session exceeds its byte limit"
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("change", ["experiment", "checkpoint"])
+def test_result_read_rejects_valid_but_unassociated_evidence(bundle: Bundle, change: str) -> None:
+    destination = _publish(bundle)
+    if change == "experiment":
+        changed_experiment = bundle.session.experiment.model_copy(
+            update={
+                "calibration": SampledCalibrationPhase(
+                    required_valid=2, minimum_matches=1, max_attempts=2
+                )
+            }
+        )
+        path = destination / "experiment.toml"
+        path.write_text(changed_experiment.to_toml(), encoding="utf-8")
+        expected = "result identities differ from its session"
+    else:
+        checkpoint = bundle.result.checkpoint.model_copy(
+            update={
+                "reduction": bundle.result.checkpoint.reduction.model_copy(
+                    update={"freshness_seconds": 61}
+                )
+            }
+        )
+        changed_result = bundle.result.model_copy(update={"checkpoint": checkpoint})
+        # This is valid result evidence, so rejection must come from its saved association.
+        SampledReductionEvidence.model_validate_json(changed_result.model_dump_json())
+        path = destination / "result.json"
+        path.write_text(changed_result.model_dump_json(), encoding="utf-8")
+        expected = "result differs from its sampling snapshot"
+    before = path.read_bytes()
+    with pytest.raises(SampledCliSessionError) as refused:
+        load_cli_session(destination)
+    assert str(refused.value.__cause__) == expected
+    assert path.read_bytes() == before
+    assert load_cli_run_state(bundle.session.run_directory) == bundle.state
+
+
+def test_result_size_limit_refuses_before_publication_and_allows_recovery(
+    bundle: Bundle, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    live_path = bundle.session.run_directory / "sampled-state.json"
+    before = live_path.read_bytes()
+    limit = len(before) + 1024
+    with monkeypatch.context() as patched:
+        patched.setattr(sessions, "_MAX_RESULT_BYTES", limit)
+        with pytest.raises(SampledCliSessionError) as refused:
+            save_cli_result(
+                bundle.workspace,
+                bundle.evidence,
+                bundle.state,
+                bundle.store,
+                bundle.result,
+                bundle.session,
+                {"status": "x" * limit},
+            )
+        assert str(refused.value.__cause__) == "sampled CLI result exceeds its file limit"
+    assert not (bundle.workspace.root / "results").exists()
+    assert live_path.read_bytes() == before
+    destination = _publish(bundle)
+    assert load_cli_session(destination) == bundle.session
 
 
 @pytest.mark.parametrize("unsafe", ["symlink", "hardlink", "extra", "sampling-extra"])

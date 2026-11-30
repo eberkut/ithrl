@@ -225,7 +225,7 @@ def _validate_output_free_transport(
         kind = cast(str, event["type"])
         if kind == "ithrl.copilot.forward":
             request_digest = event.get("request_sha256")
-            if (
+            invalid_forward = (
                 state.forwarded
                 or not state.call_started
                 or not policy_verified
@@ -235,7 +235,8 @@ def _validate_output_free_transport(
                 or not isinstance(request_digest, str)
                 or len(request_digest) != 64
                 or any(c not in "0123456789abcdef" for c in request_digest)
-            ):
+            )
+            if invalid_forward:
                 invalid_sequence()
             state.forwarded = True
             continue

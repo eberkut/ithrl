@@ -43,10 +43,18 @@ type CampaignParts = tuple[
 
 
 def campaign(
-    tmp_path: Path, *, limit: int = 384, stale_text: str = "irrelevant\n\nSTALE"
+    tmp_path: Path,
+    *,
+    limit: int = 384,
+    stale_text: str = "irrelevant\n\nSTALE",
+    confirmation_samples: int = 7,
 ) -> CampaignParts:
     evidence, prepared, config, runner, state, store, _ = setup(
-        tmp_path, screen_valid=2, screen_attempts=3, limit=limit
+        tmp_path,
+        screen_valid=2,
+        screen_attempts=3,
+        limit=limit,
+        confirmation_samples=confirmation_samples,
     )
     calibration = run_sampled_calibration(evidence=evidence, prepared=prepared, store=store)
     assert calibration.outcome == "measurable"
@@ -181,7 +189,7 @@ def test_confirmation_inconclusive_ends_without_reselection(
 
 
 def test_confirmation_reserve_refuses_exploration_before_calls(tmp_path: Path) -> None:
-    parts = campaign(tmp_path, limit=72)
+    parts = campaign(tmp_path, limit=72, confirmation_samples=20)
     before = len(parts[3].calls)
     result = run(parts)
     assert result.outcome is FuzzOutcome.INCOMPLETE
@@ -533,7 +541,7 @@ def test_completed_holdout_recovers_after_expiry_without_another_dispatch(
     monkeypatch: pytest.MonkeyPatch,
     after_write: bool,
 ) -> None:
-    parts = campaign(tmp_path)
+    parts = campaign(tmp_path, confirmation_samples=20)
     state, store = parts[4:]
     write = state._write
     interrupted = False

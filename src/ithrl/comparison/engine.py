@@ -18,7 +18,7 @@ from ithrl.comparison.contracts import (
     comparison_implementation_digest,
 )
 from ithrl.context import content_digest
-from ithrl.execution import CapabilityProfile, ExecutionPlanMetadata
+from ithrl.execution import CapabilityProfile, ExecutionPlanMetadata, ResolvedExecutionPlan
 from ithrl.execution.budget import (
     SamplingAttemptCost,
     sampling_attempt_cost,
@@ -26,7 +26,6 @@ from ithrl.execution.budget import (
     sampling_freshness_refusal,
 )
 from ithrl.experiment import SampledComparisonPlan, SampledExperimentDefinition
-from ithrl.mutation import ContextSelection
 from ithrl.observations import (
     Observation,
     ObservationIdentity,
@@ -249,6 +248,76 @@ def comparison_budget_refusal(
     )
 
 
+def bind_comparison(
+    evidence: CaseEvidence,
+    experiment: SampledExperimentDefinition,
+    execution_plan: ResolvedExecutionPlan,
+    configuration: ComparisonConfiguration,
+) -> BoundComparison:
+    """Bind structural pair identities without constructing or invoking a runner.
+
+    Recorded capabilities permit structural checks only. Current native reconstruction
+    and runner-specific admission remain the responsibility of execution preflight.
+    """
+
+    _require_comparison_numerics()
+    validate_exact_change_parameters(
+        alpha=configuration.confirmation.alpha,
+        minimum_effect=configuration.minimum_effect,
+    )
+    if not isinstance(experiment, SampledExperimentDefinition):
+        raise ValueError("comparison requires a sampled experiment")
+    if (
+        execution_plan.case_digest != evidence.digest
+        or execution_plan.experiment_digest != experiment.digest
+        or execution_plan.target_digest != experiment.target.digest
+    ):
+        raise ValueError("comparison execution plan differs from its source experiment")
+    if (
+        execution_plan.resource_limits.max_wall_time_seconds
+        != configuration.limits.attempt_timeout_seconds
+    ):
+        raise ValueError("comparison timeout differs from the prepared execution limits")
+    if (
+        configuration.reasoning_effort is not None
+        and configuration.reasoning_effort != execution_plan.reasoning_effort
+    ):
+        raise ValueError("comparison reasoning effort differs from its prepared execution plan")
+    if configuration.model is not None and configuration.model != execution_plan.model_requested:
+        raise ValueError("comparison model differs from its prepared execution plan")
+    if (
+        configuration.provider is not None
+        and configuration.provider != execution_plan.capability.provider
+    ):
+        raise ValueError("comparison provider differs from its prepared execution plan")
+    # Validate the immutable original before candidate-local checks. This pure
+    # preparation intentionally makes no native readiness or delivery assertion.
+    prepare_candidate(evidence, execution_plan)
+    partitions: list[Candidate] = []
+    for selection in (configuration.reference, configuration.candidate):
+        if selection.removed_context_ids and (
+            "dependency-closed-removal"
+            not in execution_plan.capability.supported_context_operations
+        ):
+            raise ValueError("comparison execution plan does not support context removal")
+        candidate = prepare_candidate(
+            evidence,
+            execution_plan,
+            selection.removed_context_ids,
+            mutation=selection.mutation,
+        )
+        partitions.append(candidate)
+    binding = BoundComparison(
+        procedure=configuration.procedure, reference=partitions[0], candidate=partitions[1]
+    )
+    from ithrl.comparison.results import validate_comparison_source
+
+    validate_comparison_source(binding, execution_plan.inspection_metadata, evidence)
+    if comparison_evidence_refusal(binding, execution_plan.inspection_metadata):
+        raise ComparisonCapacityError("comparison evidence exceeds its supported storage capacity")
+    return binding
+
+
 def prepare_comparison(
     evidence: CaseEvidence,
     prepared: PreparedExperiment,
@@ -256,60 +325,29 @@ def prepare_comparison(
 ) -> PreparedComparison:
     """Bind and pure-admit both exact contexts without allocating observations."""
 
-    _require_comparison_numerics()
-    validate_exact_change_parameters(
-        alpha=configuration.confirmation.alpha,
-        minimum_effect=configuration.minimum_effect,
-    )
     if not isinstance(prepared.experiment, SampledExperimentDefinition):
         raise ValueError("comparison requires a sampled experiment")
-    if (
-        prepared.resource_limits.max_wall_time_seconds
-        != configuration.limits.attempt_timeout_seconds
-    ):
-        raise ValueError("comparison timeout differs from the prepared execution limits")
     if (
         prepared.runner.fingerprint != prepared.execution_plan.runner_fingerprint
         or prepared.runner.capability_profile != prepared.execution_plan.capability
     ):
         raise ValueError("comparison runner differs from its prepared execution plan")
+    if (
+        prepared.resource_limits.max_wall_time_seconds
+        != configuration.limits.attempt_timeout_seconds
+    ):
+        raise ValueError("comparison timeout differs from the prepared execution limits")
     replay = prepared.execution_plan.codex_replay
-    if (
-        configuration.reasoning_effort is not None
-        and configuration.reasoning_effort != prepared.execution_plan.reasoning_effort
-    ):
-        raise ValueError("comparison reasoning effort differs from its prepared execution plan")
-    if (
-        configuration.model is not None
-        and configuration.model != prepared.execution_plan.model_requested
-    ):
-        raise ValueError("comparison model differs from its prepared execution plan")
-    if (
-        configuration.provider is not None
-        and configuration.provider != prepared.execution_plan.capability.provider
-    ):
-        raise ValueError("comparison provider differs from its prepared execution plan")
     if replay is not None and (
         prepared.execution_plan.harness != "codex"
         or replay.model != prepared.execution_plan.model_requested
         or replay.provider != prepared.execution_plan.capability.provider
     ):
         raise ValueError("comparison replay differs from its prepared execution plan")
-    partitions: list[Candidate] = []
-    selections: tuple[tuple[ContextSelection, Literal["baseline", "candidate"]], ...] = (
-        (configuration.reference, "baseline"),
-        (configuration.candidate, "candidate"),
-    )
-    for selection, arm in selections:
-        candidate = prepare_candidate(
-            evidence,
-            prepared.execution_plan,
-            selection.removed_context_ids,
-            mutation=selection.mutation,
-        )
-        if evidence.has_request:
-            # Coarse graph flags alone do not define the fixed triggering input.
-            evidence._protect_section_fixed_input(frozenset(candidate.removed_context_ids))
+    if prepared.resource_limits != prepared.execution_plan.resource_limits:
+        raise ValueError("comparison resource limits differ from its prepared execution plan")
+    binding = bind_comparison(evidence, prepared.experiment, prepared.execution_plan, configuration)
+    for candidate, arm in ((binding.reference, "baseline"), (binding.candidate, "candidate")):
         attempt = PreparedAttempt(
             evidence=evidence,
             candidate=candidate,
@@ -325,12 +363,6 @@ def prepare_comparison(
             candidate.removed_context_ids or candidate.mutation.edits
         ):
             prepared.runner.validate_candidate(attempt)
-        partitions.append(candidate)
-    binding = BoundComparison(
-        procedure=configuration.procedure, reference=partitions[0], candidate=partitions[1]
-    )
-    if comparison_evidence_refusal(binding, prepared.execution_plan.inspection_metadata):
-        raise ComparisonCapacityError("comparison evidence exceeds its supported storage capacity")
     return PreparedComparison(
         evidence_digest=evidence.digest,
         prepared=replace(

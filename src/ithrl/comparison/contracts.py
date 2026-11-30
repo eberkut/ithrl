@@ -20,11 +20,15 @@ from ithrl.context import content_digest
 from ithrl.execution.contracts import MAX_WALL_TIME_SECONDS
 from ithrl.experiment import (
     MAX_SAMPLING_FRESHNESS_SECONDS,
+    AnyExperimentDefinition,
+    SampledCalibrationPhase,
     SampledChangeConfirmation,
     SampledComparisonPlan,
+    SampledExperimentDefinition,
     SamplingArmTarget,
     SamplingEligibilityPolicy,
     SamplingPairTargets,
+    UnavailableRunnerConfig,
 )
 from ithrl.mutation import ContextSelection
 from ithrl.runner.contracts import Candidate
@@ -32,6 +36,25 @@ from ithrl.tool_output_text import ToolOutputTextSpanRemoval
 
 MAX_COMPARISON_ATTEMPTS = 1000
 MAX_COMPARISON_RESULT_BYTES = 64 * 1024 * 1024
+COMPARISON_CALIBRATION = SampledCalibrationPhase(
+    required_valid=1, minimum_matches=1, max_attempts=1
+)
+
+
+def project_comparison_experiment(
+    experiment: AnyExperimentDefinition,
+) -> SampledExperimentDefinition:
+    """Bind generic execution identity while the comparison owns its two-arm sampling plan."""
+
+    if isinstance(experiment.runner, UnavailableRunnerConfig):
+        raise ValueError("comparison projection requires an available runner")
+    return SampledExperimentDefinition(
+        target=experiment.target,
+        oracle=experiment.oracle,
+        runner=experiment.runner,
+        calibration=COMPARISON_CALIBRATION,
+        grading=experiment.grading if isinstance(experiment, SampledExperimentDefinition) else None,
+    )
 
 
 class ComparisonConfigurationError(ValueError):

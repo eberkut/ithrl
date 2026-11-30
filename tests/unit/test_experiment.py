@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import tomllib
+from unittest.mock import Mock
 
 import pytest
 from pydantic import TypeAdapter, ValidationError
@@ -191,6 +192,30 @@ def test_experiment_toml_round_trip_is_canonical_and_digest_stable() -> None:
     assert parse_experiment_toml(rendered) == experiment
 
 
+@pytest.mark.parametrize("predicate", ["text_contains", "text_contains_any"])
+def test_experiment_toml_escapes_del_and_preserves_astral_unicode(predicate: str) -> None:
+    marker = "private-marker-\x7f-\U0001f680"
+    experiment = _shell_experiment().model_copy(
+        update={
+            "target": FinalResponseTarget.model_validate(
+                {predicate: (marker,) if predicate == "text_contains_any" else marker}
+            ),
+            "runner": FakeRunnerConfig(
+                required_markers=(marker,),
+                alternative_marker_sets=(("other-" + marker,),),
+                final_text=marker,
+            ),
+        }
+    )
+    rendered = experiment.to_toml()
+    assert "\x7f" not in rendered
+    assert "\\u007f" in rendered
+    assert "\U0001f680" in rendered
+    restored = parse_experiment_toml(rendered)
+    assert restored == experiment
+    assert restored.digest == experiment.digest
+
+
 def test_final_response_experiment_round_trip() -> None:
     experiment = ExperimentDefinition(
         target=FinalResponseTarget(text_contains="ready"),
@@ -261,6 +286,76 @@ def test_fake_runner_rejects_duplicate_or_ambiguous_behavior() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    ("fields", "message"),
+    [
+        ({"alternative_marker_sets": ((),)}, "marker sets must not be empty"),
+        ({"required_markers": ("",)}, "markers must not be empty"),
+        ({"required_markers": ("A", "A")}, "must not contain duplicates"),
+        (
+            {"tool_name": None, "final_text": "ready", "command": "pwd"},
+            "command requires tool_name",
+        ),
+    ],
+)
+def test_fake_runner_rejects_invalid_marker_sets_or_orphan_command(
+    fields: dict[str, object], message: str
+) -> None:
+    with pytest.raises(ValidationError, match=message):
+        FakeRunnerConfig.model_validate({"required_markers": ("A",), "tool_name": "bash", **fields})
+
+
+def test_structural_oracle_rejects_duplicate_protected_ids() -> None:
+    with pytest.raises(ValidationError, match="protected_context_ids must not contain duplicates"):
+        StructuralOracleConfig(protected_context_ids=("ctx-1", "ctx-1"))
+
+
+@pytest.mark.parametrize(
+    ("invalid", "message"),
+    [
+        ("duplicate-fields", "distinct fields with eligible units"),
+        ("empty-units", "distinct fields with eligible units"),
+        ("combined-ceiling", "combined section search ceilings"),
+    ],
+)
+def test_section_search_rejects_invalid_fields_and_combined_ceiling(
+    invalid: str, message: str
+) -> None:
+    catalog = catalog_text_sections(
+        case_digest="a" * 64,
+        context_id="ctx-prior",
+        context_digest="b" * 64,
+        content_index=0,
+        text="Relevant.",
+    )
+    field = catalog.removal(() if invalid == "empty-units" else (catalog.sections[0].id,))
+
+    with pytest.raises(ValidationError, match=message):
+        TextSectionSearchPlan(
+            fields=(field, field) if invalid == "duplicate-fields" else (field,),
+            max_coarse_comparisons=10_000 if invalid == "combined-ceiling" else 0,
+            max_fine_comparisons=1,
+        )
+
+
+def test_section_search_toml_requires_a_field_array() -> None:
+    source = _sampled_reduction_experiment().to_toml() + (
+        '\n[reduction.section_search]\nfields = "invalid"\n'
+        "max_coarse_comparisons = 0\nmax_fine_comparisons = 1\n"
+    )
+
+    with pytest.raises(ExperimentFormatError, match="fields: Input should be a valid tuple"):
+        parse_experiment_toml(source)
+
+
+def test_experiment_toml_allows_omitted_optional_protected_context_ids() -> None:
+    source = (
+        _shell_experiment().to_toml().replace('protected_context_ids = ["ctx-tool-bash"]\n', "")
+    )
+
+    assert ExperimentDefinition.from_toml(source).oracle.protected_context_ids == ()
+
+
 def test_experiment_parser_rejects_unknown_or_malformed_input() -> None:
     source = _shell_experiment().to_toml()
 
@@ -297,6 +392,16 @@ def test_sampled_experiment_round_trip_is_canonical_and_digest_stable() -> None:
         TypeAdapter(AnyRunnerConfig).validate_python(tomllib.loads(rendered)["runner"])
         == experiment.runner
     )
+
+
+def test_unexpected_contract_error_has_a_content_safe_public_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "ithrl.experiment._normalize_toml", Mock(side_effect=TypeError("PRIVATE-CONTRACT-DETAIL"))
+    )
+    with pytest.raises(ExperimentFormatError, match=r"^invalid experiment: invalid contract$"):
+        parse_experiment_toml(_shell_experiment().to_toml())
 
 
 def test_sampled_calibration_legacy_render_and_digest_are_unchanged() -> None:

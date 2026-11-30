@@ -90,6 +90,7 @@ def _receipt(scenario: Scenario, destination: Path) -> None:
 def _arguments(scenario: Scenario, receipt: Path, settings: Path, output: Path) -> list[str]:
     return [
         "prepare",
+        "shrink",
         str(scenario.case.root),
         "--preflight",
         str(receipt),
@@ -163,6 +164,30 @@ def test_prepare_refuses_receipt_when_current_administrative_limits_have_changed
 
     assert result.exit_code == ExitCode.USAGE, result.output
     assert json.loads(result.stdout)["error_code"] == "preflight-limits-mismatch"
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("harness", ["codex", "copilot"])
+def test_reduction_preparation_uses_shared_strict_receipt_parser(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, harness: Harness
+) -> None:
+    scenario = _scenario(tmp_path, monkeypatch, harness, "final-response", mode="context-sensitive")
+    receipt = tmp_path / "preflight.json"
+    _receipt(scenario, receipt)
+    source = receipt.read_text()
+    receipt.write_text('{"schema_version":999,' + source[1:])
+    settings = tmp_path / "settings.toml"
+    settings.write_text(_SETTINGS)
+    settings.chmod(0o600)
+    output = tmp_path / "prepared.toml"
+    monkeypatch.setattr(native, "native_selection", _forbidden)
+    monkeypatch.setattr(subprocess, "Popen", _forbidden)
+    monkeypatch.setattr(ObservationStore, "__init__", _forbidden)
+
+    result = CliRunner().invoke(app, _arguments(scenario, receipt, settings, output))
+
+    assert result.exit_code == ExitCode.USAGE, result.output
+    assert json.loads(result.stdout)["error_code"] == "invalid-preflight-receipt"
     assert not output.exists()
 
 
@@ -461,7 +486,9 @@ def test_double_root_spelling_cannot_bypass_protected_destination(
 
 
 def test_invalid_prepare_options_report_prepare_command_in_json() -> None:
-    result = CliRunner().invoke(app, ["prepare", "--not-a-real-option", "--format", "json"])
+    result = CliRunner().invoke(
+        app, ["prepare", "shrink", "--not-a-real-option", "--format", "json"]
+    )
     assert result.exit_code == ExitCode.USAGE, result.output
     report = json.loads(result.stdout)
     assert report["command"] == "prepare"

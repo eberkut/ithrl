@@ -87,9 +87,10 @@ type Behavior = Callable[[frozenset[str], int], int | RunnerErrorCode]
 class ScreenRunner:
     """Emit repeatable arm counts with synthetic usage; never invoke a native harness."""
 
-    def __init__(self, behavior: Behavior, samples: int) -> None:
+    def __init__(self, behavior: Behavior, samples: int, *, confirmation_samples: int) -> None:
         self.behavior = behavior
         self.samples = samples
+        self.confirmation_samples = confirmation_samples
         self.calls: list[PreparedAttempt] = []
         self.counts: Counter[tuple[str, str, str]] = Counter()
         self.confirmation_matches: int | RunnerErrorCode | None = None
@@ -122,9 +123,10 @@ class ScreenRunner:
         index = self.counts[key]
         self.counts[key] += 1
         removed = frozenset(attempt.candidate.removed_context_ids)
-        matches = self.samples if not removed else self.behavior(removed, index // self.samples)
+        samples = self.confirmation_samples if attempt.phase == "confirmation" else self.samples
+        matches = samples if not removed else self.behavior(removed, index // samples)
         if self.section_behavior is not None:
-            matches = self.samples if self.section_behavior(attempt) else 0
+            matches = samples if self.section_behavior(attempt) else 0
         if (
             attempt.phase == "confirmation"
             and attempt.arm == "candidate"
@@ -142,7 +144,7 @@ class ScreenRunner:
                 endpoint=_ENDPOINT,
                 effective_policy_digest=attempt.safety_policy.digest,
             )
-        hit = index % self.samples < matches
+        hit = index % samples < matches
         tools = (
             ((ToolCall(name="exec_command", arguments={}),) if hit else ())
             if not isinstance(attempt.target, FinalResponseTarget)
@@ -248,6 +250,7 @@ def _fixture(
     markers: str = "ABCDE",
     behavior: Behavior | None = None,
     samples: int = 1,
+    confirmation_samples: int | None = None,
     comparisons: int = 100,
     calls: int = 10_000,
     dependencies: dict[str, tuple[str, ...]] | None = None,
@@ -260,11 +263,19 @@ def _fixture(
     protected_section_indices: tuple[int, ...] = (),
     stop_when_no_retained_fields: bool = False,
 ) -> SearchFixture:
-    runner = ScreenRunner(behavior or (lambda removed, _: int("ctx-a" not in removed)), samples)
+    confirmation_samples = samples if confirmation_samples is None else confirmation_samples
+    runner = ScreenRunner(
+        behavior or (lambda removed, _: int("ctx-a" not in removed)),
+        samples,
+        confirmation_samples=confirmation_samples,
+    )
     items: list[JsonValue] = [{"role": "user", "content": marker} for marker in markers]
     if section_texts is not None:
         items = [{"role": "user", "content": text} for text in section_texts]
     arm = SamplingArmTarget(required_valid=samples, max_attempts=samples)
+    confirmation_arm = SamplingArmTarget(
+        required_valid=confirmation_samples, max_attempts=confirmation_samples
+    )
     experiment = SampledExperimentDefinition(
         target=FinalResponseTarget(text_contains="kept")
         if section_texts is not None
@@ -277,7 +288,7 @@ def _fixture(
         reduction=SampledReductionPlan(
             search=SampledSearchPhase(original=arm, candidate=arm),
             confirmation=SampledConfirmationPhase(
-                original=arm, candidate=arm, one_sided_confidence=0.95
+                original=confirmation_arm, candidate=confirmation_arm, one_sided_confidence=0.95
             ),
             margin=0.2,
             freshness_seconds=600,
@@ -405,8 +416,8 @@ def _fixture(
                 max_provider_calls=calls,
                 max_wall_time_seconds=10_000,
                 max_candidate_comparisons=comparisons,
-                confirmation_provider_calls=2 * samples,
-                confirmation_runner_seconds=10 * samples,
+                confirmation_provider_calls=2 * confirmation_samples,
+                confirmation_runner_seconds=10 * confirmation_samples,
             ),
         ),
     )
@@ -1418,7 +1429,14 @@ def test_fresh_confirmation_reports_actual_outcome_without_reselection(
     matches: int,
     expected: str,
 ) -> None:
-    fixture = _fixture(tmp_path, markers="AB", samples=samples)
+    # Keep exploratory decisions fixed; only confirmation needs the larger block.
+    fixture = _fixture(
+        tmp_path,
+        markers="AB",
+        behavior=(lambda _removed, _block: 0) if samples > 1 else None,
+        samples=1,
+        confirmation_samples=samples,
+    )
     fixture.runner.confirmation_matches = matches
     originals = {
         p: p.read_bytes()
@@ -1428,6 +1446,7 @@ def test_fresh_confirmation_reports_actual_outcome_without_reselection(
     outcome = _workflow(fixture)
     assert outcome.result.search_result == "search-reduced"
     assert outcome.result.confirmation_result == expected
+    assert outcome.result.checkpoint.removed_context_ids == (() if samples > 1 else ("ctx-b",))
     confirmation = outcome.result.confirmation
     assert confirmation is not None
     assert confirmation.evidence.original_counts.valid == samples

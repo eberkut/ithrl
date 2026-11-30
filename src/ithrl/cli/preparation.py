@@ -6,7 +6,7 @@ import json
 import os
 from dataclasses import asdict
 from pathlib import Path
-from typing import Annotated, cast
+from typing import Annotated, Literal, cast
 
 import typer
 
@@ -20,6 +20,7 @@ from ithrl.case.filesystem import (
 from ithrl.cli.native import native_resource_limits
 from ithrl.cli.output import (
     ExitCode,
+    JsonAwareGroup,
     OutputFormat,
     command_boundary,
     console,
@@ -41,6 +42,28 @@ from ithrl.workflow import PreparedExperiment
 
 MAX_PREPARATION_BYTES = 1024 * 1024
 
+preparation_app = typer.Typer(
+    cls=JsonAwareGroup,
+    help="Prepare private experiment configurations without starting a harness.",
+    no_args_is_help=True,
+    pretty_exceptions_enable=False,
+)
+
+
+class PreparationDestinationError(ValueError):
+    """Fixed destination refusal after the shared path-safety checks succeed."""
+
+    def __init__(
+        self, code: Literal["preparation-output-exists", "preparation-output-overlap"]
+    ) -> None:
+        self.code = code
+        message = (
+            "preparation destination exists"
+            if code == "preparation-output-exists"
+            else "preparation destination overlaps protected state"
+        )
+        super().__init__(message)
+
 
 def preparation_destination(path: Path, *, protected: tuple[Path, ...]) -> Path:
     """Validate an absent destination without creating files or following protected paths."""
@@ -50,11 +73,11 @@ def preparation_destination(path: Path, *, protected: tuple[Path, ...]) -> Path:
     reject_symlink_components(path)
     destination = _comparison_path(path)
     if os.path.lexists(destination):
-        raise ValueError("preparation destination exists")
+        raise PreparationDestinationError("preparation-output-exists")
     for root in protected:
         root = _comparison_path(root)
         if destination == root or root in destination.parents or destination in root.parents:
-            raise ValueError("preparation destination overlaps protected state")
+            raise PreparationDestinationError("preparation-output-overlap")
     return destination
 
 
@@ -95,8 +118,9 @@ def save_preflight_receipt(
     )
 
 
+@preparation_app.command("shrink")
 @command_boundary("prepare")
-def prepare(
+def prepare_shrink(
     case: Annotated[Path, typer.Argument(help="Extracted native case directory.")],
     preflight: Annotated[
         Path, typer.Option("--preflight", help="Private native preflight receipt.")

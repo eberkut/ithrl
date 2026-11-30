@@ -24,6 +24,7 @@ from ithrl.experiment import (
 )
 from ithrl.extraction import validate_experiment_target, validate_extracted_case
 from ithrl.reduce.contracts import validate_section_search
+from ithrl.results.validation import loads_json
 from ithrl.text_sections import MAX_TEXT_SECTIONS, TextSectionRemoval
 from ithrl.workflow import OraclePrerequisiteError, validate_oracle_prerequisites
 
@@ -99,8 +100,9 @@ class NativePreparationReceipt(_Contract):
         """Reject malformed receipts without echoing private input or validation values."""
 
         try:
+            loads_json(source, label="preflight receipt")
             return cls.model_validate_json(source)
-        except ValidationError:
+        except (TypeError, ValueError):
             raise PreparationError("invalid-preflight-receipt") from None
 
 

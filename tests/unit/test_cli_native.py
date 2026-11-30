@@ -36,8 +36,11 @@ from ithrl.experiment import (
 )
 from ithrl.extraction import extract_decision
 from ithrl.runner import PreparedAttempt, prepare_candidate
+from ithrl.runner.codex.capability import CodexCapabilityErrorCode
+from ithrl.runner.codex.configuration import CodexConfigurationErrorCode
 from ithrl.runner.codex.materialize import materialize_codex_attempt
 from ithrl.runner.copilot.capability import CopilotCapabilityErrorCode
+from ithrl.runner.copilot.configuration import CopilotConfigurationErrorCode
 from ithrl.workflow import OraclePrerequisiteError, PreflightRefusedError
 
 FIXTURE = Path(__file__).parents[1] / "fixtures/codex-session/rollout.jsonl"
@@ -881,6 +884,158 @@ def test_probe_diagnostic_failure_does_not_replace_the_original_refusal(
 
     assert native._copilot_probe_diagnostic(error, tmp_path) is None
     assert str(error) == "probe failed"
+
+
+@pytest.mark.parametrize(
+    ("owner", "error", "code", "started"),
+    [
+        (
+            "resolve_codex_configuration",
+            native.CodexConfigurationError(
+                CodexConfigurationErrorCode.MALFORMED_AUTHENTICATION, "PRIVATE-STARTUP-DETAIL"
+            ),
+            "codex-malformed-authentication",
+            False,
+        ),
+        (
+            "detect_codex_capability",
+            native.CodexCapabilityError(
+                CodexCapabilityErrorCode.UNSAFE_POLICY, "PRIVATE-STARTUP-DETAIL"
+            ),
+            "codex-unsafe-policy",
+            None,
+        ),
+    ],
+)
+def test_typed_codex_failures_preserve_category_and_hide_private_details(
+    native_case: tuple[CaseWorkspace, CaseEvidence, Path],
+    mocked_runtime: tuple[Mock, Mock],
+    monkeypatch: pytest.MonkeyPatch,
+    owner: str,
+    error: Exception,
+    code: str,
+    started: bool | None,
+) -> None:
+    workspace, evidence, original = native_case
+    monkeypatch.setattr(native, owner, Mock(side_effect=error))
+    with pytest.raises(native.NativeSelectionError) as refused:
+        native.native_selection(workspace, evidence, original_workspace=original, calibration=PHASE)
+    assert refused.value.code == code
+    assert refused.value.harness_started is started
+    assert "PRIVATE-STARTUP-DETAIL" not in str(refused.value)
+    mocked_runtime[1].assert_not_called()
+
+
+def test_reasoning_mismatch_refuses_before_native_detection(
+    native_case: tuple[CaseWorkspace, CaseEvidence, Path],
+    mocked_runtime: tuple[Mock, Mock],
+    profile: CapabilityProfile,
+) -> None:
+    workspace, evidence, original = native_case
+    experiment = _reduction_experiment(evidence, profile)
+    experiment = experiment.model_copy(
+        update={"runner": experiment.runner.model_copy(update={"reasoning_effort": "medium"})}
+    )
+    with pytest.raises(native.NativeSelectionError) as refused:
+        native.native_selection(
+            workspace,
+            evidence,
+            original_workspace=original,
+            experiment=experiment,
+            reasoning_effort="high",
+        )
+    assert refused.value.code == "reasoning-effort-mismatch"
+    mocked_runtime[0].assert_not_called()
+
+
+def test_missing_native_destination_refuses_after_detection(
+    native_case: tuple[CaseWorkspace, CaseEvidence, Path],
+    mocked_runtime: tuple[Mock, Mock],
+    profile: CapabilityProfile,
+) -> None:
+    workspace, evidence, original = native_case
+    missing_endpoint = profile.model_copy(update={"endpoint": None})
+    mocked_runtime[0].return_value = missing_endpoint
+    mocked_runtime[1].return_value.capability_profile = missing_endpoint
+    with pytest.raises(native.NativeSelectionError) as refused:
+        native.native_selection(workspace, evidence, original_workspace=original, calibration=PHASE)
+    assert refused.value.code == "provider-destination-unavailable"
+    assert refused.value.harness_started is True
+    mocked_runtime[0].assert_called_once()
+
+
+def test_symlink_harness_home_is_invalid_before_configuration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = tmp_path / "home"
+    home.symlink_to(tmp_path, target_is_directory=True)
+    monkeypatch.setenv("FIXTURE_HARNESS_HOME", str(home))
+    with pytest.raises(native.NativeSelectionError) as refused:
+        native._harness_home("FIXTURE_HARNESS_HOME", ".fixture")
+    assert refused.value.code == "configuration-home-invalid"
+
+
+@pytest.mark.parametrize(
+    ("owner", "error", "code", "started"),
+    [
+        (
+            "resolve_copilot_configuration",
+            native.CopilotConfigurationError(
+                CopilotConfigurationErrorCode.MALFORMED_AUTHENTICATION, "PRIVATE-STARTUP-DETAIL"
+            ),
+            "copilot-malformed-authentication",
+            False,
+        ),
+        ("CopilotRuntime", OSError("PRIVATE-STARTUP-DETAIL"), "runtime-unavailable", False),
+        (
+            "detect_copilot_capability",
+            OSError("PRIVATE-STARTUP-DETAIL"),
+            "copilot-probe-failed",
+            None,
+        ),
+        ("CopilotRunner", OSError("PRIVATE-STARTUP-DETAIL"), "runner-unavailable", True),
+    ],
+)
+def test_copilot_startup_failures_preserve_stage_and_hide_private_details(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    profile: CapabilityProfile,
+    owner: str,
+    error: Exception,
+    code: str,
+    started: bool | None,
+) -> None:
+    monkeypatch.setenv("COPILOT_HOME", str(tmp_path / "home"))
+
+    def executable(name: str) -> Path:
+        return tmp_path / name
+
+    monkeypatch.setattr(native, "_executable", executable)
+    runtime = Mock(return_value=SimpleNamespace())
+    configuration = Mock(return_value=SimpleNamespace(authentication="managed-config"))
+    detector = Mock(return_value=SimpleNamespace(profile=profile))
+    constructor = Mock()
+    monkeypatch.setattr(native, "CopilotRuntime", runtime)
+    monkeypatch.setattr(native, "resolve_copilot_configuration", configuration)
+    monkeypatch.setattr(native, "detect_copilot_capability", detector)
+    monkeypatch.setattr(native, "CopilotRunner", constructor)
+    failing = Mock(side_effect=error)
+    monkeypatch.setattr(native, owner, failing)
+    with pytest.raises(native.NativeSelectionError) as refused:
+        native._copilot_runner(
+            None,
+            "final-response",
+            state_parent=tmp_path / "state",
+            output_root=tmp_path / "output",
+            sources=(),
+            workspaces=(),
+        )
+    assert refused.value.code == code
+    assert refused.value.harness_started is started
+    assert "PRIVATE-STARTUP-DETAIL" not in str(refused.value)
+    failing.assert_called_once()
+    if owner != "CopilotRunner":
+        constructor.assert_not_called()
 
 
 def test_native_storage_overlap_refuses_before_probe(

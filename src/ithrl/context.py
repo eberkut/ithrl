@@ -214,8 +214,6 @@ class ContextNode(BaseModel):
             decode_pointer(value)
         except ValueError as error:
             raise ValueError(f"invalid RFC 6901 JSON Pointer: {error}") from error
-        if value == "":
-            raise ValueError("a context node cannot target the request root")
         return value
 
     @field_validator("source")
@@ -356,7 +354,7 @@ class ContextGraph(BaseModel):
             branch[_TERMINAL] = True
 
         materialized = _prune(request, trie)
-        if materialized is _REMOVED or not isinstance(materialized, dict):
+        if not isinstance(materialized, dict):
             raise MaterializationError("a context edit cannot remove the request root")
         return materialized
 
@@ -474,15 +472,12 @@ def _prune(value: JsonValue, trie: dict[object, Any]) -> JsonValue | Literal[_Pr
             if transformed is not _REMOVED:
                 result[key] = transformed
         return result
-    if isinstance(value, list):
-        result_list: list[JsonValue] = []
-        # Trie branches use positions in the original list, before removals shift later items.
-        for index, child in enumerate(value):
-            branch = trie.get(str(index))
-            transformed = copy.deepcopy(child) if branch is None else _prune(child, branch)
-            if transformed is not _REMOVED:
-                result_list.append(transformed)
-        return result_list
-    if trie:
-        raise MaterializationError("context path traverses a scalar value")
-    return value
+    result_list: list[JsonValue] = []
+    # Resolved nonterminal paths traverse containers; scalar traversal is rejected earlier.
+    # Trie branches use positions in the original list, before removals shift later items.
+    for index, child in enumerate(cast(list[JsonValue], value)):
+        branch = trie.get(str(index))
+        transformed = copy.deepcopy(child) if branch is None else _prune(child, branch)
+        if transformed is not _REMOVED:
+            result_list.append(transformed)
+    return result_list

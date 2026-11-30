@@ -93,7 +93,7 @@ def apply_patch(root: Path, patch: Path, editable: list[str]) -> int:
         for name in editable:
             if name.endswith(".py"):
                 compile((root / name).read_bytes(), name, "exec", dont_inherit=True)
-    except (SyntaxError, ValueError, UnicodeError):
+    except (SyntaxError, ValueError):
         return 1
     return 0
 

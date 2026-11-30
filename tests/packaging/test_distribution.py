@@ -52,6 +52,7 @@ RUNTIME_MODULES = frozenset(
         PurePosixPath("ithrl/cli/__init__.py"),
         PurePosixPath("ithrl/cli/compare.py"),
         PurePosixPath("ithrl/cli/comparison_output.py"),
+        PurePosixPath("ithrl/cli/comparison_preparation.py"),
         PurePosixPath("ithrl/cli/comparison_session.py"),
         PurePosixPath("ithrl/cli/fuzz.py"),
         PurePosixPath("ithrl/cli/fuzz_run.py"),
@@ -74,6 +75,7 @@ RUNTIME_MODULES = frozenset(
         PurePosixPath("ithrl/comparison/__init__.py"),
         PurePosixPath("ithrl/comparison/contracts.py"),
         PurePosixPath("ithrl/comparison/engine.py"),
+        PurePosixPath("ithrl/comparison/preparation.py"),
         PurePosixPath("ithrl/comparison/results.py"),
         PurePosixPath("ithrl/costs.py"),
         PurePosixPath("ithrl/cost_reporting.py"),
@@ -389,6 +391,8 @@ def _installed_environment(runtime: Path) -> dict[str, str]:
     }
     child_environment["NO_COLOR"] = "1"
     child_environment["XDG_DATA_HOME"] = str(runtime / "data")
+    child_environment["WIN_PD_OVERRIDE_LOCAL_APPDATA"] = str(runtime / "data")
+    child_environment["WIN_PD_OVERRIDE_APPDATA"] = str(runtime / "data")
     child_environment["HOME"] = str(runtime / "home")
     return child_environment
 
@@ -404,6 +408,16 @@ def _assert_installed_workflow(wheel: Path, tmp_path: Path, expected_version: st
     runtime.mkdir()
     case = runtime / "case"
     child_environment = _installed_environment(runtime)
+    _run(
+        str(python),
+        "-I",
+        "-c",
+        "import sys\nfrom pathlib import Path\nfrom platformdirs import user_data_path\n"
+        "assert user_data_path('ithrl').is_relative_to(Path(sys.argv[1]))\n",
+        str(runtime / "data"),
+        cwd=runtime,
+        env=child_environment,
+    )
 
     help_result = _run(str(executable), "--help", cwd=runtime, env=child_environment)
     assert "Test how agent context affects a model decision" in help_result.stdout
@@ -919,6 +933,7 @@ def _assert_installed_preparation(
         arguments = (
             str(executable),
             "prepare",
+            "shrink",
             str(case.root),
             "--preflight",
             str(receipt),
@@ -987,7 +1002,7 @@ def test_installed_comparison_collects_confirms_and_inspects(
     executable = environment / ("Scripts/ithrl.exe" if os.name == "nt" else "bin/ithrl")
     _run("uv", "pip", "install", "--python", str(python), f"{wheel}[{extra}]", cwd=tmp_path)
     runtime = tmp_path / "runtime"
-    runtime.mkdir()
+    runtime.mkdir(mode=0o700)
     case = runtime / "case"
     child_environment = _installed_environment(runtime)
     _run(
@@ -1046,6 +1061,9 @@ attempt_timeout_seconds = 1
         str(runtime / "observations.sqlite"),
         "--format",
         "json",
+    )
+    _assert_installed_ablation_preparation(
+        python, executable, runtime, child_environment, case, config
     )
     dry = json.loads(_run(*arguments, "--dry-run", cwd=runtime, env=child_environment).stdout)
     assert dry["status"] == "ready"
@@ -1122,6 +1140,217 @@ attempt_timeout_seconds = 1
     assert inspected["status"] == collected["status"]
     assert inspected["usage"] == collected["usage"]
     _assert_installed_tool_output_text(python, executable, runtime, child_environment)
+
+
+def _assert_installed_ablation_preparation(
+    python: Path,
+    executable: Path,
+    runtime: Path,
+    environment: dict[str, str],
+    case: Path,
+    source_configuration: Path,
+) -> None:
+    """Prepare exact ablations and use the existing collector from installed code."""
+
+    original = runtime / "protected-original"
+    original.mkdir(mode=0o700)
+    profile = runtime / "preparation-input-profile.json"
+    selection = runtime / "retained-selection.json"
+    acquisition_store = runtime / "preparation-acquisition.sqlite"
+    detected = json.loads(
+        _run(
+            str(executable),
+            "compare",
+            str(case),
+            "--config",
+            str(source_configuration),
+            "--original-workspace",
+            str(original),
+            "--detect-capabilities",
+            "--profile",
+            str(profile),
+            "--observation-store",
+            str(acquisition_store),
+            "--format",
+            "json",
+            cwd=runtime,
+            env=environment,
+        ).stdout
+    )
+    assert detected["status"] == "detected"
+    assert detected["harness_started"] is False
+    assert profile.is_file()
+    assert not tuple(runtime.glob("preparation-acquisition.sqlite*"))
+    generated = _run(
+        str(python),
+        "-I",
+        "-c",
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "from ithrl.case import CaseWorkspace\n"
+        "from ithrl.case.filesystem import atomic_write\n"
+        "from ithrl.mutation import ContextSelection\n"
+        "workspace = CaseWorkspace(Path(sys.argv[1]))\n"
+        "evidence = workspace.load()\n"
+        "nodes = {node.path: node.id for node in evidence.context.nodes}\n"
+        "atomic_write(Path(sys.argv[2]), "
+        "ContextSelection(removed_context_ids=(nodes['/input/1'],)).model_dump_json())\n"
+        "print(json.dumps({'remove': nodes['/input/0'], 'prior': nodes['/input/1'], "
+        "'protected': nodes['/input/6']}))\n",
+        str(case),
+        str(selection),
+        cwd=runtime,
+        env=environment,
+    )
+    ids = json.loads(generated.stdout)
+    source_files = {path: path.read_bytes() for path in case.rglob("*") if path.is_file()}
+    profile_bytes = profile.read_bytes()
+    common = (
+        str(executable),
+        "prepare",
+        "compare",
+        str(case),
+        "--profile",
+        str(profile),
+        "--original-workspace",
+        str(original),
+        "--calibration-samples",
+        "2",
+        "--confirmation-samples",
+        "20",
+        "--positive-minimum-matches",
+        "2",
+        "--negative-maximum-matches",
+        "0",
+        "--alpha",
+        "0.05",
+        "--minimum-effect",
+        "0.1",
+        "--seed",
+        "1",
+        "--freshness",
+        "86400",
+        "--max-provider-calls",
+        "0",
+        "--max-wall-time",
+        "10000",
+        "--format",
+        "json",
+    )
+    prepared_commands: dict[str, list[str]] = {}
+    for baseline in ("original", "retained"):
+        bundle = runtime / f"{baseline}-ablation"
+        arguments = (
+            *common,
+            "--baseline",
+            baseline,
+            "--remove",
+            ids["remove"],
+            "--output",
+            str(bundle),
+        )
+        if baseline == "retained":
+            arguments += ("--selection", str(selection))
+        prepared = json.loads(_run(*arguments, cwd=runtime, env=environment).stdout)
+        assert prepared["provider_calls"] == prepared["actions_executed"] == 0
+        next_command = shlex.split(prepared["next_command"])
+        assert next_command[0] == "ithrl"
+        assert "--preparation" in next_command
+        assert "--dry-run" in next_command
+        assert "--acknowledge-model-execution" not in next_command
+        prepared_commands[baseline] = next_command
+        assert {path.name for path in bundle.iterdir()} == {
+            "comparison.toml",
+            "experiment.toml",
+            "ablation.json",
+        }
+        configuration = tomllib.loads((bundle / "comparison.toml").read_text())
+        prior = {ids["prior"]} if baseline == "retained" else set()
+        assert set(configuration["reference"]["removed_context_ids"]) == prior
+        assert set(configuration["candidate"]["removed_context_ids"]) == prior | {ids["remove"]}
+        assert configuration["objective"] == "degradation"
+        if os.name == "posix":
+            assert bundle.stat().st_mode & 0o777 == 0o700
+            assert all(path.stat().st_mode & 0o777 == 0o600 for path in bundle.iterdir())
+        before = {path.name: path.read_bytes() for path in bundle.iterdir()}
+        _run(*arguments, cwd=runtime, env=environment, expected_exits=(2,))
+        assert {path.name: path.read_bytes() for path in bundle.iterdir()} == before
+    assert profile.read_bytes() == profile_bytes
+    assert {path: path.read_bytes() for path in case.rglob("*") if path.is_file()} == source_files
+    assert not (case / ".runs").exists()
+    for identifier in ("ctx-foreign", ids["protected"]):
+        output = runtime / f"refused-{identifier}"
+        _run(
+            *common,
+            "--baseline",
+            "original",
+            "--remove",
+            identifier,
+            "--output",
+            str(output),
+            cwd=runtime,
+            env=environment,
+            expected_exits=(2,),
+        )
+        assert not output.exists()
+
+    for next_command in prepared_commands.values():
+        dry = json.loads(
+            _run(
+                str(executable),
+                *next_command[1:],
+                "--format",
+                "json",
+                cwd=runtime,
+                env=environment,
+            ).stdout
+        )
+        assert dry["status"] == "ready"
+        assert dry["planned_attempts"] == 44
+    arguments = (
+        str(executable),
+        *(argument for argument in prepared_commands["original"][1:] if argument != "--dry-run"),
+        "--observation-store",
+        str(runtime / "ablation-observations.sqlite"),
+        "--format",
+        "json",
+    )
+    pilot = json.loads(_run(*arguments, "--calibration-only", cwd=runtime, env=environment).stdout)
+    assert pilot["status"] == "calibrated"
+    resume = (
+        str(executable),
+        "compare",
+        pilot["run_state_path"],
+        "--resume",
+        "--format",
+        "json",
+    )
+    complete = json.loads(_run(*resume, cwd=runtime, env=environment).stdout)
+    assert complete["status"] == "confirmed-degradation"
+    assert complete["difference"] == 1
+    assert complete["lower_bound"] > 0.1
+    repeated = json.loads(_run(*resume, cwd=runtime, env=environment).stdout)
+    assert repeated["usage"] == complete["usage"]
+    assert repeated["result_path"] == complete["result_path"]
+    for database in runtime.glob("ablation-observations.sqlite*"):
+        database.unlink()
+    inspected = json.loads(
+        _run(
+            str(executable),
+            "inspect",
+            "comparison",
+            complete["result_path"],
+            "--case",
+            str(case),
+            "--format",
+            "json",
+            cwd=runtime,
+            env=environment,
+        ).stdout
+    )
+    assert inspected["source_validation"] == "verified"
+    assert inspected["status"] == complete["status"]
+    assert inspected["usage"] == complete["usage"]
 
 
 def _assert_installed_tool_output_text(

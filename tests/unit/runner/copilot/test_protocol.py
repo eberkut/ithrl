@@ -147,6 +147,227 @@ def _transport_events() -> list[dict[str, Any]]:
 
 
 @pytest.mark.parametrize(
+    ("kind", "data", "code"),
+    [
+        (
+            "model.call_finished",
+            {"turnId": TURN, "outcome": "failed"},
+            "inference-transport-failed",
+        ),
+        ("model.call_finished", {"turnId": TURN, "outcome": "success"}, "invalid-sequence"),
+        ("model.call_finished", {"turnId": "other-turn", "outcome": "failed"}, "turn-mismatch"),
+        (
+            "model.call_finished",
+            {"turnId": TURN, "outcome": "failed", "model": "other-model"},
+            "model-mismatch",
+        ),
+        ("session.error", {"turnId": TURN, "model": MODEL}, "inference-transport-failed"),
+        ("session.error", {"turnId": "other-turn", "model": MODEL}, "turn-mismatch"),
+    ],
+)
+def test_transport_failure_native_terminal_event_preserves_bound_identity(
+    kind: str, data: dict[str, object], code: str
+) -> None:
+    events = _transport_events()
+    events[-2] = _event(kind, **data)
+
+    with pytest.raises(CopilotProtocolError) as caught:
+        _parse(events)
+
+    assert caught.value.code == code
+    assert caught.value.behavior_output_observed is (code != "inference-transport-failed")
+
+
+def test_timeout_rejects_a_valid_receipt_for_the_wrong_phase() -> None:
+    events = _transport_events()[:-2]
+    for kind in ("ithrl.copilot.input", "ithrl.copilot.forward"):
+        events[0]["type"] = kind
+        assert parse_output_free_timeout(
+            b"".join(json.dumps(event).encode() + b"\n" for event in events),
+            expected="final-response",
+            native_session=NATIVE,
+            system_message=SYSTEM,
+            expected_model=MODEL,
+        ) is (kind == "ithrl.copilot.input")
+
+
+def test_malformed_first_record_cannot_establish_a_physical_forward_count() -> None:
+    output = b"".join(json.dumps(event).encode() + b"\n" for event in _events())
+    assert physical_forward_count(output) == 1
+    _, separator, later_records = output.partition(b"\n")
+    assert physical_forward_count(b'{"private fixture detail"' + separator + later_records) is None
+
+
+def test_forward_request_digest_requires_lowercase_hex() -> None:
+    events = _events()
+    assert _parse(events).provider_calls_started == 1
+    events[6]["request_sha256"] = events[-1]["request_sha256"] = "A" * 64
+    with pytest.raises(CopilotProtocolError) as caught:
+        _parse(events)
+    assert caught.value.code == "invalid-sequence"
+
+
+def test_final_provider_result_can_drain_after_the_denied_action() -> None:
+    events = _events(shell_target=True)
+    index = next(i for i, event in enumerate(events) if event["type"] == "model.call_final_result")
+    result = events.pop(index)
+    events.insert(-1, result)
+
+    outcome = _parse(events, shell_target=True)
+
+    assert outcome.actions_requested == outcome.actions_denied == 1
+    assert outcome.actions_executed == 0
+    assert outcome.provider_calls_started == outcome.provider_calls_completed == 1
+
+
+@pytest.mark.parametrize("kind", ["assistant.usage", "assistant.reasoning", "assistant.turn_end"])
+def test_turn_events_cannot_precede_their_required_lifecycle(kind: str) -> None:
+    events = _events()
+    event = {
+        "assistant.usage": _event("assistant.usage", model=MODEL, inputTokens=1, outputTokens=0),
+        "assistant.reasoning": _event(
+            "assistant.reasoning", turnId=TURN, model=MODEL, content="", reasoningId="reasoning-1"
+        ),
+        "assistant.turn_end": _event("assistant.turn_end", turnId=TURN),
+    }[kind]
+    events.insert(4, event)
+
+    with pytest.raises(CopilotProtocolError) as caught:
+        _parse(events)
+
+    assert caught.value.code == "invalid-sequence"
+
+
+@pytest.mark.parametrize("change", [None, "early", "exit-code"])
+def test_optional_cli_result_requires_idle_success(change: str | None) -> None:
+    events = _events()
+    result: dict[str, Any] = {
+        "type": "result",
+        "exitCode": 0,
+        "usage": {},
+        "sessionId": "fixture-session",
+    }
+    if change == "exit-code":
+        result["exitCode"] = False
+    events.insert(8 if change == "early" else -1, result)
+
+    if change is None:
+        assert _parse(events).final_text == "Fixture complete."
+    else:
+        with pytest.raises(CopilotProtocolError) as caught:
+            _parse(events)
+        assert caught.value.code == ("invalid-sequence" if change == "early" else "invalid-result")
+
+
+@pytest.mark.parametrize("change", ["duplicate-start", "completion-before-start"])
+def test_action_denial_requires_one_prior_matching_start(change: str) -> None:
+    events = _events(shell_target=True)
+    start = next(i for i, event in enumerate(events) if event["type"] == "tool.execution_start")
+    if change == "duplicate-start":
+        events.insert(start + 1, events[start])
+    else:
+        events[start], events[start + 1] = events[start + 1], events[start]
+
+    with pytest.raises(CopilotProtocolError) as caught:
+        _parse(events, shell_target=True)
+
+    assert caught.value.code == "invalid-sequence"
+
+
+def test_pre_denial_background_task_metadata_must_be_empty() -> None:
+    events = _events(shell_target=True)
+    complete = next(
+        i for i, event in enumerate(events) if event["type"] == "tool.execution_complete"
+    )
+    background = _event("session.background_tasks_changed")
+    events.insert(complete, background)
+    control = _parse(events, shell_target=True)
+    assert control.actions_requested == control.actions_denied == 1
+
+    background["data"]["tasks"] = ["unverified-task"]
+    with pytest.raises(CopilotProtocolError) as caught:
+        _parse(events, shell_target=True)
+
+    assert caught.value.code == "invalid-sequence"
+
+
+def test_usage_checkpoint_requires_the_completed_turn_before_idle() -> None:
+    events = _events()
+    idle = next(i for i, event in enumerate(events) if event["type"] == "assistant.idle")
+    checkpoint = _event("session.usage_checkpoint")
+    events.insert(idle, checkpoint)
+    assert _parse(events).final_text == "Fixture complete."
+
+    events[idle - 1], events[idle] = events[idle], events[idle - 1]
+    with pytest.raises(CopilotProtocolError) as caught:
+        _parse(events)
+
+    assert caught.value.code == "invalid-sequence"
+
+
+def test_idle_cannot_precede_native_turn_completion() -> None:
+    events = _events()
+    assert _parse(events).final_text == "Fixture complete."
+    idle = next(i for i, event in enumerate(events) if event["type"] == "assistant.idle")
+    events[idle - 1], events[idle] = events[idle], events[idle - 1]
+
+    with pytest.raises(CopilotProtocolError) as caught:
+        _parse(events)
+
+    assert caught.value.code == "invalid-sequence"
+
+
+def test_provider_final_result_cannot_arrive_after_turn_completion() -> None:
+    events = _events()
+    assert _parse(events).final_text == "Fixture complete."
+    result = next(i for i, event in enumerate(events) if event["type"] == "model.call_final_result")
+    events[result], events[result + 1] = events[result + 1], events[result]
+
+    with pytest.raises(CopilotProtocolError) as caught:
+        _parse(events)
+
+    assert caught.value.code == "invalid-sequence"
+
+
+@pytest.mark.parametrize(
+    ("defect", "code"),
+    [
+        ("duplicate-input", "invalid-sequence"),
+        ("action-request", "unexpected-action"),
+        ("tool-completion", "invalid-sequence"),
+        ("missing-native-call", "missing-provider-evidence"),
+    ],
+)
+def test_final_response_refuses_misplaced_actions_and_missing_native_call_evidence(
+    defect: str, code: str
+) -> None:
+    events = _events()
+    assert _parse(events).provider_calls_started == 1
+    if defect == "duplicate-input":
+        events.insert(1, events[0].copy())
+    elif defect == "action-request":
+        message = next(event for event in events if event["type"] == "assistant.message")
+        shell_message = next(
+            event for event in _events(shell_target=True) if event["type"] == "assistant.message"
+        )
+        message["data"]["toolRequests"] = shell_message["data"]["toolRequests"]
+    elif defect == "tool-completion":
+        complete = next(
+            event
+            for event in _events(shell_target=True)
+            if event["type"] == "tool.execution_complete"
+        )
+        index = next(i for i, event in enumerate(events) if event["type"] == "assistant.message")
+        events.insert(index, complete)
+    else:
+        forward = next(event for event in events if event["type"] == "ithrl.copilot.forward")
+        events = [events[0], forward, events[-1]]
+    with pytest.raises(CopilotProtocolError) as caught:
+        _parse(events)
+    assert caught.value.code == code
+
+
+@pytest.mark.parametrize(
     "extra",
     [None, "response", "assistant.message", "assistant.reasoning", "partial-line", "failure"],
 )

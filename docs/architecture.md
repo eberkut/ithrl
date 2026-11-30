@@ -7,14 +7,14 @@ comparison, without identifying the original decision's cause or reproducing its
 
 The
 [README supported-inputs table](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs)
-defines public support. `extract` captures a decision. Reduction uses `prepare` to generate its
-configuration and `shrink` to run it; `fuzz` tests mutations and `compare` tests a declared effect
-between two source-bound contexts. `inspect` reads saved results, source-bound fields or recorded
-compaction evidence without starting a runner or opening an observation store. Execution procedures
-belong in [native runs](native-runs.md) and [comparison](comparison.md); qualification evidence
-belongs in [measurements](measurements.md) and the
-[comparison study](research/comparative-debugging.md); [results](results.md) explains report
-interpretation.
+defines public support. `extract` captures a decision. Reduction uses `prepare shrink` to generate
+its configuration and `shrink` to run it; `fuzz` tests mutations and `compare` tests a declared
+effect between two source-bound contexts. `prepare compare` authors an ablation pair offline from
+recorded facts. `inspect` reads saved results, source-bound fields or recorded compaction evidence
+without starting a runner or opening an observation store. Execution procedures belong in
+[native runs](native-runs.md) and [comparison](comparison.md); qualification evidence belongs in
+[measurements](measurements.md) and the [comparison study](research/comparative-debugging.md);
+[results](results.md) explains report interpretation.
 
 ## Adapters and runners
 
@@ -331,12 +331,22 @@ separate. It opens no referenced resource and performs no native or provider ope
 ### Native preparation and admission
 
 Native reduction preparation consumes a private receipt exported by a successful explicit dry-run.
-It records the execution plan, oracle identity and original-workspace path. `prepare` validates
-them against the case, copies the target and oracle, and binds explicit sampling settings and
-source-derived section hashes. It starts no native detection, authentication lookup or provider
+It records the execution plan, oracle identity and original-workspace path. `prepare shrink`
+validates them against the case, copies the target and oracle, and binds explicit sampling settings
+and source-derived section hashes. It starts no native detection, authentication lookup or provider
 request. Budget arithmetic is shared with preflight; administrative limits stay in the generated
-inspection command. A receipt neither authenticates its author nor proves runtime readiness.
-The next native dry-run checks the installed runtime and configuration before execution.
+inspection command. A receipt neither authenticates its author nor proves runtime readiness. The
+next native dry-run checks the installed runtime and configuration before execution.
+
+`prepare compare` uses an existing comparison profile or a receipt with its exact saved resolved
+experiment. It authors a source-bound pair from the original, a published retained result or an
+explicit selection. Saved observations receive no calibration or confirmation credit; historical
+preservation requires compatible target and execution facts. `comparison/preparation.py` composes
+the selections and prospective budget using the comparison engine. The CLI captures bounded private
+inputs and atomically publishes a new bundle. Preparation performs no native detection or execution.
+Separate capability detection establishes current admission; a saved-profile dry-run verifies the
+exact profile against the recorded draft before separately authorized collection. See
+[comparison preparation](comparison.md#prepare-a-declared-removal).
 
 A capability profile describes available operations; a safety policy bounds permitted effects.
 Preflight resolves both for the source format, target, installed runtime and configuration.
@@ -448,6 +458,7 @@ Python module names are not public API commitments.
 | `fuzz/configuration.py` | Private operator policy and command limits, bound to an immutable original |
 | `fuzz/progress.py`, `fuzz/campaign.py` | Frozen mutation order, authoritative traversal recovery, durable selection and terminal campaign evidence over shared sampled state |
 | `comparison/contracts.py`, `comparison/engine.py`, `comparison/results.py` | Explicit source-bound selections, two-arm calibration, directed confirmation and offline result validation over shared sampled state |
+| `comparison/preparation.py`, `cli/comparison_preparation.py` | Offline ablation authoring, recorded-source compatibility, private bundle publication and draft checks against current admission |
 | `cli/compare.py`, `cli/comparison_output.py`, `cli/comparison_session.py` | Comparison preflight, consent, progress, private sessions, recovery and content-safe reports |
 | `workflow.py`, `results/` | Application phase composition and validated result models, summaries and snapshots |
 | `inspection.py`, `results/inspection.py`, `cli/inspect.py` | Offline result/case binding, retained-context interpretation, source section catalogs and CLI presentation |

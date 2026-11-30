@@ -7,8 +7,13 @@ import os
 import shutil
 import sqlite3
 import subprocess
+from collections import Counter
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -28,10 +33,17 @@ from ithrl.experiment import (
     SampledReductionPlan,
     SampledSearchPhase,
     SamplingArmTarget,
+    TextSectionSearchPlan,
 )
 from ithrl.extraction import extract_decision
+from ithrl.mutation import TextMutation
 from ithrl.observations import (
+    Observation,
+    ObservationArm,
     ObservationIdentity,
+    ObservationOutcome,
+    ObservationRole,
+    SamplingAttempt,
     SamplingBlockEvidence,
     SamplingBlockPlan,
     SamplingBudgetAllowance,
@@ -45,12 +57,19 @@ from ithrl.reduce import (
     SampledInvalidCandidateTrial,
     SampledReductionCheckpoint,
 )
-from ithrl.reduce.contracts import trial_key
+from ithrl.reduce.contracts import SampledSectionTrial, section_trial_key, trial_key
 from ithrl.results import ResultSnapshot, ResultSnapshotError, SampledReductionEvidence
 from ithrl.results import inspection as inspection_storage
-from ithrl.results.inspection import load_retained_result
-from ithrl.run_state import SampledRunState, SamplingBlockProgress, SamplingBudgetApproval
-from ithrl.runner import Candidate
+from ithrl.results.inspection import inspect_retained_result, load_retained_result
+from ithrl.run_state import (
+    SampledRunState,
+    SamplingBlockProgress,
+    SamplingBudgetApproval,
+    SamplingDispatchReservation,
+    SamplingObservationReference,
+)
+from ithrl.runner import AttemptEvidence, Candidate, ProviderAcceptanceState, RunAccounting
+from ithrl.text_sections import TextSectionRemoval, remove_text_sections
 
 _FIXTURES = Path(__file__).parents[1] / "fixtures"
 _TIME = datetime(2026, 10, 7, tzinfo=UTC)
@@ -82,7 +101,10 @@ def _case(tmp_path: Path, harness: str) -> tuple[Path, CaseEvidence]:
 
 
 def _candidate(
-    evidence: CaseEvidence, identity: ObservationIdentity, removed: tuple[str, ...] = ()
+    evidence: CaseEvidence,
+    identity: ObservationIdentity,
+    removed: tuple[str, ...] = (),
+    mutation: TextMutation | None = None,
 ) -> Candidate:
     return Candidate(
         case_digest=evidence.digest,
@@ -91,11 +113,17 @@ def _candidate(
         retained_context_ids=tuple(n.id for n in evidence.context.nodes if n.id not in removed),
         removed_context_ids=tuple(n.id for n in evidence.context.nodes if n.id in removed),
         materialization="exact-request" if evidence.has_request else "source-backed",
+        mutation=TextMutation() if mutation is None else mutation,
     )
 
 
 def _sampled(
-    tmp_path: Path, harness: str = "synthetic", *, with_trial: bool = False
+    tmp_path: Path,
+    harness: str = "synthetic",
+    *,
+    with_trial: bool = False,
+    fine: bool = False,
+    call_limit: int = 1,
 ) -> tuple[Path, Path]:
     case, evidence = _case(tmp_path, harness)
     base = ExperimentDefinition.from_toml(evidence.default_experiment)
@@ -108,6 +136,18 @@ def _sampled(
         margin=0.2,
         freshness_seconds=60,
     )
+    field = None
+    catalog = None
+    if fine:
+        catalog = evidence.text_sections()[0]
+        field = catalog.removal(tuple(section.id for section in catalog.sections))
+        reduction = reduction.model_copy(
+            update={
+                "section_search": TextSectionSearchPlan(
+                    fields=(field,), max_coarse_comparisons=0, max_fine_comparisons=1
+                )
+            }
+        )
     experiment = SampledExperimentDefinition(
         target=base.target,
         oracle=base.oracle,
@@ -125,7 +165,7 @@ def _sampled(
         candidate_materialization="exact-request" if evidence.has_request else "source-backed",
         reconstruction_method=f"{harness}-offline-fixture-v1",
         declared_policy=SafetyPolicyDeclarations(provider_transport="allowed"),
-        resource_limits=ResourceLimits(max_provider_calls=1),
+        resource_limits=ResourceLimits(max_provider_calls=call_limit),
     )
     identity = ObservationIdentity(
         case_digest=evidence.digest,
@@ -136,6 +176,23 @@ def _sampled(
         algorithm_digest="d" * 64,
     )
     original = _candidate(evidence, identity)
+
+    def search_plan(key: str, candidate_digest: str) -> SamplingBlockPlan:
+        seed = int(content_digest({"run_id": "run-1", "trial_key": key})[:16], 16)
+        return SamplingBlockPlan(
+            block_id="search-" + key,
+            role="search",
+            procedure=reduction,
+            original_identity=identity,
+            candidate_identity=identity,
+            original_candidate_digest=original.digest,
+            candidate_digest=candidate_digest,
+            frozen_at=_TIME + timedelta(seconds=1),
+            schedule_seed=seed,
+            schedule=sampling_schedule(arm.max_attempts, arm.max_attempts, seed),
+            provider_calls_per_attempt=1,
+        )
+
     trials = ()
     blocks = ()
     if with_trial:
@@ -150,20 +207,7 @@ def _sampled(
         else:
             raise AssertionError("fixture needs one removable unit")
         key = trial_key("chunk", (), (node.id,))
-        seed = int(content_digest({"run_id": "run-1", "trial_key": key})[:16], 16)
-        plan = SamplingBlockPlan(
-            block_id="search-" + key,
-            role="search",
-            procedure=reduction,
-            original_identity=identity,
-            candidate_identity=identity,
-            original_candidate_digest=original.digest,
-            candidate_digest=_candidate(evidence, identity, removed).digest,
-            frozen_at=_TIME + timedelta(seconds=1),
-            schedule_seed=seed,
-            schedule=sampling_schedule(3, 3, seed),
-            provider_calls_per_attempt=1,
-        )
+        plan = search_plan(key, _candidate(evidence, identity, removed).digest)
         block = SamplingBlockEvidence(plan=plan, attempts=())
         trials = (
             SampledCandidateTrial(
@@ -176,14 +220,87 @@ def _sampled(
             ),
         )
         blocks = (SamplingBlockProgress(plan=plan),)
-    checkpoint = SampledReductionCheckpoint(
-        reduction=reduction,
-        original_identity=identity,
-        original_candidate_digest=original.digest,
-        best_candidate_digest=original.digest,
-        removed_context_ids=(),
-        trials=trials,
-    )
+    if field is not None:
+        assert catalog is not None
+        mutation = TextMutation(edits=(field,))
+        selected = _candidate(evidence, identity, mutation=mutation)
+        key = section_trial_key(field, "chunk", (), field.section_ids)
+        plan = search_plan(key, selected.digest)
+        counts: Counter[str] = Counter()
+        attempts = []
+        for position, arm_name in enumerate(plan.schedule):
+            if counts[arm_name] == arm.required_valid:
+                continue
+            counts[arm_name] += 1
+            observation = Observation(
+                **identity.model_dump(),
+                observation_id=f"fine-observation-{position}",
+                recorded_at=_TIME + timedelta(seconds=position + 2),
+                candidate_digest=original.digest if arm_name == "baseline" else selected.digest,
+                role=ObservationRole.SEARCH,
+                arm=ObservationArm(arm_name),
+                attempt=counts[arm_name],
+                outcome=ObservationOutcome.MATCH,
+                attempt_evidence=AttemptEvidence(
+                    attempt_id=f"attempt-{position:032x}",
+                    attempt_digest=content_digest(position),
+                    termination_reason="completed",
+                    provider_acceptance_state=ProviderAcceptanceState.NOT_STARTED,
+                    effective_policy_digest=metadata.safety_policy_digest,
+                    accounting=RunAccounting(),
+                ),
+            )
+            attempts.append(SamplingAttempt(schedule_position=position, observation=observation))
+        block = SamplingBlockEvidence(plan=plan, attempts=tuple(attempts))
+        checkpoint = SampledReductionCheckpoint(
+            reduction=reduction,
+            original_identity=identity,
+            original_candidate_digest=original.digest,
+            best_candidate_digest=selected.digest,
+            removed_context_ids=(),
+            coarse_stopped=True,
+            coarse_candidate_digest=original.digest,
+            coarse_stop_reason="candidate-limit",
+            fine_trials=(
+                SampledSectionTrial(
+                    trial_key=key,
+                    field=field,
+                    base_section_ids=(),
+                    requested_section_ids=field.section_ids,
+                    mutation=mutation,
+                    removed_utf8_bytes=sum(section.utf8_bytes for section in catalog.sections),
+                    phase="chunk",
+                    comparison=SampledComparison.from_evidence(block),
+                ),
+            ),
+            selected_mutation=mutation,
+            additional_removed_utf8_bytes=sum(section.utf8_bytes for section in catalog.sections),
+            fine_complete=True,
+        )
+        blocks = (
+            SamplingBlockProgress(
+                plan=plan,
+                observations=tuple(
+                    SamplingObservationReference(
+                        observation_id=attempt.observation.observation_id,
+                        attempt_id=attempt.observation.attempt_evidence.attempt_id,
+                        attempt_digest=attempt.observation.attempt_evidence.attempt_digest,
+                        schedule_position=attempt.schedule_position,
+                        independence_evidence_digest=attempt.independence_evidence_digest,
+                    )
+                    for attempt in attempts
+                ),
+            ),
+        )
+    else:
+        checkpoint = SampledReductionCheckpoint(
+            reduction=reduction,
+            original_identity=identity,
+            original_candidate_digest=original.digest,
+            best_candidate_digest=original.digest,
+            removed_context_ids=(),
+            trials=trials,
+        )
     state = SampledRunState(
         run_id="run-1",
         source_case=str(case.absolute()),
@@ -212,8 +329,8 @@ def _sampled(
     result = SampledReductionEvidence(
         checkpoint=checkpoint,
         search_result="search-incomplete",
-        selected_candidate_digest=original.digest,
-        selected_at=_TIME + timedelta(seconds=2),
+        selected_candidate_digest=checkpoint.best_candidate_digest,
+        selected_at=_TIME + timedelta(seconds=10 if fine else 2),
     )
     destination = tmp_path / "detached-result"
     destination.mkdir(mode=0o700)
@@ -234,23 +351,39 @@ def _sampled(
             "started_at": _TIME.isoformat(),
         },
     )
-    _write(
-        destination / "summary.json",
-        {
-            "schema_version": 1,
-            "kind": "sampled",
-            "command": "shrink",
-            "plan_digest": identity.execution_plan_digest,
-            "target": experiment.target.type,
-            "original_context_count": len(evidence.context.nodes),
-            "retained_context_count": len(evidence.context.nodes),
-            "removed_context_count": 0,
-            "search_result": result.search_result,
-            "confirmation_result": "not-run",
-            "margin": 0.2,
-            "one_sided_confidence": 0.95,
-        },
-    )
+    summary = {
+        "schema_version": 1,
+        "kind": "sampled",
+        "command": "shrink",
+        "plan_digest": identity.execution_plan_digest,
+        "target": experiment.target.type,
+        "original_context_count": len(evidence.context.nodes),
+        "retained_context_count": len(evidence.context.nodes),
+        "removed_context_count": 0,
+        "search_result": result.search_result,
+        "confirmation_result": "not-run",
+        "margin": 0.2,
+        "one_sided_confidence": 0.95,
+    }
+    if field is not None:
+        sections = reduction.section_search
+        assert sections is not None
+        summary.update(
+            section_search_enabled=True,
+            max_coarse_comparisons=sections.max_coarse_comparisons,
+            max_fine_comparisons=sections.max_fine_comparisons,
+            coarse_comparisons_used=0,
+            fine_comparisons_used=1,
+            coarse_search_stopped=True,
+            coarse_candidate_digest=original.digest,
+            coarse_stop_reason="candidate-limit",
+            coarse_final_sweep_complete=False,
+            fine_search_complete=True,
+            additional_removed_utf8_bytes=checkpoint.additional_removed_utf8_bytes,
+            minimum_removed_utf8_bytes=sections.minimum_removed_utf8_bytes,
+            additional_reduction_result=checkpoint.additional_reduction_result,
+        )
+    _write(destination / "summary.json", summary)
     path = destination / "experiment.toml"
     path.write_text(experiment.to_toml())
     path.chmod(0o600)
@@ -262,6 +395,39 @@ def _sampled(
 
 def _forbid_runtime(*_args: Any, **_kwargs: Any) -> None:
     raise AssertionError("offline inspection must not access processes or SQLite")
+
+
+@pytest.mark.parametrize("count", [0, 8, 9, 100])
+def test_snapshot_entry_scan_stops_at_nine_and_closes_the_iterator(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int
+) -> None:
+    from ithrl.results.inspection import _entry_names
+
+    consumed: list[int] = []
+    closed: list[bool] = []
+
+    def entries() -> Iterator[SimpleNamespace]:
+        for index in range(count):
+            consumed.append(index)
+            assert len(consumed) <= 9
+            yield SimpleNamespace(name=str(index))
+
+    @contextmanager
+    def scan(path: Path) -> Generator[Iterator[SimpleNamespace]]:
+        assert path == tmp_path
+        try:
+            yield entries()
+        finally:
+            closed.append(True)
+
+    monkeypatch.setattr("ithrl.results.inspection.os.scandir", scan)
+    if count > 8:
+        with pytest.raises(ValueError, match="too many entries"):
+            _entry_names(tmp_path)
+    else:
+        assert _entry_names(tmp_path) == frozenset(str(index) for index in range(count))
+    assert len(consumed) == min(count, 9)
+    assert closed == [True]
 
 
 def test_inspection_refuses_a_file_that_acquires_a_link_during_its_read(
@@ -696,3 +862,336 @@ def test_detached_inspection_compares_recorded_paths_as_paths(tmp_path: Path) ->
     metadata["observation_store"] = metadata["observation_store"].replace("/missing-", "//missing-")
     _write(path, metadata)
     assert load_retained_result(case, result).sampled is not None
+
+
+def test_complete_retained_projection_preserves_typed_incomplete_and_pending_facts(
+    tmp_path: Path,
+) -> None:
+    case, result = _sampled(tmp_path, with_trial=True)
+    state_path = result / "sampling/sampling-state.json"
+    state = SampledRunState.model_validate_json(state_path.read_text())
+    plan = state.blocks[-1].plan
+    pending = SamplingDispatchReservation(
+        block_id=plan.block_id,
+        block_digest=plan.digest,
+        schedule_position=0,
+        arm=plan.schedule[0],
+        attempt=1,
+        attempt_id="attempt-" + "f" * 32,
+        attempt_digest="e" * 64,
+        reserved_at=plan.frozen_at,
+        provider_calls=plan.provider_calls_per_attempt,
+        runner_seconds=1,
+    )
+    changed = SampledRunState.model_validate({**state.model_dump(), "pending": pending})
+    _write(state_path, changed.model_dump(mode="json"))
+    loaded = load_retained_result(case, result)
+    assert loaded.sampled is not None
+    assert loaded.kind == "sampled"
+    assert loaded.selection.removed_context_ids == loaded.sampled.checkpoint.removed_context_ids
+    assert loaded.selection.mutation == loaded.sampled.checkpoint.selected_mutation
+    assert loaded.confirmation_result == "not-run"
+    assert not loaded.confirmation_complete
+    assert not loaded.confirmation_eligible
+    assert not loaded.search_complete
+    assert loaded.unresolved_dispatch
+    assert loaded.sampled_state == changed
+    assert loaded.sampled_state is not None
+    assert loaded.sampled_state.pending == pending
+
+
+def test_deterministic_projection_does_not_invent_sampled_eligibility(
+    deterministic_saved: tuple[CaseEvidence, ResultSnapshot],
+) -> None:
+    evidence, snapshot = deterministic_saved
+    case = Path(snapshot.summary.source_case)
+    loaded = load_retained_result(case, snapshot.root)
+    assert loaded.kind == "reduction"
+    assert loaded.selection.removed_context_ids == snapshot.checkpoint.removed_context_ids
+    assert loaded.selection.mutation.is_empty
+    assert loaded.confirmation_result == snapshot.summary.confirmation_result
+    assert loaded.reported_status == snapshot.summary.status
+    assert loaded.reported_stop_reason is None
+    assert loaded.confirmation_complete
+    assert loaded.confirmation_eligible is None
+    assert loaded.search_complete == snapshot.checkpoint.final_sweep_complete
+    assert loaded.sampled_state is None
+    assert not loaded.unresolved_dispatch
+    assert loaded.evidence.digest == evidence.digest
+
+
+@pytest.mark.parametrize(
+    ("status", "reason", "reported_status", "reported_reason"),
+    [
+        ("refused", "freshness-expired", "refused", "freshness-expired"),
+        ("incomplete", "section-criterion-not-met", "incomplete", "section-criterion-not-met"),
+        ("confirmed", None, "confirmed", None),
+        ("PRIVATE_STATUS_123", "PRIVATE_DIAGNOSTIC_456", "unknown", "unknown"),
+        ("unknown-status", "unknown-reason", "unknown", "unknown"),
+        (["PRIVATE_STATUS_123"], {"reason": "PRIVATE_DIAGNOSTIC_456"}, "unknown", "unknown"),
+    ],
+)
+def test_partial_snapshot_preserves_only_known_reported_disposition_without_admission_claims(
+    tmp_path: Path,
+    status: object,
+    reason: object,
+    reported_status: str,
+    reported_reason: str | None,
+) -> None:
+    case, result = _sampled(tmp_path)
+    path = result / "summary.json"
+    summary = json.loads(path.read_text())
+    summary.update(status=status, stop_reason=reason)
+    _write(path, summary)
+    digest = sha256(path.read_bytes()).hexdigest()
+    loaded = load_retained_result(case, result)
+    assert loaded.reported_status == reported_status
+    assert loaded.reported_stop_reason == reported_reason
+    assert dict(loaded.snapshot_file_digests)["summary.json"] == digest
+    assert loaded.sampled_state is not None
+    assert loaded.sampled_state.selection is None
+    assert loaded.confirmation_result == "not-run"
+    assert not loaded.confirmation_complete
+    assert not loaded.confirmation_eligible
+    assert not loaded.search_complete
+    assert not loaded.unresolved_dispatch
+    assert any("not verified admission facts" in item for item in loaded.validation_limits)
+
+
+def test_published_paragraph_selection_retains_its_mutation_when_all_record_ids_survive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    case, result = _sampled(tmp_path, "codex", fine=True)
+    before = {
+        path: path.read_bytes()
+        for root in (case, result)
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+    monkeypatch.setattr(subprocess, "Popen", _forbid_runtime)
+    monkeypatch.setattr(sqlite3, "connect", _forbid_runtime)
+    loaded = load_retained_result(case, result)
+    selection = loaded.selection
+    assert loaded.sampled is not None
+    assert not selection.removed_context_ids
+    assert loaded.retained_ids == tuple(node.id for node in loaded.evidence.context.nodes)
+    assert not selection.mutation.is_empty
+    assert selection.mutation == loaded.sampled.checkpoint.selected_mutation
+    (edit,) = selection.mutation.edits
+    assert isinstance(edit, TextSectionRemoval)
+    catalog = loaded.evidence.validate_text_sections(edit)
+    original = next(
+        site.original_text
+        for site in loaded.evidence.editable_text()
+        if (site.context_id, site.content_index) == (edit.context_id, edit.content_index)
+    )
+    assert original
+    assert remove_text_sections(original, catalog, edit) == ""
+    assert loaded.confirmation_result == "not-run"
+    assert not loaded.confirmation_complete
+    assert {path: path.read_bytes() for path in before} == before
+
+
+@pytest.mark.parametrize("kind", ["reduction", "sampled"])
+def test_snapshot_freezes_once_read_file_bytes_and_binds_their_exact_digests(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    deterministic_saved: tuple[CaseEvidence, ResultSnapshot],
+    kind: str,
+) -> None:
+    if kind == "sampled":
+        nested = tmp_path / "sampled"
+        nested.mkdir()
+        case, result = _sampled(nested)
+    else:
+        _, snapshot = deterministic_saved
+        case, result = Path(snapshot.summary.source_case), snapshot.root
+    expected = {
+        str(path.relative_to(result)): sha256(path.read_bytes()).hexdigest()
+        for path in result.rglob("*")
+        if path.is_file()
+    }
+    reads: Counter[str] = Counter()
+    read = inspection_storage.read_safe_text
+
+    def counted(path: Path, **kwargs: Any) -> str:
+        if path.is_relative_to(result):
+            reads[str(path.relative_to(result))] += 1
+        return read(path, **kwargs)
+
+    monkeypatch.setattr(inspection_storage, "read_safe_text", counted)
+    loaded = load_retained_result(case, result)
+    assert dict(loaded.snapshot_file_digests) == expected
+    assert dict(reads) == dict.fromkeys(expected, 1)
+
+
+@pytest.mark.parametrize("change", ["rewrite", "replace", "add"])
+def test_snapshot_change_after_capture_refuses_publication_of_old_validated_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    case, result = _sampled(tmp_path)
+    validate = inspection_storage._validate_summary
+
+    def changed(*args: Any, **kwargs: Any) -> None:
+        validate(*args, **kwargs)
+        path = result / "summary.json"
+        if change == "rewrite":
+            path.write_text(path.read_text() + "\n")
+        elif change == "replace":
+            replacement = tmp_path / "replacement.json"
+            replacement.write_bytes(path.read_bytes())
+            replacement.chmod(0o600)
+            replacement.replace(path)
+        else:
+            _write(result / "unexpected.json", {})
+
+    monkeypatch.setattr(inspection_storage, "_validate_summary", changed)
+    with pytest.raises(ResultSnapshotError, match="cannot inspect"):
+        load_retained_result(case, result)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="double POSIX anchors require POSIX paths")
+@pytest.mark.parametrize("double_input_root", [False, True])
+@pytest.mark.parametrize("double_recorded_root", [False, True])
+@pytest.mark.parametrize("kind", ["reduction", "sampled"])
+def test_valid_result_contents_in_a_live_run_directory_are_not_a_published_input(
+    tmp_path: Path,
+    deterministic_saved: tuple[CaseEvidence, ResultSnapshot],
+    monkeypatch: pytest.MonkeyPatch,
+    double_input_root: bool,
+    double_recorded_root: bool,
+    kind: str,
+) -> None:
+    if kind == "sampled":
+        fixture = tmp_path / "sampled"
+        fixture.mkdir(mode=0o700)
+        case, result = _sampled(fixture)
+        run_id = "run-1"
+        if double_recorded_root:
+            session = json.loads((result / "cli-session.json").read_text())
+            session["source_case"] = "/" + session["source_case"]
+            session["run_directory"] = "/" + session["run_directory"]
+            state = json.loads((result / "sampling/sampling-state.json").read_text())
+            state["source_case"] = "/" + state["source_case"]
+            _write(result / "cli-session.json", session)
+            _write(result / "sampling/sampling-state.json", state)
+    else:
+        _, snapshot = deterministic_saved
+        case, result = Path(snapshot.summary.source_case), snapshot.root
+        run_id = snapshot.summary.run_id
+        if double_recorded_root:
+            summary = json.loads((result / "summary.json").read_text())
+            summary["source_case"] = "/" + summary["source_case"]
+            _write(result / "summary.json", summary)
+    runs = case / ".runs"
+    runs.mkdir(mode=0o700, exist_ok=True)
+    live = runs / run_id
+    if live.exists():
+        shutil.rmtree(live)
+    result.rename(live)
+    if double_input_root:
+        live = Path("/" + str(live))
+    monkeypatch.setattr(Path, "resolve", _forbid_runtime)
+    with pytest.raises(ResultSnapshotError, match="cannot inspect"):
+        load_retained_result(case, live)
+
+
+def test_deterministic_live_guard_normalizes_recorded_parent_segments(
+    deterministic_saved: tuple[CaseEvidence, ResultSnapshot], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, snapshot = deterministic_saved
+    case = Path(snapshot.summary.source_case)
+    summary = json.loads((snapshot.root / "summary.json").read_text())
+    summary["source_case"] = str(case / "absent" / "..")
+    _write(snapshot.root / "summary.json", summary)
+    live = case / ".runs" / snapshot.summary.run_id
+    if live.exists():
+        shutil.rmtree(live)
+    snapshot.root.rename(live)
+    monkeypatch.setattr(Path, "resolve", _forbid_runtime)
+    with pytest.raises(ResultSnapshotError, match="cannot inspect"):
+        load_retained_result(case, live)
+
+
+@pytest.mark.parametrize("harness", ["synthetic", "codex", "copilot"])
+def test_loaded_evidence_inspection_reuses_the_instance_and_path_loader_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, harness: str
+) -> None:
+    case, result = _sampled(tmp_path, harness)
+    expected = load_retained_result(case, result)
+    evidence = CaseWorkspace.open(case).load()
+    monkeypatch.setattr(CaseWorkspace, "load", _forbid_runtime)
+    monkeypatch.setattr(subprocess, "Popen", _forbid_runtime)
+    monkeypatch.setattr(sqlite3, "connect", _forbid_runtime)
+    actual = inspect_retained_result(evidence, result)
+    assert actual.evidence is evidence
+    assert actual.evidence.digest == expected.evidence.digest
+    assert actual.sampled == expected.sampled
+    assert actual.sampled_state == expected.sampled_state
+    assert actual.selection == expected.selection
+    assert actual.execution_metadata == expected.execution_metadata
+    assert actual.snapshot_file_digests == expected.snapshot_file_digests
+
+
+def test_loaded_evidence_inspection_refuses_another_source_without_content_errors(
+    tmp_path: Path,
+) -> None:
+    case, result = _sampled(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    wrong_case, wrong_evidence = _case(other, "codex")
+    for load in (
+        lambda: inspect_retained_result(wrong_evidence, result),
+        lambda: load_retained_result(wrong_case, result),
+    ):
+        with pytest.raises(ResultSnapshotError) as error:
+            load()
+        assert str(error.value) == "cannot inspect a valid reduction snapshot for this case"
+        assert str(case) not in str(error.value)
+
+
+def test_published_sampled_snapshot_under_unrelated_runs_ancestor_is_inspectable(
+    tmp_path: Path,
+) -> None:
+    case, result = _sampled(tmp_path)
+    archive = tmp_path / ".runs" / "unrelated-archive"
+    archive.mkdir(parents=True, mode=0o700)
+    destination = archive / "published"
+    result.rename(destination)
+    assert load_retained_result(case, destination).sampled is not None
+
+
+def test_published_deterministic_snapshot_under_unrelated_runs_ancestor_is_inspectable(
+    tmp_path: Path, deterministic_saved: tuple[CaseEvidence, ResultSnapshot]
+) -> None:
+    evidence, snapshot = deterministic_saved
+    archive = tmp_path / ".runs" / "unrelated-archive"
+    archive.mkdir(parents=True, mode=0o700)
+    destination = archive / "published"
+    snapshot.root.rename(destination)
+    assert inspect_retained_result(evidence, destination).deterministic is not None
+
+
+@pytest.mark.parametrize("with_trial", [False, True])
+@pytest.mark.parametrize("call_cap", [1, 2, 3])
+def test_sampled_call_bounds_must_fit_execution_limits(
+    tmp_path: Path, with_trial: bool, call_cap: int
+) -> None:
+    case, result = _sampled(tmp_path, with_trial=with_trial, call_limit=2)
+    state_path = result / "sampling/sampling-state.json"
+    state = json.loads(state_path.read_text())
+    state["provider_calls_per_attempt"] = call_cap
+    for progress in state["blocks"]:
+        progress["plan"]["provider_calls_per_attempt"] = call_cap
+    saved = json.loads((result / "result.json").read_text())
+    for trial in saved["checkpoint"]["trials"]:
+        trial["comparison"]["evidence"]["plan"]["provider_calls_per_attempt"] = call_cap
+    # The checkpoint and progress must continue to record the same frozen plans.
+    state["checkpoint"] = saved["checkpoint"]
+    _write(state_path, state)
+    _write(result / "result.json", saved)
+    if call_cap > 2:
+        with pytest.raises(ResultSnapshotError, match="cannot inspect"):
+            load_retained_result(case, result)
+    else:
+        assert load_retained_result(case, result).sampled_state is not None

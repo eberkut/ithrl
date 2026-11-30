@@ -27,8 +27,9 @@ For task-specific instructions, see [documentation](#documentation),
 ## Development setup
 
 Use [uv](https://docs.astral.sh/uv/) at the version required by `tool.uv.required-version` in
-`pyproject.toml`, and Python 3.12, 3.13 or 3.14. CI reads the same uv pin through `setup-uv`'s
-`version-file` input. Python 3.14 is the primary development version. From the repository root:
+`pyproject.toml`, and Python 3.12, 3.13 or 3.14. CI reads the same uv requirement through
+`setup-uv`'s `version-file` input. Python 3.14 is the primary development version. From the
+repository root:
 
 ```bash
 uv sync --locked --all-groups --all-extras

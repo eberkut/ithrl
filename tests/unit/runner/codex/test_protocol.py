@@ -416,6 +416,216 @@ def _successful_exchange(*, text: str = FINAL_TEXT, history: bool = False) -> li
     return [*_prefix(history=history), _usage(), _final_item(text), _turn_completed()]
 
 
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        ("account/rateLimits/updated", {}),
+        ("thread/status/changed", {"threadId": THREAD_ID}),
+        (
+            "model/verification",
+            {"threadId": THREAD_ID, "turnId": TURN_ID},
+        ),
+        (
+            "item/agentMessage/delta",
+            {"threadId": THREAD_ID, "turnId": TURN_ID, "itemId": "item-1", "delta": None},
+        ),
+        (
+            "item/reasoning/summaryPartAdded",
+            {"threadId": THREAD_ID, "turnId": TURN_ID, "itemId": "item-1", "summaryIndex": -1},
+        ),
+    ],
+)
+def test_malformed_informational_notifications_stop_the_exchange(
+    method: str, params: Message
+) -> None:
+    notification = {"method": method, "params": params}
+    outcome, client, audit = _run(
+        [*_prefix(), notification, _usage(), _final_item(), _turn_completed()]
+    )
+
+    assert outcome.status == "error"
+    assert outcome.error_code == "invalid-message"
+    assert audit[-1] == {"kind": "server", "value": notification}
+    assert client[-1]["method"] == "turn/start"
+
+
+@pytest.mark.parametrize("phase", ["response", "started", "completed"])
+def test_turn_lifecycle_identity_cannot_change_after_binding(phase: str) -> None:
+    messages = _prefix()
+    started = {
+        "method": "turn/started",
+        "params": {"threadId": THREAD_ID, "turn": {"id": TURN_ID}},
+    }
+    if phase == "response":
+        messages.insert(-1, started)
+        messages[-1]["result"]["turn"]["id"] = "other-turn"
+    elif phase == "started":
+        started["params"]["turn"]["id"] = "other-turn"
+        messages.append(started)
+    else:
+        completed = _turn_completed()
+        completed["params"]["turn"]["id"] = "other-turn"
+        messages.append(completed)
+
+    outcome, _, audit = _run([*messages, _usage(), _final_item(), _turn_completed()])
+
+    assert outcome.error_code == "identity-mismatch"
+    assert audit[-1] == {"kind": "server", "value": messages[-1]}
+
+
+def test_multiple_startup_notifications_must_bind_the_same_thread() -> None:
+    messages = _prefix()
+    messages[1:1] = [
+        {"method": "thread/started", "params": {"thread": {"id": THREAD_ID}}},
+        {"method": "thread/started", "params": {"thread": {"id": "other-thread"}}},
+    ]
+    outcome, client, audit = _run(messages)
+
+    assert outcome.error_code == "identity-mismatch"
+    assert client[-1]["method"] == "thread/start"
+    assert audit[-1] == {"kind": "server", "value": messages[2]}
+
+
+@pytest.mark.parametrize("change", ["cached-exceeds-input", "boolean-count", "negative-count"])
+def test_token_usage_requires_consistent_exact_nonnegative_counts(change: str) -> None:
+    usage = _usage()
+    counts = usage["params"]["tokenUsage"]["last"]
+    if change == "cached-exceeds-input":
+        counts["cachedInputTokens"] = counts["inputTokens"] + 1
+    else:
+        counts["inputTokens"] = True if change == "boolean-count" else -1
+    outcome, _, _ = _run([*_prefix(), usage, _final_item(), _turn_completed()])
+
+    assert outcome.error_code == (
+        "invalid-usage" if change == "cached-exceeds-input" else "invalid-message"
+    )
+    assert outcome.usage is None
+
+
+@pytest.mark.parametrize("change", ["unknown-field", "history-object", "input-object"])
+def test_invalid_worker_request_shape_stops_before_initialization(change: str) -> None:
+    request = _request()
+    if change == "unknown-field":
+        request["futureOption"] = True
+    elif change == "input-object":
+        request["input"] = {"type": "text", "text": "Fixture input"}
+    else:
+        invalid_history: Message = {}
+        request["history"] = invalid_history
+    outcome, client, _ = _run(_successful_exchange(), request=request)
+
+    assert outcome.error_code == "invalid-worker-request"
+    assert outcome.provider_acceptance == "not-started"
+    assert client == []
+
+
+def test_client_message_limit_stops_before_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(protocol, "MAX_CLIENT_PROTOCOL_MESSAGES", 1)
+    outcome, client, _ = _run(_successful_exchange())
+
+    assert outcome.error_code == "message-limit"
+    assert [message["method"] for message in client] == ["initialize"]
+    assert outcome.provider_acceptance == "not-started"
+
+
+def test_client_line_limit_stops_before_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(protocol, "MAX_PROTOCOL_LINE_BYTES", 1)
+    outcome, client, _ = _run(_successful_exchange())
+
+    assert outcome.error_code == "line-limit"
+    assert client == []
+    assert outcome.provider_acceptance == "not-started"
+
+
+def test_closed_native_stream_requires_a_terminal_completion() -> None:
+    messages = _successful_exchange()
+    assert _run(messages)[0].status == "completed"
+
+    outcome, client, audit = _run(messages[:-1])
+
+    assert outcome.error_code == "unexpected-eof"
+    assert outcome.provider_acceptance == "unknown"
+    assert client[-1]["method"] == "turn/start"
+    assert audit[-1] == {"kind": "server", "value": messages[-2]}
+
+
+def test_server_action_request_requires_a_non_boolean_request_id() -> None:
+    action: Message = {"id": 10, "method": "item/commandExecution/requestApproval", "params": {}}
+    accepted, client, _ = _run([*_prefix(), action])
+    assert accepted.error_code == "action-requested"
+    assert accepted.actions_requested == accepted.actions_denied == 1
+    assert client[-1]["id"] == 10
+
+    action["id"] = True
+    rejected, client, audit = _run([*_prefix(), action])
+
+    assert rejected.error_code == "invalid-request"
+    assert rejected.actions_requested == rejected.actions_denied == 0
+    assert client[-1]["method"] == "turn/start"
+    assert audit[-1] == {"kind": "server", "value": action}
+
+
+def test_configuration_warning_range_requires_both_endpoints() -> None:
+    warning = {
+        "method": "configWarning",
+        "params": {
+            "summary": "Fixture warning.",
+            "range": {"start": {"line": 1, "column": 1}, "end": {"line": 1, "column": 2}},
+        },
+    }
+    messages = _successful_exchange()
+    messages.insert(1, warning)
+    assert _run(messages)[0].status == "completed"
+
+    del warning["params"]["range"]["end"]
+    outcome, client, audit = _run(messages)
+
+    assert outcome.error_code == "invalid-message"
+    assert client[-1]["method"] == "thread/start"
+    assert audit[-1] == {"kind": "server", "value": warning}
+
+
+@pytest.mark.parametrize("items", [None, [{"type": "reasoning", "id": "reasoning-1"}]])
+def test_turn_start_items_preserve_output_visibility_and_require_a_list(items: object) -> None:
+    messages = _prefix()
+    turn = messages[-1]["result"]["turn"]
+    turn["items"] = [{"type": "userMessage", "id": "user-1"}]
+    control, _, _ = _run([*messages, _native_error()])
+    assert control.error_code == "native-error"
+    assert control.behavior_output_observed is False
+
+    turn["items"] = items
+    outcome, _, audit = _run([*messages, _native_error()])
+
+    assert outcome.error_code == ("invalid-message" if items is None else "native-error")
+    assert outcome.behavior_output_observed is (items is not None)
+    assert audit[-1]["value"] == (messages[-1] if items is None else _native_error())
+
+
+def test_model_reroute_requires_the_current_source_model() -> None:
+    reroute = {
+        "method": "model/rerouted",
+        "params": {
+            "threadId": THREAD_ID,
+            "turnId": TURN_ID,
+            "fromModel": MODEL,
+            "toModel": "fixture-rerouted-model",
+        },
+    }
+    messages = [*_prefix(), reroute, _usage(), _final_item(), _turn_completed()]
+    control, _, _ = _run(messages)
+    assert control.status == "completed"
+    assert control.model_returned == "fixture-rerouted-model"
+
+    reroute["params"]["fromModel"] = "other-model"
+    outcome, client, audit = _run(messages)
+
+    assert outcome.error_code == "identity-mismatch"
+    assert outcome.model_returned == MODEL
+    assert client[-1]["method"] == "turn/start"
+    assert audit[-1] == {"kind": "server", "value": reroute}
+
+
 def test_completed_exchange_captures_final_response_usage_and_identity() -> None:
     outcome, client, audit = _run(_successful_exchange())
 
