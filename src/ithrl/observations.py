@@ -25,6 +25,7 @@ from ithrl.experiment import (
     MAX_SAMPLING_ATTEMPTS,
     SampledChangePlan,
     SampledComparisonPlan,
+    SampledFamilyCollectionPlan,
     SampledReductionPlan,
     SamplingArmTarget,
     SamplingEligibilityPolicy,
@@ -60,6 +61,10 @@ class ObservationStoreError(RuntimeError):
 
 class UnsupportedObservationSchemaError(ObservationStoreError):
     """The database schema is absent, malformed, or from another version."""
+
+
+class ObservationStoreRecoveryRequiredError(ObservationStoreError):
+    """A private existing database needs SQLite rollback before it can be read."""
 
 
 class ObservationConflictError(ObservationStoreError):
@@ -303,11 +308,16 @@ class SamplingBlockPlan(_SamplingContract):
     def validate_block(self) -> SamplingBlockPlan:
         change = isinstance(self.procedure, SampledChangePlan)
         comparison = isinstance(self.procedure, SampledComparisonPlan)
-        if self.provider_calls_per_attempt == 0 and not (change or comparison):
+        family = self.procedure if isinstance(self.procedure, SampledFamilyCollectionPlan) else None
+        if self.provider_calls_per_attempt == 0 and not (
+            change or comparison or family is not None
+        ):
             raise ValueError("zero-call collection is restricted to credential-free fuzz workflows")
         allowed_roles = (
             {"calibration", "confirmation"}
-            if comparison
+            if comparison or (family is not None and family.mode == "member")
+            else {"calibration", "discovery"}
+            if family is not None
             else {"discovery", "simplification", "confirmation"}
             if change
             else {"search", "confirmation"}
@@ -322,7 +332,9 @@ class SamplingBlockPlan(_SamplingContract):
             self.original_identity.algorithm_digest != self.procedure.comparison_digest
         ):
             raise ValueError("comparison observations must bind the complete comparison policy")
-        if (change or comparison) and self.role == "confirmation":
+        if family is not None and self.original_identity.algorithm_digest != family.digest:
+            raise ValueError("family observations must bind their parent-owned procedure")
+        if (change or comparison or family is not None) and self.role == "confirmation":
             if self.selected_at is None or self.selected_at.tzinfo is None:
                 raise ValueError("change confirmation requires a frozen selection time")
             if self.frozen_at <= self.selected_at:
@@ -333,18 +345,25 @@ class SamplingBlockPlan(_SamplingContract):
         candidate = self.candidate_identity.model_dump(exclude={"execution_plan_digest"})
         if original != candidate:
             raise ValueError("both arms must share case, experiment, runner, target and algorithm")
-        if self.schedule != sampling_schedule(
-            self.targets_for("baseline").max_attempts,
-            self.targets_for("candidate").max_attempts,
-            self.schedule_seed,
-        ):
+        expected_schedule = (
+            ("baseline",) * self.targets_for("baseline").max_attempts
+            if family is not None and self.role == "calibration" and family.mode == "discovery"
+            else sampling_schedule(
+                self.targets_for("baseline").max_attempts,
+                self.targets_for("candidate").max_attempts,
+                self.schedule_seed,
+            )
+        )
+        if self.schedule != expected_schedule:
             raise ValueError("schedule must match the frozen seeded two-arm order")
         return self
 
     def targets_for(self, arm: SamplingArm) -> SamplingArmTarget:
         if self.role == "confirmation":
             phase = self.procedure.confirmation
-        elif isinstance(self.procedure, SampledComparisonPlan):
+        elif isinstance(self.procedure, SampledComparisonPlan) or (
+            isinstance(self.procedure, SampledFamilyCollectionPlan) and self.role == "calibration"
+        ):
             phase = self.procedure.calibration
         else:
             phase = self.procedure.search
@@ -599,6 +618,8 @@ class SamplingBlockEvidence(_SamplingContract):
         if not self.complete or not self.eligible:
             return None
         original, candidate = self.original_counts, self.candidate_counts
+        if not original.valid or not candidate.valid:
+            return None
         return candidate.matches / candidate.valid - original.matches / original.valid
 
 
@@ -858,33 +879,8 @@ class ObservationStore:
 
         if not case_digest or not experiment_digest or not 1 <= limit <= 10_000:
             raise ValueError("snapshot requires a case, experiment and bounded limit")
-        validate_directory_chain(self.path.parent)
-        _reject_symlink_components(self.path)
-        metadata = self.path.lstat()
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
-            raise ObservationStoreError("observation snapshot requires a single-link file")
-        if os.name == "posix" and stat.S_IMODE(metadata.st_mode) != 0o600:
-            raise ObservationStoreError("observation snapshot requires private file permissions")
-        with self.path.open("rb") as source:
-            header = source.read(20)
-        if header[18:20] != b"\x01\x01":
-            raise ObservationStoreError("observation snapshot requires rollback-journal SQLite")
         try:
-            with closing(
-                sqlite3.connect(self.path.absolute().as_uri() + "?mode=ro", uri=True)
-            ) as connection:
-                connection.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 2 * 1024 * 1024)
-                steps = 0
-
-                def bounded_work() -> int:
-                    nonlocal steps
-                    steps += 1
-                    return int(steps > 10_000)
-
-                connection.set_progress_handler(bounded_work, 1000)
-                connection.execute("PRAGMA query_only = ON")
-                connection.execute("BEGIN")
-                self._validate_schema(connection, _user_tables(connection))
+            with self._existing_read_connection() as connection:
                 cursor = connection.execute(
                     f"SELECT {', '.join(_OBSERVATION_COLUMNS)} FROM observations "  # noqa: S608 -- fixed columns.
                     "WHERE case_digest = ? AND experiment_digest = ? "
@@ -916,6 +912,157 @@ class ObservationStore:
                 return tuple(observations)
         except sqlite3.Error:
             raise ObservationStoreError("cannot read a bounded observation snapshot") from None
+
+    def validate_existing(self) -> None:
+        """Validate an existing private rollback-journal store without modifying it.
+
+        This does not initialize an empty database, repair permissions, acquire
+        a sampling lock, or accept WAL stores. Normal collection still uses
+        initialize() and its existing creation and ownership rules.
+        """
+
+        try:
+            with self._existing_read_connection():
+                pass
+        except sqlite3.Error as error:
+            if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_READONLY_ROLLBACK:
+                raise ObservationStoreRecoveryRequiredError(
+                    "existing observation database requires rollback recovery"
+                ) from None
+            raise ObservationStoreError("existing observation database is invalid") from None
+        except FileNotFoundError:
+            raise ObservationStoreError("existing observation database is invalid") from None
+
+    def recover_existing(self, *, expected_identity: tuple[int, int]) -> None:
+        """Recover only an execution-authorized continuation's bound existing store.
+
+        The caller owns its parent lock and execution gate. This method never
+        creates a database, initializes a schema, repairs permissions, or accepts
+        WAL. Only SQLite's exact read-only rollback refusal permits a writable
+        connection, under the private sampling lock and with SQL writes denied.
+        """
+
+        self._require_existing_identity(expected_identity)
+        try:
+            self.validate_existing()
+        except ObservationStoreRecoveryRequiredError:
+            pass
+        else:
+            self._require_existing_identity(expected_identity)
+            return
+        lock_path = self.path.with_name(f"{self.path.name}.sampling.lock")
+        try:
+            lock = private_file_lock(lock_path)
+            lock.acquire()
+        except Timeout:
+            raise ObservationStoreBusyError(
+                "another sampled run is using the observation store"
+            ) from None
+        except (OSError, UnsafePathError):
+            raise ObservationStoreError(
+                "observation recovery lock is unsafe or unavailable"
+            ) from None
+        try:
+            before = self._require_existing_identity(expected_identity)
+            try:
+                self.validate_existing()
+            except ObservationStoreRecoveryRequiredError:
+                try:
+                    with self._existing_read_connection(recover=True):
+                        pass
+                except sqlite3.Error:
+                    raise ObservationStoreError(
+                        "cannot recover existing observation database"
+                    ) from None
+            self.validate_existing()
+            after = self._require_existing_identity(expected_identity)
+            changed_by_recovery = {self.path, self.path.with_name(self.path.name + "-journal")}
+            if {
+                path: value for path, value in before.items() if path not in changed_by_recovery
+            } != {path: value for path, value in after.items() if path not in changed_by_recovery}:
+                raise ObservationStoreError("observation lifecycle changed during recovery")
+        finally:
+            lock.release()
+
+    def _require_existing_identity(self, expected: tuple[int, int]) -> dict[Path, tuple[int, ...]]:
+        try:
+            layout = self._existing_read_layout()
+        except (OSError, UnsafePathError):
+            raise ObservationStoreError(
+                "bound observation database is unavailable or unsafe"
+            ) from None
+        if layout[self.path][:2] != expected:
+            raise ObservationStoreError("bound observation database identity differs")
+        return layout
+
+    def _existing_read_layout(self) -> dict[Path, tuple[int, ...]]:
+        validate_directory_chain(self.path.parent)
+        _reject_symlink_components(self.path)
+        paths = (
+            self.path,
+            *(
+                self.path.with_name(self.path.name + suffix)
+                for suffix in ("-journal", "-wal", "-shm", ".sampling.lock")
+            ),
+        )
+        layout: dict[Path, tuple[int, ...]] = {}
+        for path in paths:
+            try:
+                metadata = path.lstat()
+            except FileNotFoundError:
+                if path == self.path:
+                    raise
+                continue
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                raise ObservationStoreError("observation reads require single-link regular files")
+            if os.name == "posix" and (
+                stat.S_IMODE(metadata.st_mode) != 0o600 or metadata.st_uid != os.geteuid()
+            ):
+                raise ObservationStoreError("observation reads require private user-owned files")
+            layout[path] = (
+                metadata.st_dev,
+                metadata.st_ino,
+                metadata.st_size,
+                metadata.st_mtime_ns,
+                metadata.st_ctime_ns,
+            )
+        return layout
+
+    @contextmanager
+    def _existing_read_connection(self, *, recover: bool = False) -> Generator[sqlite3.Connection]:
+        try:
+            layout = self._existing_read_layout()
+            with self.path.open("rb") as source:
+                header = source.read(20)
+            if header[:16] != b"SQLite format 3\x00" or header[18:20] != b"\x01\x01":
+                raise ObservationStoreError("observation reads require rollback-journal SQLite")
+            with closing(
+                sqlite3.connect(
+                    self.path.absolute().as_uri() + ("?mode=rw" if recover else "?mode=ro"),
+                    uri=True,
+                )
+            ) as connection:
+                connection.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, 2 * 1024 * 1024)
+                steps = 0
+
+                def bounded_work() -> int:
+                    nonlocal steps
+                    steps += 1
+                    return int(steps > 10_000)
+
+                connection.set_progress_handler(bounded_work, 1000)
+                connection.execute("PRAGMA query_only = ON")
+                connection.execute("BEGIN")
+                self._validate_schema(connection, _user_tables(connection))
+                yield connection
+            if not recover and self._existing_read_layout() != layout:
+                raise ObservationStoreError("observation database changed during read")
+        except FileNotFoundError:
+            raise
+        except (OSError, UnsafePathError):
+            raise ObservationStoreError(
+                "existing observation database is unavailable or unsafe"
+            ) from None
 
     def get(self, observation_id: str) -> Observation | None:
         """Resolve one durable reference without creating a missing evidence store."""

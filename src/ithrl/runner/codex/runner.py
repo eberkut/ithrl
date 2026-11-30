@@ -160,6 +160,29 @@ class CodexRunner:
     def validate_candidate(self, attempt: PreparedAttempt) -> None:
         """Check source-backed reconstruction without runtime or provider operations."""
 
+        self._materialize_candidate(attempt)
+
+    def candidate_materialization_digest(self, attempt: PreparedAttempt) -> str:
+        """Identify the reconstructed native inputs without starting Codex."""
+
+        materialized = self._materialize_candidate(attempt)
+        return content_digest(
+            {
+                "model": materialized.model,
+                "provider": materialized.provider,
+                "effort": materialized.effort,
+                "personality": materialized.personality,
+                "base_instructions": materialized.base_instructions,
+                "developer_instructions": materialized.developer_instructions,
+                "history": list(materialized.history),
+                "turn_input": {
+                    "items": list(materialized.turn_input.items),
+                    "checkpoint_continuation": materialized.turn_input.checkpoint_continuation,
+                },
+            }
+        )
+
+    def _materialize_candidate(self, attempt: PreparedAttempt) -> CodexMaterialization:
         try:
             if attempt.execution_plan.codex_replay != self._codex_replay:
                 raise CodexMaterializationError(
@@ -169,6 +192,7 @@ class CodexRunner:
             materialized = materialize_codex_attempt(attempt)
             _validate_materialized_identity(materialized, attempt)
             validate_codex_output_limit(materialized, self._configuration.tool_output_token_limit)
+            return materialized
         except CodexMaterializationError as error:
             changed = (
                 attempt.candidate.removed_context_ids or not attempt.candidate.mutation.is_empty

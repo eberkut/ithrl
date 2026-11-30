@@ -6,8 +6,9 @@ coverage or retain the entire original context. For `compare`, inspect the repor
 as described under [context comparison](#inspect-a-context-comparison).
 
 This page explains saved evidence, statistical claims, accounting and private inspection. For
-execution procedures, use [reduction](reduction.md), [fuzzing](fuzzing.md) or
-[comparison](comparison.md). All `inspect` commands below read evidence without provider calls.
+execution procedures, use [reduction](reduction.md), [fuzzing](fuzzing.md),
+[comparison](comparison.md) or [alternative contexts](alternatives.md). All `inspect` commands
+below read evidence without provider calls.
 
 ## Saved files
 
@@ -385,6 +386,27 @@ Strict and overload-only policies retain their own rules.
 Safety and cleanup checks do not prove that failures are independent of behavior. A timeout can
 select on response latency, which may relate to the answer. The conditional match rate therefore
 does not establish the unconditional match probability or execution reliability.
+
+## Inspect alternative contexts
+
+Use `ithrl inspect alternatives RUN --format json` for a canonical alternative run directory,
+or pass its private `CASE/results/RUN_ID.json` snapshot. `--member 1` and `--member 2` select fixed
+member slots; they do not select a new candidate. Inspection needs no observation database or
+harness. Native alternatives remain unqualified; the
+[alternative guide](alternatives.md) provides the provider-free workflow and preservation method.
+
+The report shows discovery and member counts, phase, conservative charges and recomputed
+preservation bounds. At `review`, selected contexts have calibration evidence but no final
+preservation claim. No member confirms until the complete selected family has eligible fresh
+confirmation and passing postselection calibration. `confirmed: false` with a bound is unresolved
+preservation; `confirmed: null` means the family conclusion is unavailable. Neither establishes a
+behavioral loss or licenses combining the members' removals.
+
+The parent snapshot contains private execution settings, source paths, edit descriptors and
+resolved observations. Keep it private even though the normal report omits that content.
+The canonical parent and child state remain necessary for
+[resume](alternatives.md#resume-and-retain-private-evidence); a copied result grants no execution
+authority.
 
 ## Budgets and resume
 

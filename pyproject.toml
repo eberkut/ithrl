@@ -47,7 +47,10 @@ ithrl = "ithrl.cli:app"
 
 [project.optional-dependencies]
 all = [
-    "ithrl[compare,fuzz]",
+    "ithrl[alternatives,compare,fuzz]",
+]
+alternatives = [
+    "scipy>=1.18",
 ]
 compare = [
     "scipy>=1.18",
@@ -129,6 +132,7 @@ include = [
   "/docs/reduction.md",
   "/docs/fuzzing.md",
   "/docs/comparison.md",
+  "/docs/alternatives.md",
   "/docs/results.md",
   "/docs/index.md",
   "/docs/cli.md",

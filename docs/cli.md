@@ -22,6 +22,7 @@ $ ithrl [OPTIONS] COMMAND [ARGS]...
 * `cost`: Estimate recorded or hypothetical token...
 * `extract`: Create a case from a saved session or...
 * `shrink`: Find a smaller context that preserves the...
+* `alternatives`: Discover alternative contexts, review...
 * `inspect`: Inspect saved sessions, cases and reports...
 * `prepare`: Prepare private experiment configurations...
 
@@ -206,6 +207,88 @@ $ ithrl shrink [OPTIONS] {CASE_OR_RESULT}
 Example: ithrl shrink .ithrl/case
 Resume:  ithrl shrink RESULT_DIRECTORY --resume
 
+## `ithrl alternatives`
+
+Discover alternative contexts, review calibration, then confirm a frozen family.
+
+**Usage**:
+
+```console
+$ ithrl alternatives [OPTIONS] COMMAND [ARGS]...
+```
+
+**Options**:
+
+* `--help`: Show this message and exit.
+
+**Commands**:
+
+* `discover`: Discover and calibrate a frozen family,...
+* `confirm`: Approve the reviewed frozen family and...
+* `resume`: Continue an interrupted authorized phase;...
+
+### `ithrl alternatives discover`
+
+Discover and calibrate a frozen family, then stop for inspection and review.
+
+**Usage**:
+
+```console
+$ ithrl alternatives discover [OPTIONS] {plan}
+```
+
+**Arguments**:
+
+* `plan`: Private plan directory from prepare alternatives.  [required]
+
+**Options**:
+
+* `--dry-run`: Validate recorded facts and show the budget without detection or creating a run.
+* `--acknowledge-model-execution`: Approve this command&#x27;s bounded native model execution.
+* `--observation-store <path>`: Private SQLite store outside protected inputs.
+* `--format <human|json>`: [default: human]
+* `--help`: Show this message and exit.
+
+### `ithrl alternatives confirm`
+
+Approve the reviewed frozen family and open its final confirmation once.
+
+**Usage**:
+
+```console
+$ ithrl alternatives confirm [OPTIONS] {run}
+```
+
+**Arguments**:
+
+* `run`: Canonical alternatives run directory.  [required]
+
+**Options**:
+
+* `--acknowledge-model-execution`: Approve opening this frozen family&#x27;s confirmation once.
+* `--format <human|json>`: [default: human]
+* `--help`: Show this message and exit.
+
+### `ithrl alternatives resume`
+
+Continue an interrupted authorized phase; never open confirmation at review.
+
+**Usage**:
+
+```console
+$ ithrl alternatives resume [OPTIONS] {run}
+```
+
+**Arguments**:
+
+* `run`: Canonical alternatives run directory.  [required]
+
+**Options**:
+
+* `--acknowledge-model-execution`: Approve continuation within the already authorized phase.
+* `--format <human|json>`: [default: human]
+* `--help`: Show this message and exit.
+
 ## `ithrl inspect`
 
 Inspect saved sessions, cases and reports without running a harness.
@@ -222,12 +305,33 @@ $ ithrl inspect [OPTIONS] COMMAND [ARGS]...
 
 **Commands**:
 
+* `alternatives`: Inspect published alternative evidence...
 * `costs`: Inspect a saved token-cost report.
 * `comparison`: Inspect a saved context comparison.
 * `tool`: List captured tool output fields or...
 * `reacquire`: Compare recorded operations and results...
 * `sections`: List editable prior-user fields and...
 * `retained`: Explain retained context and removal...
+
+### `ithrl inspect alternatives`
+
+Inspect published alternative evidence without a harness or observation database.
+
+**Usage**:
+
+```console
+$ ithrl inspect alternatives [OPTIONS] {run}
+```
+
+**Arguments**:
+
+* `run`: Canonical run directory or saved alternative result JSON.  [required]
+
+**Options**:
+
+* `--member <int range>`: Show frozen member 1 or 2.  [1&lt;=x&lt;=2]
+* `--format <human|json>`: [default: human]
+* `--help`: Show this message and exit.
 
 ### `ithrl inspect costs`
 
@@ -399,6 +503,7 @@ $ ithrl prepare [OPTIONS] COMMAND [ARGS]...
 
 * `shrink`: Generate a native reduction configuration...
 * `compare`: Prepare one source-bound ablation without...
+* `alternatives`: Prepare bounded alternative discovery...
 
 ### `ithrl prepare shrink`
 
@@ -476,4 +581,42 @@ $ ithrl prepare compare [OPTIONS] {case}
 * `--max-provider-calls <int range>`: [x&gt;=0]
 * `--max-wall-time <int range>`: Comparison wall allowance in seconds.  [x&gt;=1]
 * `--format <human|json>`: Human-readable or JSON output.  [default: human]
+* `--help`: Show this message and exit.
+
+### `ithrl prepare alternatives`
+
+Prepare bounded alternative discovery without detecting or starting a harness.
+
+Supply a saved comparison profile, or a receipt and its exact saved experiment.
+Required statistics and budgets have no implicit values. The full original remains
+unedited; an optional paragraph selection is frozen on candidate contexts only.
+
+**Usage**:
+
+```console
+$ ithrl prepare alternatives [OPTIONS] {case}
+```
+
+**Arguments**:
+
+* `case`: Immutable source case directory.  [required]
+
+**Options**:
+
+* `--output <path>`: New private immutable plan directory.  [required]
+* `--profile <path>`: Recorded comparison profile supplying execution facts.
+* `--preflight <path>`: Recorded native receipt; requires its exact saved experiment.
+* `--experiment <path>`: Exact resolved experiment associated with --preflight.
+* `--selection <path>`: Optional paragraph-only ContextSelection applied to candidates; grants no preservation credit.
+* `--settings <path>`: Optional reusable alternatives TOML; explicit options override it.
+* `--margin <float range>`: Maximum tolerated preservation loss.  [0&lt;=x&lt;=1]
+* `--alpha <float range>`: Whole-family error allocation; Kmax stays two.  [0&lt;=x&lt;=1]
+* `--original-samples <int range>`: Fresh original confirmation samples for each member.  [x&gt;=1]
+* `--candidate-samples <int range>`: Fresh candidate confirmation samples for each member.  [x&gt;=1]
+* `--seed <int range>`: [x&gt;=0]
+* `--freshness <int range>`: Frozen block freshness window in seconds.  [x&gt;=1]
+* `--max-provider-calls <int range>`: [x&gt;=0]
+* `--max-wall-time <int range>`: Entire family wall allowance in seconds.  [x&gt;=1]
+* `--inter-attempt-delay <int range>`: Global pacing in seconds; defaults to zero.  [x&gt;=0]
+* `--format <human|json>`: [default: human]
 * `--help`: Show this message and exit.

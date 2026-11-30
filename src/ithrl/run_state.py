@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Protocol
 
 from filelock import Timeout
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
@@ -22,7 +22,8 @@ from ithrl.case.filesystem import read_safe_bytes
 from ithrl.comparison.contracts import ComparisonProgress
 from ithrl.context import content_digest
 from ithrl.execution import MAX_PROVIDER_CALLS_PER_ATTEMPT
-from ithrl.experiment import SampledComparisonPlan
+from ithrl.execution.budget import SamplingAttemptCost
+from ithrl.experiment import SampledComparisonPlan, SampledFamilyCollectionPlan
 from ithrl.fuzz.progress import FuzzCampaignProgress
 from ithrl.observations import (
     Observation,
@@ -382,6 +383,7 @@ class SampledRunState(_SampledStateContract):
     selection: SampledFinalSelection | None = None
     fuzz_progress: FuzzCampaignProgress | None = Field(default=None, repr=False)
     comparison_progress: ComparisonProgress | None = Field(default=None, repr=False)
+    family_collection: SampledFamilyCollectionPlan | None = Field(default=None, repr=False)
 
     @field_validator("started_at")
     @classmethod
@@ -393,7 +395,12 @@ class SampledRunState(_SampledStateContract):
         if (
             sum(
                 item is not None
-                for item in (self.fuzz_progress, self.comparison_progress, self.checkpoint)
+                for item in (
+                    self.fuzz_progress,
+                    self.comparison_progress,
+                    self.checkpoint,
+                    self.family_collection,
+                )
             )
             > 1
         ):
@@ -403,7 +410,50 @@ class SampledRunState(_SampledStateContract):
         self._validate_pending_dispatch(references)
         self._validate_final_selection(confirmations)
         self._validate_comparison_history()
+        self._validate_family_history()
         return self
+
+    def _validate_family_history(self) -> None:
+        family_blocks = tuple(
+            block
+            for block in self.blocks
+            if isinstance(block.plan.procedure, SampledFamilyCollectionPlan)
+        )
+        family = self.family_collection
+        if family is None:
+            if family_blocks:
+                raise ValueError("family blocks require their owning collection procedure")
+            return
+        if (
+            self.calibration_observation_ids
+            or len(self.approvals) != 1
+            or len(family_blocks) != len(self.blocks)
+            or family.digest != self.original_identity.algorithm_digest
+        ):
+            raise ValueError("family collection differs from its frozen run authority")
+        roles = tuple(block.plan.role for block in self.blocks)
+        if family.mode == "member":
+            if roles != ("calibration", "confirmation")[: len(roles)]:
+                raise ValueError("a family member permits calibration then one confirmation")
+            if self.blocks and any(
+                block.plan.candidate_digest != self.blocks[0].plan.candidate_digest
+                for block in self.blocks
+            ):
+                raise ValueError("a family member must preserve its selected candidate")
+            if "confirmation" in roles and self.selection is None:
+                raise ValueError("family confirmation requires its parent's frozen selection")
+        elif roles and (
+            roles[0] != "calibration" or roles[1:] != ("discovery",) * (len(roles) - 1)
+        ):
+            raise ValueError("family discovery requires initial calibration then exploration")
+        if family.mode == "discovery" and (len(self.blocks) > 9 or self.selection is not None):
+            raise ValueError("family discovery cannot exceed eight screens or select a holdout")
+        if any(block.plan.procedure != family for block in self.blocks):
+            raise ValueError("family blocks must preserve their owning collection procedure")
+        if any(
+            block.plan.original_identity != block.plan.candidate_identity for block in self.blocks
+        ):
+            raise ValueError("family collection arms require one exact execution identity")
 
     def _validate_comparison_history(self) -> None:
         comparison = self.comparison_progress
@@ -521,7 +571,20 @@ class SampledRunState(_SampledStateContract):
                 holdout_id[:16], 16
             ):
                 raise ValueError("confirmation must use the single frozen run holdout")
-            if self.comparison_progress is not None:
+            if self.family_collection is not None:
+                family = self.family_collection
+                if (
+                    family.mode != "member"
+                    or plan.procedure != family
+                    or plan.original_identity != self.original_identity
+                    or plan.candidate_identity != self.original_identity
+                    or plan.original_candidate_digest != self.original_candidate_digest
+                    or plan.selected_at != selection.selected_at
+                    or not self.blocks
+                    or plan.candidate_digest != self.blocks[0].plan.candidate_digest
+                ):
+                    raise ValueError("confirmation must bind the selected family member")
+            elif self.comparison_progress is not None:
                 comparison = self.comparison_progress
                 binding = comparison.binding
                 if (
@@ -620,6 +683,38 @@ class _SampledRunSnapshot:
     usage: SampledRunUsage
 
 
+class FamilyCollectionAuthority(Protocol):
+    """Trusted parent authority held across child collection; data alone grants no dispatch."""
+
+    def validate(
+        self,
+        *,
+        state_file: SampledRunStateFile,
+        store: ObservationStore,
+        plan: SamplingBlockPlan,
+        now: datetime,
+    ) -> None: ...
+
+    def admit(
+        self,
+        *,
+        state_file: SampledRunStateFile,
+        store: ObservationStore,
+        plan: SamplingBlockPlan,
+        now: datetime,
+        remaining_attempts: int,
+        attempt_cost: SamplingAttemptCost,
+    ) -> str | None:
+        """Validate the current binding and admit one complete remaining block.
+
+        Repeat all authority checks at each call, including after pacing. The
+        collector invokes this atomically without a separate validation read.
+        """
+        ...
+
+    def pacing_delay(self, *, now: datetime) -> float: ...
+
+
 class SampledRunStateFile:
     """Owned, atomic sampled progress; authoritative observations are never replayed."""
 
@@ -642,6 +737,7 @@ class SampledRunStateFile:
         approval: SamplingBudgetApproval,
         calibration_observation_ids: tuple[str, ...] = (),
         comparison_progress: ComparisonProgress | None = None,
+        family_collection: SampledFamilyCollectionPlan | None = None,
     ) -> SampledRunStateFile:
         try:
             state = SampledRunState(
@@ -655,6 +751,7 @@ class SampledRunStateFile:
                 approvals=(approval,),
                 calibration_observation_ids=calibration_observation_ids,
                 comparison_progress=comparison_progress,
+                family_collection=family_collection,
             )
         except ValidationError as error:
             raise RunStateError("invalid sampled run initialization") from error
@@ -822,7 +919,11 @@ class SampledRunStateFile:
             offset = end
         blocks = tuple(hydrated)
         if blocks and blocks[-1].plan.selected_at is not None:
-            selected_at = blocks[-1].plan.selected_at
+            selected_at = (
+                blocks[-1].plan.frozen_at
+                if state.family_collection is not None
+                else blocks[-1].plan.selected_at
+            )
             if any(
                 attempt.observation.recorded_at > selected_at
                 for block in blocks[:-1]
@@ -880,6 +981,7 @@ class SampledRunStateFile:
             state.selection is not None
             and state.fuzz_progress is None
             and state.comparison_progress is None
+            and state.family_collection is None
         ):
             selection = state.selection
             search = tuple(block for block in blocks if block.plan.role == "search")
@@ -1225,6 +1327,8 @@ class SampledRunStateFile:
         self, store: ObservationStore, approval: SamplingBudgetApproval
     ) -> SampledRunState:
         current = self.load(store)
+        if current.family_collection is not None:
+            raise RunStateError("family collection allocations cannot be extended")
         return self._publish(current, store, approvals=(*current.approvals, approval))
 
     def save_checkpoint(
@@ -1307,6 +1411,34 @@ class SampledRunStateFile:
         ):
             raise RunStateError("comparison selection requires completed, reconciled calibration")
         return self._publish(current, store, comparison_progress=progress, selection=selection)
+
+    def select_family_candidate(
+        self,
+        store: ObservationStore,
+        selection: SampledFinalSelection,
+        *,
+        authority: FamilyCollectionAuthority,
+        now: datetime,
+    ) -> SampledRunState:
+        """Bind a parent's committed holdout after complete reconciled member calibration."""
+
+        current = self.load(store)
+        family = current.family_collection
+        if (
+            family is None
+            or family.mode != "member"
+            or current.selection is not None
+            or current.pending is not None
+            or len(current.blocks) != 1
+            or current.blocks[0].plan.role != "calibration"
+            or not current.blocks[0].archived
+        ):
+            raise RunStateError("family selection requires reconciled member calibration")
+        calibration = self.evidence(store)[0]
+        if not calibration.complete or not calibration.eligible:
+            raise RunStateError("family selection requires complete eligible calibration")
+        authority.validate(state_file=self, store=store, plan=selection.plan, now=now)
+        return self._publish(current, store, selection=selection)
 
     def select_candidate(
         self, store: ObservationStore, selection: SampledFinalSelection

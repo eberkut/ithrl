@@ -388,6 +388,19 @@ class CandidateAdmission(Protocol):
     def validate_candidate(self, attempt: PreparedAttempt) -> None: ...
 
 
+@runtime_checkable
+class CandidateMaterialization(Protocol):
+    """Optional pure identity of the inputs reconstructed for a native runner.
+
+    Implementations obey ``CandidateAdmission`` refusal and purity requirements.
+    This hook includes that admission; callers need not invoke both hooks.
+    Equality establishes reconstructed-input identity, not native delivery or
+    qualification of the runner.
+    """
+
+    def candidate_materialization_digest(self, attempt: PreparedAttempt) -> str: ...
+
+
 def prepare_candidate(
     evidence: CaseEvidence,
     execution_plan: ResolvedExecutionPlan,

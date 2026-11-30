@@ -18,7 +18,7 @@ from ithrl.comparison.contracts import (
     comparison_implementation_digest,
 )
 from ithrl.context import content_digest
-from ithrl.execution import CapabilityProfile, ExecutionPlanMetadata, ResolvedExecutionPlan
+from ithrl.execution import ExecutionPlanMetadata, ResolvedExecutionPlan
 from ithrl.execution.budget import (
     SamplingAttemptCost,
     sampling_attempt_cost,
@@ -44,14 +44,10 @@ from ithrl.run_state import (
 from ithrl.runner import (
     Candidate,
     PreparedAttempt,
-    ProviderAcceptanceState,
-    Runner,
-    RunnerError,
-    RunnerErrorCode,
-    RunResult,
     prepare_candidate,
 )
 from ithrl.runner.contracts import CandidateAdmission
+from ithrl.runner.model_identity import FixedModelRunner
 from ithrl.sampling import _collect_sampling_block_owned
 from ithrl.statistics import (
     BinomialSample,
@@ -105,52 +101,6 @@ def comparison_evidence_refusal(
         + attempts * 64 * 1024
     )
     return "comparison-evidence-capacity" if bound > MAX_COMPARISON_RESULT_BYTES else None
-
-
-@dataclass(frozen=True, slots=True)
-class _ComparisonRunner:
-    """Require the same reported model before a comparison receives sample credit."""
-
-    runner: Runner
-
-    @property
-    def fingerprint(self) -> str:
-        return self.runner.fingerprint
-
-    @property
-    def capability_profile(self) -> CapabilityProfile:
-        return self.runner.capability_profile
-
-    async def run(
-        self, attempt: PreparedAttempt, *, runtime_deadline: float | None = None
-    ) -> RunResult:
-        result = await self.runner.run(attempt, runtime_deadline=runtime_deadline)
-        requested = attempt.execution_plan.model_requested
-        if (
-            requested is not None
-            and result.model_returned is not None
-            and result.model_returned != requested
-        ):
-            raise RunnerError(
-                RunnerErrorCode.CONTRACT,
-                "comparison reported model differs from its requested model",
-                reason_code="model-mismatch",
-                provider_acceptance_state=(
-                    ProviderAcceptanceState.ACCEPTED
-                    if result.accounting.provider_calls_started
-                    else ProviderAcceptanceState.NOT_STARTED
-                ),
-                model_requested=requested,
-                model_returned=result.model_returned,
-                provider=result.provider,
-                endpoint=result.endpoint,
-                service_tier=result.service_tier,
-                usage=result.usage,
-                accounting=result.accounting,
-                native_output=result.native_output,
-                effective_policy_digest=result.effective_policy_digest,
-            )
-        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -649,7 +599,7 @@ async def run_comparison(
     prepared, binding = admission.prepared, admission.binding
     cost = sampling_attempt_cost(prepared.runner.capability_profile, prepared.resource_limits)
     bounds = comparison_budget_bounds(configuration, cost)
-    collection_prepared = replace(prepared, runner=_ComparisonRunner(prepared.runner))
+    collection_prepared = replace(prepared, runner=FixedModelRunner(prepared.runner))
     with state_file.acquire_lock(store):
         while True:
             state, _, blocks = state_file._read_validated(store)

@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from math import isfinite
 from typing import TYPE_CHECKING
 
 from ithrl.case import CaseEvidence
@@ -19,6 +20,7 @@ from ithrl.experiment import (
     SampledChangePlan,
     SampledComparisonPlan,
     SampledExperimentDefinition,
+    SampledFamilyCollectionPlan,
 )
 from ithrl.measurement import RunnerExecutionError, observe_once
 from ithrl.mutation import MutationError, TextMutation
@@ -32,6 +34,7 @@ from ithrl.observations import (
     SamplingBlockPlan,
 )
 from ithrl.run_state import (
+    FamilyCollectionAuthority,
     SampledRunState,
     SampledRunStateFile,
     SampledRunUsage,
@@ -63,6 +66,15 @@ def _now() -> datetime:
 
 
 def _validate_sampling_mutation(mutation: TextMutation | None, plan: SamplingBlockPlan) -> None:
+    if isinstance(plan.procedure, SampledFamilyCollectionPlan):
+        actual = (
+            TextMutation()
+            if mutation is None
+            else TextMutation.model_validate(mutation.model_dump())
+        )
+        if actual != plan.procedure.background:
+            raise MutationError("family candidate mutation differs from its frozen background")
+        return
     if isinstance(plan.procedure, SampledComparisonPlan):
         if mutation is not None:
             raise MutationError("comparison mutations belong to the frozen context selections")
@@ -126,6 +138,7 @@ async def collect_sampling_block(
     verify_independence: Callable[[Observation], str | None] | None = None,
     mutation: TextMutation | None = None,
     on_progress: Callable[[SamplingBlockEvidence], None] | None = None,
+    family_authority: FamilyCollectionAuthority | None = None,
 ) -> SamplingCollectionResult:
     """Admit a complete bounded block, collect serially, or retain an auditable refusal.
 
@@ -159,6 +172,7 @@ async def collect_sampling_block(
             verify_independence=verify_independence,
             mutation=mutation,
             on_progress=on_progress,
+            family_authority=family_authority,
         )
 
 
@@ -175,11 +189,19 @@ async def _collect_sampling_block_owned(
     verify_independence: Callable[[Observation], str | None] | None = None,
     mutation: TextMutation | None = None,
     on_progress: Callable[[SamplingBlockEvidence], None] | None = None,
+    family_authority: FamilyCollectionAuthority | None = None,
 ) -> SamplingCollectionResult:
     """Collect while the caller owns run/store locks across the composed search."""
 
     _validate_sampling_mutation(mutation, plan)
     state_file._require_lock(store)
+    family = isinstance(plan.procedure, SampledFamilyCollectionPlan)
+    if family:
+        if family_authority is None:
+            raise ValueError("family collection requires its locked parent authority")
+        family_authority.validate(state_file=state_file, store=store, plan=plan, now=clock())
+    elif family_authority is not None:
+        raise ValueError("parent family authority requires a family collection procedure")
     if isinstance(plan.procedure, SampledComparisonPlan):
         if removed_context_ids:
             raise ValueError("comparison removals belong to the frozen context selections")
@@ -205,6 +227,8 @@ async def _collect_sampling_block_owned(
     _validate_inputs(evidence, plan, inputs)
     cost = sampling_attempt_cost(original.runner.capability_profile, original.resource_limits)
     state = state_file.load(store)
+    if family and state.family_collection != plan.procedure:
+        raise ValueError("family block differs from its bound child procedure")
     if (
         state.original_identity != plan.original_identity
         or state.original_candidate_digest != plan.original_candidate_digest
@@ -261,6 +285,17 @@ async def _collect_sampling_block_owned(
         snapshot = state_file.snapshot(store, now=now)
         usage = snapshot.usage
         reason = block.eligibility_refusal
+        if family and block.complete and reason is None:
+            completed_at = block.attempts[-1].observation.recorded_at
+            if now < completed_at:
+                reason = "clock-precedes-progress"
+            elif (
+                completed_at - state.started_at
+            ).total_seconds() > state.allowance.max_wall_time_seconds:
+                reason = "wall-time-exhausted"
+            # Recorded completion survives a delayed restart. Its observation
+            # timestamps establish freshness; no further dispatch is admitted.
+            return SamplingCollectionResult(block, usage, reason)
         if reason is None and not plan.frozen_at <= now < plan.expires_at:
             reason = "freshness-expired"
         if reason is None and block.attempts and now < block.attempts[-1].observation.recorded_at:
@@ -283,6 +318,17 @@ async def _collect_sampling_block_owned(
             if block.counts_for(arm).valid < plan.targets_for(arm).required_valid
         }
         remaining = sum(arm in unfinished for arm in plan.schedule[position:])
+        if family_authority is not None:
+            reason = family_authority.admit(
+                state_file=state_file,
+                store=store,
+                plan=plan,
+                now=now,
+                remaining_attempts=remaining,
+                attempt_cost=cost,
+            )
+            if reason is not None:
+                return SamplingCollectionResult(block, usage, reason)
         reason = _budget_reason(state, plan, usage, remaining, cost, active)
         if reason is not None:
             return SamplingCollectionResult(block, usage, reason)
@@ -299,6 +345,11 @@ async def _collect_sampling_block_owned(
         ):
             return SamplingCollectionResult(block, usage, "unsafe-prior-attempt")
         delay = sampling_pacing_delay(state, store, clock())
+        if family_authority is not None:
+            parent_delay = family_authority.pacing_delay(now=clock())
+            if not isfinite(parent_delay) or parent_delay < 0:
+                raise ValueError("family pacing delay must be finite nonnegative seconds")
+            delay = max(delay, parent_delay)
         if delay:
             # Wait before publishing any reservation. Cancellation leaves no dispatch to replay.
             snapshot = None
@@ -318,6 +369,17 @@ async def _collect_sampling_block_owned(
             )
         )
         snapshot = None
+        if family_authority is not None:
+            reason = family_authority.admit(
+                state_file=state_file,
+                store=store,
+                plan=plan,
+                now=reserved_at,
+                remaining_attempts=remaining,
+                attempt_cost=cost,
+            )
+            if reason is not None:
+                return SamplingCollectionResult(block, refreshed, reason)
         reason = _budget_reason(state, plan, refreshed, remaining, cost, active)
         if reason is not None:
             return SamplingCollectionResult(block, refreshed, reason)
@@ -391,6 +453,8 @@ def _validate_inputs(
             or (
                 identity.algorithm_digest != plan.procedure.comparison_digest
                 if isinstance(plan.procedure, SampledComparisonPlan)
+                else identity.algorithm_digest != plan.procedure.digest
+                if isinstance(plan.procedure, SampledFamilyCollectionPlan)
                 else identity.algorithm_digest != plan.procedure.campaign_digest
                 if isinstance(plan.procedure, SampledChangePlan)
                 else prepared.experiment.reduction != plan.procedure
@@ -400,7 +464,10 @@ def _validate_inputs(
             or (
                 profile.deterministic
                 and not (
-                    isinstance(plan.procedure, (SampledChangePlan, SampledComparisonPlan))
+                    isinstance(
+                        plan.procedure,
+                        (SampledChangePlan, SampledComparisonPlan, SampledFamilyCollectionPlan),
+                    )
                     and profile.runner_type == "fake"
                     and profile.provider_transport == "forbidden"
                     and profile.provider_calls_per_attempt == 0
@@ -461,6 +528,22 @@ def _budget_reason(
     )
     if freshness_refusal is not None:
         return freshness_refusal
+    if isinstance(plan.procedure, SampledFamilyCollectionPlan):
+        # The parent reserves all future phases and other slots. This child's
+        # administrative ceiling still bounds the current complete block.
+        allowance = state.allowance
+        if (
+            usage.charged_provider_calls + remaining * cost.provider_calls
+            > allowance.max_provider_calls
+        ):
+            return "provider-call-budget"
+        if (
+            usage.wall_time_seconds
+            + remaining * (cost.runner_seconds + allowance.inter_attempt_delay_seconds)
+            > allowance.max_wall_time_seconds
+        ):
+            return "wall-time-budget"
+        return None
     confirmation = plan.procedure.confirmation
     return sampling_budget_refusal(
         allowance=state.allowance,

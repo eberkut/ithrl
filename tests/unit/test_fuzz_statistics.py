@@ -41,13 +41,14 @@ def test_confirmation_refuses_invalid_effects_and_sample_targets(
 
 
 @pytest.mark.parametrize("bound", [float("nan"), float("inf"), -0.1, 1.1])
+@pytest.mark.parametrize("solver", ["betaincinv", "betainccinv"])
 def test_confirmation_refuses_invalid_numerical_bounds(
-    monkeypatch: pytest.MonkeyPatch, bound: float
+    monkeypatch: pytest.MonkeyPatch, bound: float, solver: str
 ) -> None:
     def invalid_bound(*_args: object) -> float:
         return bound
 
-    monkeypatch.setattr("scipy.special.betaincinv", invalid_bound)
+    monkeypatch.setattr(f"scipy.special.{solver}", invalid_bound)
     with pytest.raises(ValueError, match="invalid probability bounds"):
         confirm_change(
             BinomialSample(1, 1),

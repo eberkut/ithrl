@@ -1,6 +1,6 @@
 ---
 name: ithrl
-description: Install and try ithrl, inspect saved coding-agent sessions, or test how context affects a chosen response or tool request. Use for context reduction, explicit-context repair or degradation comparisons, prior-user text appends, compaction inspection, result interpretation and token cost estimates.
+description: Install and try ithrl, inspect saved coding-agent sessions, or test how context affects a chosen response or tool request. Use for context reduction, explicit-context repair or degradation comparisons, bounded alternative contexts, prior-user text appends, compaction inspection, result interpretation and token cost estimates.
 license: Apache-2.0
 ---
 
@@ -26,12 +26,14 @@ development builds. The agent using this skill need not be the harness that prod
 | Can a text append decrease the selected behavior's match rate? | Extract a case, then configure fuzzing |
 | Does removing this context degrade the selected behavior? | Extract a case, then use `ithrl prepare compare` |
 | Does another declared context change improve or degrade the behavior? | Extract a case, then configure `ithrl compare` |
+| Which structurally distinct contexts preserve the behavior? | Check qualification, then use `ithrl prepare alternatives` |
 | What reference-price estimate follows from recorded token counts? | `ithrl cost --help` |
 
 Read the relevant section of [workflow references](references/workflows.md) for the selected task.
 Passive inspection, extraction, preparation and cost reporting make no provider calls. Native
 preflight can start bounded, network-denied harness probes. Native calibration,
 reduction, fuzzing and comparison consume provider quota.
+Alternative discovery currently has provider-free validation only; native support is unqualified.
 
 ## Prepare and execute
 
@@ -86,6 +88,11 @@ Operational errors are not behavioral losses. Interpret each workflow's evidence
   ablation is conditional on that baseline's existing omissions and edits. Keep a recorded
   preserving reproducer distinct from a structural proposal; neither supplies fresh sample credit.
   Failed calibration or inconclusive confirmation does not establish irrelevance or redundancy.
+- Alternatives use bounded whole-record discovery, frozen selection and a separate confirmation
+  for every member against its own fresh original samples. Stop discovery at calibration review;
+  only an explicit `confirm` opens final collection. Do not report any member as confirmed until
+  the complete eligible family is available. Structural distinctness establishes neither semantic
+  diversity nor minimality, and separate preserving removals cannot be combined without a new test.
 - Passive inspection reports captured fields and their completeness, without establishing current
   resource state or compaction's causal effects.
 - Costs report the priced scope and missing usage or rate coverage. Byte reduction is not token or

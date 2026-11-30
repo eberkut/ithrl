@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
+import errno
 import os
 import stat
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -252,6 +255,31 @@ def file_signature(metadata: os.stat_result) -> FileSignature:
 
 def atomic_write(path: Path, content: str) -> PublishedFile:
     return atomic_write_bytes(path, content.encode("utf-8"))
+
+
+def rename_noreplace(staging: Path, destination: Path) -> None:
+    """Atomically rename a staged file or directory, refusing every existing leaf.
+
+    Callers own staging, path/privacy validation and durability. Unsupported hosts
+    refuse rather than falling back to an existence check followed by replacement.
+    """
+
+    if os.name != "posix" or sys.platform != "linux":
+        raise NotImplementedError("atomic no-replace publication is unsupported")
+    try:
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+    except (AttributeError, OSError):
+        raise NotImplementedError("atomic no-replace publication is unsupported") from None
+    rename.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+    rename.restype = ctypes.c_int
+    # Linux AT_FDCWD and RENAME_NOREPLACE put the absence check in the rename itself.
+    if rename(-100, os.fsencode(staging), -100, os.fsencode(destination), 1) != 0:
+        code = ctypes.get_errno()
+        if code == errno.EEXIST:
+            raise FileExistsError(code, os.strerror(code))
+        if code in {errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP}:
+            raise NotImplementedError("atomic no-replace publication is unsupported")
+        raise OSError(code, os.strerror(code))
 
 
 def atomic_write_bytes(path: Path, content: bytes) -> PublishedFile:

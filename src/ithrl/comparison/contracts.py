@@ -260,6 +260,8 @@ def comparison_implementation_digest() -> str:
                 "statistics.py",
                 "mutation.py",
                 "tool_output_text.py",
+                "runner/model_identity.py",
+                "case/filesystem.py",
             )
         },
     }

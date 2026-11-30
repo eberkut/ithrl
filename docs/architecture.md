@@ -12,7 +12,8 @@ its configuration and `shrink` to run it; `fuzz` tests mutations and `compare` t
 effect between two source-bound contexts. `prepare compare` authors an ablation pair offline from
 recorded facts. `inspect` reads saved results, source-bound fields or recorded compaction evidence
 without starting a runner or opening an observation store. Execution procedures belong in
-[native runs](native-runs.md) and [comparison](comparison.md); qualification evidence belongs in
+[native runs](native-runs.md), [comparison](comparison.md) and
+[alternative contexts](alternatives.md); qualification evidence belongs in
 [measurements](measurements.md) and the [comparison study](research/comparative-debugging.md);
 [results](results.md) explains report interpretation.
 
@@ -90,8 +91,9 @@ disclosed declarations and their binding to private inputs without possessing th
 full-plan hash alone would leave the disclosed subset unverifiable.
 
 `sampled_run_metadata.py` persists required `execution_metadata`, including per-attempt resource
-limits, and verifies its digest against the original observation identity. Sampled snapshots
-retain no full execution plan. `results/inspection.py` validates this binding offline;
+limits, and verifies its digest against the original observation identity. Reduction, fuzzing and
+comparison snapshots retain no full execution plan; alternative profiles retain it privately.
+`results/inspection.py` validates this binding offline;
 `inspection.py` reports the metadata and bounded coverage of recorded effective-policy digests.
 Declared policy and recorded attempt evidence remain separate, with interpretation in
 [results](results.md#interpret-plan-and-policy-evidence).
@@ -284,6 +286,40 @@ or starting a runner. Supplying the case additionally re-derives source partitio
 [ADR 0006](decisions/0006-explicit-context-comparison.md) records the decision; the
 [comparison guide](comparison.md) owns configuration and recovery procedures.
 
+### Alternative context families
+
+`alternatives/` owns bounded whole-record discovery, selection of up to two structurally
+incomparable contexts, postselection calibration and family preservation inference. The immutable
+original stays unedited. An optional paragraph background stays fixed on candidate contexts,
+including discovery, and does not seed a reduced starting partition.
+
+The parent commits creation intents for one discovery child and each selected member. Each child
+has an exact family-bound collection procedure and retains authoritative observations, dispatch
+reservations and conservative charges in the existing sampled state and store. The parent owns
+the single global clock, budget, pacing and confirmation gate; shared collection asks that parent
+authority before dispatch. Child collection establishes no reduction or comparison verdict.
+
+Discovery calibrates the original, performs at most eight three-per-arm exploratory screens and
+counts pure refusals against its structural proposal ceiling. It freezes the selected contexts
+before collecting fresh postselection calibration. Successful calibration stops for review.
+Explicit confirmation commits all member holdout plans before final dispatch; resume cannot open
+that gate at review. Every member receives distinct fresh original observations. Completed
+confirmation cannot restart search or change the selected family.
+
+`alternatives/inference.py` applies exact one-sided Clopper–Pearson preservation bounds with
+`alpha / (2 * Kmax)` per bound and fixed `Kmax=2`. `alternatives/results.py` binds resolved child
+blocks to their persisted references, verifies family and source identities, recomputes the
+calibration review digest and withholds all member conclusions until the complete eligible family
+is available. Its private result snapshot supports offline interpretation without SQLite or a
+harness. Snapshot updates preserve recorded history; child state remains authoritative for resume.
+
+Native runners expose an optional pure materialization digest through `runner/contracts.py`.
+It hashes the harness-owned reconstructed inputs and detects aliases that different context
+partitions would otherwise conceal. This identity proves neither native delivery nor behavioral
+qualification. The [alternative guide](alternatives.md) distinguishes provider-free validation
+from unqualified native execution; the [design study](research/alternatives-and-interactions.md)
+owns the method and cost rationale.
+
 ## Source-bound tool output text
 
 `tool_output_text.py` defines metadata-only native text fields and `remove-tool-output-text-span`.
@@ -442,11 +478,11 @@ Python module names are not public API commitments.
 | `behavior.py`, `experiment.py` | Structural targets and frozen deterministic/sampled experimental definitions |
 | `preparation.py`, `cli/preparation.py` | Recorded preflight receipts, offline settings binding and private experiment publication |
 | `execution/contracts.py`, `execution/preflight.py`, `execution/budget.py` | Capabilities, policy, resolved plans, refusal and admission arithmetic |
-| `runner/contracts.py`, `runner/registry.py`, `runner/validation.py`, `runner/evidence.py` | Candidate/attempt contracts, runner selection and returned-evidence validation |
+| `runner/contracts.py`, `runner/registry.py`, `runner/validation.py`, `runner/evidence.py`, `runner/model_identity.py` | Candidate/attempt contracts, runner selection, returned-evidence validation and fixed-model collection |
 | `runner/codex/`, `runner/copilot/` | Native capability detection, configuration, materialization, isolation, policy and protocol |
 | `runner/runtime/` | Shared bounded process, state, protection and output lifecycle |
 | `runner/fake.py`, `synthetic.py` | Provider-free deterministic runner and bundled example |
-| `measurement.py`, `calibration.py`, `observations.py` | One-attempt measurement, calibration and append-only SQLite observation/block evidence |
+| `measurement.py`, `calibration.py`, `observations.py` | One-attempt measurement, calibration, append-only SQLite evidence, read-only store validation and bound journal recovery |
 | `costs.py`, `cost_reporting.py`, `cli/cost.py` | Offline token-price equivalents, usage/rate provenance and self-contained cost reports |
 | `grading/` | Bound Python repair tasks, isolated patch application and test grading; no native action execution |
 | `sampling.py`, `run_state.py` | Shared frozen-block collection, private run state, reservations, reconciliation and accounting |
@@ -460,6 +496,9 @@ Python module names are not public API commitments.
 | `comparison/contracts.py`, `comparison/engine.py`, `comparison/results.py` | Explicit source-bound selections, two-arm calibration, directed confirmation and offline result validation over shared sampled state |
 | `comparison/preparation.py`, `cli/comparison_preparation.py` | Offline ablation authoring, recorded-source compatibility, private bundle publication and draft checks against current admission |
 | `cli/compare.py`, `cli/comparison_output.py`, `cli/comparison_session.py` | Comparison preflight, consent, progress, private sessions, recovery and content-safe reports |
+| `alternatives/contracts.py`, `alternatives/preparation.py`, `alternatives/search.py`, `alternatives/inference.py` | Frozen alternative profiles, pure source binding, bounded structural discovery and exact family-adjusted preservation |
+| `alternatives/storage.py`, `alternatives/authority.py`, `alternatives/engine.py`, `alternatives/results.py` | Parent authority, durable child intents, shared budget/pacing, staged collection and offline family evidence |
+| `cli/alternatives.py` | Offline alternative preparation, explicit discovery/review/confirmation, resume and content-safe inspection |
 | `workflow.py`, `results/` | Application phase composition and validated result models, summaries and snapshots |
 | `inspection.py`, `results/inspection.py`, `cli/inspect.py` | Offline result/case binding, retained-context interpretation, source section catalogs and CLI presentation |
 | `reacquisition.py`, `adapters/reacquisition.py`, `adapters/codex/reacquisition.py`, `adapters/copilot/reacquisition.py` | Passive compaction projections, exact adjacent-epoch matching and bounded reports |

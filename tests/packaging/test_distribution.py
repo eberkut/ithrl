@@ -4,11 +4,13 @@ import json
 import os
 import shlex
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tarfile
 import tomllib
 import zipfile
+from contextlib import closing
 from datetime import UTC, datetime
 from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
@@ -39,6 +41,15 @@ RUNTIME_MODULES = frozenset(
         PurePosixPath("ithrl/adapters/discovery.py"),
         PurePosixPath("ithrl/adapters/registry.py"),
         PurePosixPath("ithrl/adapters/reacquisition.py"),
+        PurePosixPath("ithrl/alternatives/__init__.py"),
+        PurePosixPath("ithrl/alternatives/authority.py"),
+        PurePosixPath("ithrl/alternatives/contracts.py"),
+        PurePosixPath("ithrl/alternatives/engine.py"),
+        PurePosixPath("ithrl/alternatives/inference.py"),
+        PurePosixPath("ithrl/alternatives/preparation.py"),
+        PurePosixPath("ithrl/alternatives/results.py"),
+        PurePosixPath("ithrl/alternatives/search.py"),
+        PurePosixPath("ithrl/alternatives/storage.py"),
         PurePosixPath("ithrl/behavior.py"),
         PurePosixPath("ithrl/calibration.py"),
         PurePosixPath("ithrl/case/__init__.py"),
@@ -50,6 +61,7 @@ RUNTIME_MODULES = frozenset(
         PurePosixPath("ithrl/case/source_storage.py"),
         PurePosixPath("ithrl/case/storage.py"),
         PurePosixPath("ithrl/cli/__init__.py"),
+        PurePosixPath("ithrl/cli/alternatives.py"),
         PurePosixPath("ithrl/cli/compare.py"),
         PurePosixPath("ithrl/cli/comparison_output.py"),
         PurePosixPath("ithrl/cli/comparison_preparation.py"),
@@ -126,6 +138,7 @@ RUNTIME_MODULES = frozenset(
         PurePosixPath("ithrl/tool_output_text.py"),
         PurePosixPath("ithrl/runner/__init__.py"),
         PurePosixPath("ithrl/runner/contracts.py"),
+        PurePosixPath("ithrl/runner/model_identity.py"),
         PurePosixPath("ithrl/runner/codex/__init__.py"),
         PurePosixPath("ithrl/runner/codex/capability.py"),
         PurePosixPath("ithrl/runner/codex/configuration.py"),
@@ -190,6 +203,7 @@ PUBLIC_DOCS = frozenset(
         "reduction.md",
         "fuzzing.md",
         "comparison.md",
+        "alternatives.md",
         "results.md",
         "cli.md",
         "troubleshooting.md",
@@ -1140,6 +1154,327 @@ attempt_timeout_seconds = 1
     assert inspected["status"] == collected["status"]
     assert inspected["usage"] == collected["usage"]
     _assert_installed_tool_output_text(python, executable, runtime, child_environment)
+
+
+@pytest.mark.parametrize(("origin", "extra"), [("wheel", "alternatives"), ("sdist", "all")])
+def test_installed_alternatives_discovers_reviews_confirms_and_inspects(
+    distributions: tuple[Path, Path], tmp_path: Path, origin: str, extra: str
+) -> None:
+    """Exercise both artifact paths and numerical extras with two complete fake runs."""
+
+    wheel, sdist = distributions
+    expected_version = _wheel_version(wheel)
+    if origin == "sdist":
+        wheel = _rebuild_wheel(sdist, tmp_path)
+        assert _wheel_version(wheel) == expected_version
+    environment = tmp_path / "alternatives-environment"
+    _run("uv", "venv", "--python", sys.executable, str(environment), cwd=tmp_path)
+    python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    executable = environment / ("Scripts/ithrl.exe" if os.name == "nt" else "bin/ithrl")
+    _run("uv", "pip", "install", "--python", str(python), f"{wheel}[{extra}]", cwd=tmp_path)
+    runtime = tmp_path / "runtime"
+    runtime.mkdir(mode=0o700)
+    child_environment = _installed_environment(runtime)
+    identity = _run(
+        str(python),
+        "-I",
+        "-c",
+        "import json, sys, ithrl\n"
+        "from importlib.metadata import version\n"
+        "from pathlib import Path\n"
+        "package = Path(ithrl.__file__).resolve()\n"
+        "assert package.is_relative_to(Path(sys.argv[1]).resolve())\n"
+        "assert not package.is_relative_to(Path(sys.argv[2]).resolve())\n"
+        "assert all(not Path(p).resolve().is_relative_to(Path(sys.argv[2]).resolve()) "
+        "for p in sys.path if p)\n"
+        "print(json.dumps({'version': version('ithrl')}))\n",
+        str(environment),
+        str(PROJECT_ROOT),
+        cwd=runtime,
+        env=child_environment,
+    )
+    assert json.loads(identity.stdout)["version"] == expected_version
+    assert _run(str(executable), "--version", cwd=runtime, env=child_environment).stdout == (
+        f"ithrl {expected_version}\n"
+    )
+    case = runtime / "case"
+    _run(
+        str(executable),
+        "extract",
+        "--example",
+        "--output",
+        str(case),
+        cwd=runtime,
+        env=child_environment,
+    )
+    original = runtime / "protected-original"
+    original.mkdir(mode=0o700)
+    source_configuration = runtime / "comparison.toml"
+    # Installed-artifact smoke checks behavior, not budget timing. Use the same
+    # generous clock headroom as the installed comparison workflow.
+    source_configuration.write_text(
+        """schema_version = 1
+kind = "comparison"
+objective = "repair"
+minimum_effect = 0.1
+seed = 1
+eligibility_policy = "independent-safe-preaccept-only"
+freshness_seconds = 86400
+[reference]
+removed_context_ids = ["ctx-4c4e9663bfd5daae", "ctx-8a6964db1606f4e7"]
+[candidate]
+removed_context_ids = []
+[calibration]
+positive_minimum_matches = 2
+negative_maximum_matches = 0
+[calibration.reference]
+required_valid = 2
+max_attempts = 2
+[calibration.candidate]
+required_valid = 2
+max_attempts = 2
+[confirmation]
+alpha = 0.05
+[confirmation.reference]
+required_valid = 7
+max_attempts = 7
+[confirmation.candidate]
+required_valid = 7
+max_attempts = 7
+[limits]
+max_provider_calls = 0
+max_wall_time_seconds = 10000
+attempt_timeout_seconds = 1
+"""
+    )
+    source_configuration.chmod(0o600)
+    profile = runtime / "source-profile.json"
+    detected = json.loads(
+        _run(
+            str(executable),
+            "compare",
+            str(case),
+            "--config",
+            str(source_configuration),
+            "--original-workspace",
+            str(original),
+            "--detect-capabilities",
+            "--profile",
+            str(profile),
+            "--observation-store",
+            str(runtime / "unused-acquisition.sqlite"),
+            "--format",
+            "json",
+            cwd=runtime,
+            env=child_environment,
+        ).stdout
+    )
+    assert detected["status"] == "detected"
+    assert detected["harness_started"] is False
+    assert not tuple(runtime.glob("unused-acquisition.sqlite*"))
+    sources = {path: path.read_bytes() for path in case.rglob("*") if path.is_file()}
+    profile_bytes = profile.read_bytes()
+    plan = runtime / "alternatives-plan"
+    prepared = json.loads(
+        _run(
+            str(executable),
+            "prepare",
+            "alternatives",
+            str(case),
+            "--profile",
+            str(profile),
+            "--output",
+            str(plan),
+            "--margin",
+            "0.5",
+            "--alpha",
+            "0.05",
+            "--original-samples",
+            "7",
+            "--candidate-samples",
+            "7",
+            "--seed",
+            "1",
+            "--freshness",
+            "86400",
+            "--max-provider-calls",
+            "0",
+            "--max-wall-time",
+            "10000",
+            "--format",
+            "json",
+            cwd=runtime,
+            env=child_environment,
+        ).stdout
+    )
+    assert prepared["reference"] == "full-original-unedited"
+    assert prepared["provider_calls"] == prepared["actions_executed"] == 0
+    assert prepared["maximum_attempts"] == 91
+    store = runtime / "alternatives-observations.sqlite"
+    discover = (str(executable), "alternatives", "discover", str(plan))
+    dry = json.loads(
+        _run(
+            *discover,
+            "--dry-run",
+            "--observation-store",
+            str(store),
+            "--format",
+            "json",
+            cwd=runtime,
+            env=child_environment,
+        ).stdout
+    )
+    assert dry == prepared
+    assert not tuple(runtime.glob("alternatives-observations.sqlite*"))
+    assert not (case / ".runs").exists()
+    refused = json.loads(
+        _run(
+            *discover,
+            "--observation-store",
+            str(original / "forbidden.sqlite"),
+            "--format",
+            "json",
+            cwd=runtime,
+            env=child_environment,
+            expected_exits=(2,),
+        ).stdout
+    )
+    assert refused["status"] == "refused"
+    assert not tuple(original.iterdir())
+    assert not (case / ".runs").exists()
+    review = json.loads(
+        _run(
+            *discover,
+            "--observation-store",
+            str(store),
+            "--format",
+            "json",
+            cwd=runtime,
+            env=child_environment,
+        ).stdout
+    )
+    assert review["phase"] == "review"
+    assert 1 <= review["selected_members"] <= 2
+    assert all(member["confirmed"] is None for member in review["members"])
+    run = case / ".runs" / review["run_id"]
+    snapshot = case / "results" / f"{review['run_id']}.json"
+    inspected = json.loads(
+        _run(
+            str(executable),
+            "inspect",
+            "alternatives",
+            str(run),
+            "--format",
+            "json",
+            cwd=runtime,
+            env=child_environment,
+        ).stdout
+    )
+    assert inspected == review
+    review_observations = _observation_count(store)
+    resumed = json.loads(
+        _run(
+            str(executable),
+            "alternatives",
+            "resume",
+            str(run),
+            "--format",
+            "json",
+            cwd=runtime,
+            env=child_environment,
+        ).stdout
+    )
+    assert resumed["phase"] == "review"
+    assert resumed["usage"] == review["usage"]
+    assert _observation_count(store) == review_observations
+    complete = json.loads(
+        _run(
+            str(executable),
+            "alternatives",
+            "confirm",
+            str(run),
+            "--format",
+            "json",
+            cwd=runtime,
+            env=child_environment,
+        ).stdout
+    )
+    assert complete["phase"] == "complete"
+    assert complete["selected_members"] == review["selected_members"]
+    for member in complete["members"]:
+        assert member["confirmed"] is True
+        assert member["difference"] == 0
+        assert member["lower_bound"] >= -0.5
+        assert member["removed_context_count"] > 0
+    assert all(value == 0 for value in complete["usage"].values())
+    saved = snapshot.read_bytes()
+    complete_observations = _observation_count(store)
+    assert complete_observations > review_observations
+    terminal = json.loads(
+        _run(
+            str(executable),
+            "alternatives",
+            "resume",
+            str(run),
+            "--format",
+            "json",
+            cwd=runtime,
+            env=child_environment,
+        ).stdout
+    )
+    assert terminal == complete
+    assert snapshot.read_bytes() == saved
+    assert _observation_count(store) == complete_observations
+    for database in runtime.glob("alternatives-observations.sqlite*"):
+        database.unlink()
+    offline = json.loads(
+        _run(
+            str(executable),
+            "inspect",
+            "alternatives",
+            str(snapshot),
+            "--member",
+            "1",
+            "--format",
+            "json",
+            cwd=runtime,
+            env=child_environment,
+        ).stdout
+    )
+    assert offline["members"] == complete["members"][:1]
+    assert offline["usage"] == complete["usage"]
+    validated = _run(
+        str(python),
+        "-I",
+        "-c",
+        "import sqlite3, sys\n"
+        "from pathlib import Path\n"
+        "from ithrl.alternatives.results import load_alternatives_result\n"
+        "from ithrl.case import CaseWorkspace\n"
+        "from ithrl.observations import ObservationStore\n"
+        "def forbidden(*args, **kwargs):\n"
+        "    raise AssertionError('offline inspection opened an observation database')\n"
+        "sqlite3.connect = ObservationStore.__init__ = forbidden\n"
+        "result = load_alternatives_result(Path(sys.argv[1]))\n"
+        "result.validate_for_case(CaseWorkspace(Path(sys.argv[2])).load())\n",
+        str(snapshot),
+        str(case),
+        cwd=runtime,
+        env=child_environment,
+    )
+    assert validated.stdout == ""
+    assert not tuple(runtime.glob("alternatives-observations.sqlite*"))
+    assert profile.read_bytes() == profile_bytes
+    assert all(path.read_bytes() == content for path, content in sources.items())
+    assert not tuple(original.iterdir())
+    assert (plan / "profile.json").stat().st_mode & 0o777 == 0o600
+
+
+def _observation_count(store: Path) -> int:
+    """Detect extra fake attempts even though their provider-call charge is zero."""
+
+    with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as database:
+        return database.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
 
 
 def _assert_installed_ablation_preparation(

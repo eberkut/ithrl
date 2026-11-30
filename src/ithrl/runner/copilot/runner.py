@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from contextlib import suppress
+from hashlib import sha256
 from pathlib import Path
 
 from ithrl.context import content_digest
@@ -26,6 +27,7 @@ from ithrl.runner.copilot.isolation import (
     program_digest,
 )
 from ithrl.runner.copilot.materialize import (
+    CopilotMaterialization,
     CopilotMaterializationError,
     CopilotMaterializationErrorCode,
     materialize_copilot_attempt,
@@ -130,8 +132,23 @@ class CopilotRunner:
     def validate_candidate(self, attempt: PreparedAttempt) -> None:
         """Check semantic reconstruction without runtime or provider operations."""
 
+        self._materialize_candidate(attempt)
+
+    def candidate_materialization_digest(self, attempt: PreparedAttempt) -> str:
+        """Identify the reconstructed native inputs without starting Copilot."""
+
+        materialized = self._materialize_candidate(attempt)
+        return content_digest(
+            {
+                "native_session_sha256": sha256(materialized.native_session).hexdigest(),
+                "session_id": materialized.session_id,
+                "system_message": materialized.system_message,
+            }
+        )
+
+    def _materialize_candidate(self, attempt: PreparedAttempt) -> CopilotMaterialization:
         try:
-            materialize_copilot_attempt(attempt)
+            return materialize_copilot_attempt(attempt)
         except CopilotMaterializationError as error:
             changed = (
                 attempt.candidate.removed_context_ids or not attempt.candidate.mutation.is_empty
