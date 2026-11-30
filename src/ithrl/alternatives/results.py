@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -27,16 +25,20 @@ from ithrl.alternatives.search import (
 )
 from ithrl.alternatives.storage import read_private_json
 from ithrl.case import CaseEvidence
-from ithrl.case.filesystem import (
-    prepare_private_directory,
-    reject_symlink_components,
-    rename_noreplace,
-    sync_directory,
-)
+from ithrl.case.filesystem import rename_noreplace
 from ithrl.context import content_digest
 from ithrl.execution import ExecutionPlanMetadata
+from ithrl.execution.budget import sampling_attempt_cost
+from ithrl.families.collection import make_confirmation_plan
+from ithrl.families.results import (
+    block_matches_model,
+    family_block_eligible,
+    validate_collection_order,
+    validate_family_extension,
+    validate_family_observations,
+    write_family_snapshot,
+)
 from ithrl.observations import ObservationIdentity, SamplingBlockEvidence
-from ithrl.path_safety import private_file_lock, validate_directory_chain
 from ithrl.run_state import SampledRunState, SampledRunStateFile, SamplingBlockProgress
 from ithrl.runner import Candidate, prepare_candidate
 from ithrl.statistics import BinomialSample
@@ -77,66 +79,38 @@ class AlternativesEvidence(Contract):
         runs = {run.run_id: run for run in self.runs}
         if len(runs) != len(self.runs) or not runs.keys() <= children.keys():
             raise ValueError("alternative evidence has duplicate or foreign child runs")
-        block_map = {block.plan.block_id: block for block in self.blocks}
-        if len(block_map) != len(self.blocks):
-            raise ValueError("alternative evidence has duplicate block identities")
-        expected_blocks = {progress.plan.block_id for run in self.runs for progress in run.blocks}
-        if expected_blocks != block_map.keys() or sum(len(run.blocks) for run in self.runs) != len(
-            self.blocks
-        ):
-            raise ValueError("alternative resolved blocks differ from child progress")
+        validate_family_observations(
+            self.runs,
+            self.blocks,
+            started_at=state.started_at,
+            recorded_at=self.recorded_at,
+            policy_digest=self.execution_metadata.safety_policy_digest,
+            runner_seconds=sampling_attempt_cost(
+                profile.execution_plan.capability, profile.execution_plan.resource_limits
+            ).runner_seconds,
+            label="alternative",
+        )
         if state.confirmation_plans and len(state.confirmation_plans) != len(state.members):
             raise ValueError("alternative final plans require the complete selected family")
-        observations: set[str] = set()
-        attempts: set[str] = set()
         for child in children.values():
             self._validate_child_intent(child)
         for run in self.runs:
-            child = children[run.run_id]
-            self._validate_run(run, child)
-            for progress in run.blocks:
-                block = block_map[progress.plan.block_id]
-                if block.plan != progress.plan or len(block.attempts) != len(progress.observations):
-                    raise ValueError("alternative block differs from its persisted references")
-                for reference, attempt in zip(progress.observations, block.attempts, strict=True):
-                    observation = attempt.observation
-                    if (
-                        not reference.matches_attempt(attempt)
-                        or not run.started_at <= observation.recorded_at <= self.recorded_at
-                        or observation.observation_id in observations
-                        or observation.attempt_evidence.attempt_id in attempts
-                    ):
-                        raise ValueError("alternative observations have conflicting identities")
-                    policy = observation.attempt_evidence.effective_policy_digest
-                    if (
-                        policy is not None
-                        and policy != self.execution_metadata.safety_policy_digest
-                    ):
-                        raise ValueError("alternative observation effective policy differs")
-                    observations.add(observation.observation_id)
-                    attempts.add(observation.attempt_evidence.attempt_id)
-            if run.pending is not None:
-                pending_block = block_map[run.pending.block_id]
-                if (
-                    run.pending.attempt_id in attempts
-                    or not run.started_at <= run.pending.reserved_at <= self.recorded_at
-                    or run.pending.schedule_position != pending_block.next_schedule_position
-                    or any(
-                        item.observation.recorded_at > run.pending.reserved_at
-                        for item in pending_block.attempts
-                    )
-                ):
-                    raise ValueError("alternative pending dispatch conflicts with its evidence")
-                attempts.add(run.pending.attempt_id)
+            self._validate_run(run, children[run.run_id])
         for plan, child in zip(state.confirmation_plans, state.members, strict=False):
             if (
-                plan.role != "confirmation"
-                or plan.procedure != child.procedure
-                or plan.candidate_digest != child.candidate.digest
-                or plan.original_candidate_digest != profile.original.digest
-                or plan.selected_at != state.selected_at
+                state.selected_at is None
                 or state.confirmation_opened_at is None
-                or plan.frozen_at != state.confirmation_opened_at
+                or plan
+                != make_confirmation_plan(
+                    run_id=child.run_id,
+                    procedure=child.procedure,
+                    identity=self._child_identity(child),
+                    reference_candidate_digest=profile.original.digest,
+                    candidate_digest=child.candidate.digest,
+                    selected_at=state.selected_at,
+                    frozen_at=state.confirmation_opened_at,
+                    provider_calls_per_attempt=profile.execution_plan.capability.provider_calls_per_attempt,
+                )
             ):
                 raise ValueError("alternative final plan differs from its selected member")
             run = runs.get(child.run_id)
@@ -187,9 +161,9 @@ class AlternativesEvidence(Contract):
         if child.slot == "discovery" and candidate.removed_context_ids:
             raise ValueError("alternative discovery intent must retain the original partition")
 
-    def _validate_run(self, run: SampledRunState, child: FamilyChild) -> None:
+    def _child_identity(self, child: FamilyChild) -> ObservationIdentity:
         profile = self.state.profile
-        expected = ObservationIdentity(
+        return ObservationIdentity(
             case_digest=profile.original.case_digest,
             experiment_digest=profile.experiment.digest,
             runner_fingerprint=profile.execution_plan.runner_fingerprint,
@@ -197,6 +171,10 @@ class AlternativesEvidence(Contract):
             target_digest=profile.experiment.target.digest,
             algorithm_digest=child.procedure.digest,
         )
+
+    def _validate_run(self, run: SampledRunState, child: FamilyChild) -> None:
+        profile = self.state.profile
+        expected = self._child_identity(child)
         if (
             run.family_collection != child.procedure
             or run.original_identity != expected
@@ -205,7 +183,6 @@ class AlternativesEvidence(Contract):
             or run.observation_store != str(self.state.observation_store)
             or run.provider_calls_per_attempt
             != profile.execution_plan.capability.provider_calls_per_attempt
-            or not self.state.started_at <= run.started_at <= self.recorded_at
         ):
             raise ValueError("alternative child run differs from its parent authority")
         if run.selection is not None and (
@@ -367,75 +344,27 @@ def _trial_candidate(state: AlternativesState, trial: DiscoveryTrial) -> Candida
     return candidate
 
 
-def _within_family_deadline(evidence: AlternativesEvidence, block: SamplingBlockEvidence) -> bool:
-    seconds = evidence.state.profile.configuration.limits.max_wall_time_seconds
-    return all(
-        (attempt.observation.recorded_at - evidence.state.started_at).total_seconds() <= seconds
-        for attempt in block.attempts
-    )
-
-
 def _matching_model(evidence: AlternativesEvidence, block: SamplingBlockEvidence) -> bool:
-    requested = evidence.state.profile.execution_plan.model_requested
-    return requested is None or all(
-        item.observation.attempt_evidence.model_requested in {None, requested}
-        and item.observation.attempt_evidence.model_returned in {None, requested}
-        for item in block.attempts
-    )
+    return block_matches_model(block, evidence.state.profile.execution_plan.model_requested)
 
 
 def _block_eligible(evidence: AlternativesEvidence, block: SamplingBlockEvidence) -> bool:
-    return (
-        block.eligible
-        and _within_family_deadline(evidence, block)
-        and _matching_model(evidence, block)
+    return family_block_eligible(
+        block,
+        started_at=evidence.state.started_at,
+        max_wall_time_seconds=evidence.state.profile.configuration.limits.max_wall_time_seconds,
+        model_requested=evidence.state.profile.execution_plan.model_requested,
     )
 
 
 def _validate_member_order(evidence: AlternativesEvidence) -> None:
-    runs = {run.run_id: run for run in evidence.runs}
-    blocks = {block.plan.block_id: block for block in evidence.blocks}
-    calibrations: list[tuple[SamplingBlockProgress, SamplingBlockEvidence]] = []
-    confirmation_activity = False
-    for role in ("calibration", "confirmation"):
-        previous: tuple[SamplingBlockProgress, SamplingBlockEvidence] | None = None
-        for index, child in enumerate(evidence.state.members):
-            run = runs.get(child.run_id)
-            progress = (
-                None
-                if run is None
-                else next((progress for progress in run.blocks if progress.plan.role == role), None)
-            )
-            block = None if progress is None else blocks[progress.plan.block_id]
-            activity = (
-                ()
-                if block is None
-                else tuple(item.observation.recorded_at for item in block.attempts)
-            )
-            if (
-                run is not None
-                and run.pending is not None
-                and progress is not None
-                and (run.pending.block_id == progress.plan.block_id)
-            ):
-                activity = (*activity, run.pending.reserved_at)
-            if (
-                index
-                and activity
-                and (
-                    previous is None
-                    or not previous[0].archived
-                    or not previous[1].complete
-                    or not _block_eligible(evidence, previous[1])
-                    or previous[1].attempts[-1].observation.recorded_at > min(activity)
-                )
-            ):
-                raise ValueError("alternative members violate frozen sequential collection order")
-            if role == "calibration" and progress is not None and block is not None:
-                calibrations.append((progress, block))
-            elif role == "confirmation":
-                confirmation_activity |= bool(activity)
-            previous = None if progress is None or block is None else (progress, block)
+    calibrations, confirmation_activity = validate_collection_order(
+        tuple(child.run_id for child in evidence.state.members),
+        evidence.runs,
+        evidence.blocks,
+        eligible=lambda block: _block_eligible(evidence, block),
+        label="alternative",
+    )
     # A mismatched calibration is retained as audit evidence, never as permission to
     # advance to review or collect a confirmation from any selected member.
     requires_calibration = confirmation_activity or evidence.state.phase not in {
@@ -795,49 +724,13 @@ def _validate_extension(previous: AlternativesEvidence, result: AlternativesEvid
         )
     ):
         raise ValueError("alternative snapshot cannot replace its frozen history")
-    new_runs = {run.run_id: run for run in result.runs}
-    new_blocks = {block.plan.block_id: block for block in result.blocks}
-    for run in previous.runs:
-        updated = new_runs.get(run.run_id)
-        if updated is None or len(updated.blocks) < len(run.blocks):
-            raise ValueError("alternative snapshot loses child progress")
-        if run.model_dump(exclude={"blocks", "pending", "selection"}) != updated.model_dump(
-            exclude={"blocks", "pending", "selection"}
-        ) or (run.selection is not None and run.selection != updated.selection):
-            raise ValueError("alternative snapshot changes its child identity")
-        if run.pending is not None and run.pending != updated.pending:
-            block = new_blocks.get(run.pending.block_id)
-            attempt = (
-                next(
-                    (
-                        item
-                        for item in block.attempts
-                        if item.schedule_position == run.pending.schedule_position
-                    ),
-                    None,
-                )
-                if block is not None
-                else None
-            )
-            if attempt is None:
-                raise ValueError("alternative snapshot loses an unresolved dispatch")
-            try:
-                SampledRunStateFile._reserved_reference(
-                    run, attempt.observation, attempt.independence_evidence_digest
-                )
-            except ValueError:
-                raise ValueError("alternative snapshot loses an unresolved dispatch") from None
-        for earlier, later in zip(run.blocks, updated.blocks, strict=False):
-            if (
-                earlier.plan != later.plan
-                or (earlier.archived and not later.archived)
-                or later.observations[: len(earlier.observations)] != earlier.observations
-            ):
-                raise ValueError("alternative snapshot changes persisted observations")
-    for block in previous.blocks:
-        updated = new_blocks[block.plan.block_id]
-        if updated.plan != block.plan or updated.attempts[: len(block.attempts)] != block.attempts:
-            raise ValueError("alternative snapshot changes resolved observations")
+    validate_family_extension(
+        previous.runs,
+        previous.blocks,
+        result.runs,
+        result.blocks,
+        label="alternative",
+    )
 
 
 def _publish_noreplace(staging: Path, destination: Path) -> None:
@@ -855,30 +748,13 @@ def write_alternatives_result(path: Path, evidence: AlternativesEvidence) -> Pat
     """Atomically publish or extend a private snapshot belonging to the same family."""
 
     result = AlternativesEvidence.model_validate_json(evidence.model_dump_json())
-    content = result.model_dump_json(indent=2) + "\n"
-    if len(content.encode("utf-8")) > MAX_ALTERNATIVES_BYTES:
-        raise ValueError("alternative evidence exceeds its size limit")
-    path = path.absolute()
-    prepare_private_directory(path.parent)
-    validate_directory_chain(path.parent)
-    reject_symlink_components(path)
-    with private_file_lock(path.with_name(f".{path.name}.lock")):
-        replacing = os.path.lexists(path)
-        if replacing:
-            previous = load_alternatives_result(path)
-            _validate_extension(previous, result)
-        descriptor, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
-        temporary = Path(name)
-        try:
-            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
-                stream.write(content)
-                stream.flush()
-                os.fsync(stream.fileno())
-            if replacing:
-                temporary.replace(path)
-            else:
-                _publish_noreplace(temporary, path)
-            sync_directory(path.parent)
-        finally:
-            temporary.unlink(missing_ok=True)
-    return path
+    return write_family_snapshot(
+        path,
+        result.model_dump_json(indent=2) + "\n",
+        max_bytes=MAX_ALTERNATIVES_BYTES,
+        validate_previous=lambda previous: _validate_extension(
+            load_alternatives_result(previous), result
+        ),
+        label="alternative",
+        publish_new=_publish_noreplace,
+    )

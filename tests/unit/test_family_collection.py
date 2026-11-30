@@ -14,6 +14,7 @@ import ithrl.observations as observations
 import ithrl.sampling as sampling
 from ithrl.context import content_digest
 from ithrl.experiment import SampledFamilyCollectionPlan
+from ithrl.mutation import ContextSelection
 from ithrl.observations import (
     Observation,
     SamplingBlockPlan,
@@ -94,14 +95,32 @@ def _family(
     wall_seconds: int = 1000,
     freshness_seconds: int = 600,
     inter_attempt_delay_seconds: int = 0,
+    reference_path: str | None = None,
 ):
     fixture = _fixture(tmp_path)
     procedure = _procedure(mode, freshness_seconds=freshness_seconds)
+    if reference_path is not None:
+        node = next(node for node in fixture.evidence.context.nodes if node.path == reference_path)
+        procedure = SampledFamilyCollectionPlan.model_validate(
+            {
+                **procedure.model_dump(),
+                "slot": "cells-2",
+                "cell_pair": ("01", "00"),
+                "reference": ContextSelection(removed_context_ids=(node.id,)),
+            }
+        )
     identity = type(fixture.prepared.identity).model_validate(
         {**fixture.prepared.identity.model_dump(), "algorithm_digest": procedure.digest}
     )
     prepared = replace(fixture.prepared, identity=identity)
-    original = prepare_candidate(fixture.evidence, prepared.execution_plan)
+    reference = procedure.reference or ContextSelection()
+    original = prepare_candidate(
+        fixture.evidence,
+        prepared.execution_plan,
+        reference.removed_context_ids,
+        mutation=reference.mutation,
+    )
+    candidate = prepare_candidate(fixture.evidence, prepared.execution_plan)
     started = datetime.now(UTC)
     run_id = f"family-{procedure.slot}"
     state = SampledRunStateFile.create(
@@ -135,7 +154,7 @@ def _family(
         original_identity=identity,
         candidate_identity=identity,
         original_candidate_digest=original.digest,
-        candidate_digest=original.digest,
+        candidate_digest=candidate.digest,
         frozen_at=started,
         schedule_seed=1,
         schedule=("baseline",) * 3 if mode == "discovery" else sampling_schedule(3, 3, 1),
@@ -173,6 +192,24 @@ def test_initial_family_calibration_collects_exactly_three_original_observations
     assert len(fixture.runner.attempts) == 3
     assert all(attempt.arm == "baseline" for attempt in fixture.runner.attempts)
     assert result.usage.charged_provider_calls == 0
+
+
+def test_family_cell_reference_is_materialized_instead_of_the_full_original(tmp_path: Path) -> None:
+    fixture, prepared, state, authority, plan = _family(
+        tmp_path, mode="member", reference_path="/input/0"
+    )
+
+    result = _collect(fixture, prepared, state, plan, authority)
+
+    assert result.complete
+    assert result.evidence.original_counts.valid == result.evidence.candidate_counts.valid == 3
+    assert result.evidence.original_counts.matches == 0
+    assert result.evidence.candidate_counts.matches == 3
+    assert isinstance(plan.procedure, SampledFamilyCollectionPlan)
+    assert plan.procedure.reference is not None
+    for attempt in fixture.runner.attempts:
+        expected = plan.procedure.reference.removed_context_ids if attempt.arm == "baseline" else ()
+        assert attempt.candidate.removed_context_ids == expected
 
 
 @pytest.mark.parametrize("failure", ["missing", "not-owned", "budget", "late-budget"])

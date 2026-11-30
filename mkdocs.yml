@@ -32,6 +32,7 @@ nav:
   - Context fuzzing: fuzzing.md
   - Context comparison: comparison.md
   - Alternative contexts: alternatives.md
+  - Declared interactions: interactions.md
   - Results and privacy: results.md
   - CLI reference: cli.md
   - Troubleshooting: troubleshooting.md
@@ -68,6 +69,7 @@ exclude_docs: |
   !/fuzzing.md
   !/comparison.md
   !/alternatives.md
+  !/interactions.md
   !/results.md
   !/cli.md
   !/troubleshooting.md

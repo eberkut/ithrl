@@ -7,12 +7,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from ithrl.alternatives.search import CandidateSelection, DiscoveryProposal, DiscoveryTrial
 from ithrl.context import MAX_CONTEXT_NODES, content_digest
 from ithrl.execution import ResolvedExecutionPlan
-from ithrl.execution.contracts import MAX_WALL_TIME_SECONDS
 from ithrl.experiment import (
     MAX_SAMPLING_ATTEMPTS,
     MAX_SAMPLING_FRESHNESS_SECONDS,
@@ -20,14 +19,13 @@ from ithrl.experiment import (
     SampledExperimentDefinition,
     SampledFamilyCollectionPlan,
 )
+from ithrl.families.contracts import Contract, Digest, FamilyLimits, NodeId
 from ithrl.mutation import TextMutation
 from ithrl.observations import SamplingBlockPlan
 from ithrl.runner import Candidate
 from ithrl.text_sections import TextSectionRemoval
 
 MAX_ALTERNATIVES_BYTES = 64 * 1024 * 1024
-type Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-type NodeId = Annotated[str, Field(min_length=1, max_length=256)]
 type Slot = Literal["discovery", "member-1", "member-2"]
 type AlternativeRefusal = Literal[
     "alternatives-calibration-failed",
@@ -77,22 +75,7 @@ class AlternativesError(ValueError):
         super().__init__(code)
 
 
-class Contract(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
-
-    @field_validator("schema_version", mode="before", check_fields=False)
-    @classmethod
-    def exact_schema(cls, value: object) -> object:
-        if type(value) is not int or value != 1:
-            raise ValueError("schema_version must be integer 1")
-        return value
-
-
-class AlternativesLimits(Contract):
-    max_provider_calls: Annotated[int, Field(ge=0)]
-    max_wall_time_seconds: Annotated[int, Field(ge=1)]
-    attempt_timeout_seconds: Annotated[int, Field(ge=1, le=MAX_WALL_TIME_SECONDS)]
-    inter_attempt_delay_seconds: Annotated[int, Field(ge=0, le=MAX_WALL_TIME_SECONDS)] = 0
+AlternativesLimits = FamilyLimits
 
 
 class AlternativesConfiguration(Contract):
@@ -325,6 +308,7 @@ def alternatives_implementation_digest() -> str:
     shared = root.parent
     paths = (
         *root.glob("*.py"),
+        *(shared / "families").glob("*.py"),
         *(
             shared / name
             for name in (

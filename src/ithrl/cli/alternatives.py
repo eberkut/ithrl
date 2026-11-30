@@ -32,6 +32,11 @@ from ithrl.case.filesystem import reject_symlink_components
 from ithrl.cli.comparison_output import safe_display_identifier
 from ithrl.cli.comparison_preparation import _publish_bundle, _verified_workspace
 from ithrl.cli.comparison_session import ComparisonProfile
+from ithrl.cli.family_runtime import (
+    family_store_path,
+    prepare_family_runtime,
+    validated_family_store,
+)
 from ithrl.cli.output import (
     ExitCode,
     JsonAwareGroup,
@@ -41,13 +46,12 @@ from ithrl.cli.output import (
     fail,
     print_plain,
 )
-from ithrl.cli.paths import observation_storage_paths, reserved_native_paths
+from ithrl.cli.paths import reserved_native_paths
 from ithrl.comparison.results import validate_comparison_source
 from ithrl.context import content_digest
 from ithrl.experiment import NativeRunnerConfig, parse_experiment_toml
 from ithrl.mutation import ContextSelection
 from ithrl.observations import ObservationStoreRecoveryRequiredError
-from ithrl.path_safety import validate_directory_chain
 from ithrl.preparation import NativePreparationReceipt, PreparationError
 
 if TYPE_CHECKING:
@@ -360,80 +364,27 @@ def prepare_alternatives(
 def _prepare_runtime(
     profile: AlternativesProfile, *, acknowledged: bool
 ) -> tuple[CaseEvidence, PreparedExperiment]:
-    from ithrl.cli.native import native_selection
-    from ithrl.workflow import prepare_experiment
-
-    workspace = CaseWorkspace.open(profile.case_path)
-    evidence = workspace.load()
-    validate_alternatives_profile(evidence, profile)
-    arguments: dict[str, Any] = {}
-    if isinstance(profile.experiment.runner, NativeRunnerConfig):
-        if not acknowledged:
-            raise AlternativesError("alternatives-execution-acknowledgment-required")
-        selected = native_selection(
-            workspace,
-            evidence,
-            original_workspace=profile.original_workspace,
-            experiment=profile.experiment,
-            max_provider_calls_per_attempt=profile.execution_plan.resource_limits.max_provider_calls,
-            attempt_timeout_seconds=profile.configuration.limits.attempt_timeout_seconds,
-            max_input_tokens=profile.execution_plan.resource_limits.max_input_tokens,
-        )
-        if selected.experiment != profile.experiment:
-            raise AlternativesError("alternatives-current-profile-mismatch")
-        arguments = {
-            "registry": selected.registry,
-            "safety_policy": selected.safety_policy,
-            "resource_limits": selected.resource_limits,
-        }
-    else:
-        arguments = {
-            "safety_policy": profile.execution_plan.safety_policy,
-            "resource_limits": profile.execution_plan.resource_limits,
-        }
-    prepared = prepare_experiment(
-        evidence, experiment=profile.experiment, require_observed_match=False, **arguments
+    return prepare_family_runtime(
+        profile,
+        acknowledged=acknowledged,
+        validate_profile=validate_alternatives_profile,
+        error=AlternativesError,
+        prefix="alternatives",
     )
-    if prepared.execution_plan != profile.execution_plan:
-        raise AlternativesError("alternatives-current-profile-mismatch")
-    return evidence, prepared
 
 
 def _store_path(
     profile: AlternativesProfile, requested: Path | None, *, protected: tuple[Path, ...] = ()
 ) -> Path:
-    """Validate SQLite and every lifecycle sibling before opening any database."""
-    from ithrl.cli.sampled import _observation_store_path
-
-    path = _observation_store_path(
-        CaseWorkspace.open(profile.case_path),
-        profile.original_workspace or profile.case_path,
-        requested,
-        require_original_workspace=False,
+    return family_store_path(
+        profile, requested, protected=protected, error=AlternativesError, prefix="alternatives"
     )
-    validate_directory_chain(path.parent)
-    for entry in observation_storage_paths(path):
-        if any(
-            entry == root.absolute()
-            or root.absolute() in entry.parents
-            or entry in root.absolute().parents
-            for root in protected
-        ):
-            raise AlternativesError("alternatives-observation-store-overlap")
-    return path
 
 
 def _validated_store(path: Path, *, require_existing: bool) -> ObservationStore:
-    """Refuse missing continuation stores and validate existing inputs without writes."""
-    from ithrl.observations import ObservationStore
-
-    existing = os.path.lexists(path)
-    if not existing and require_existing:
-        raise AlternativesError("alternatives-observation-store-missing")
-    store = ObservationStore(path)
-    if existing:
-        store.validate_existing()
-    return store
+    return validated_family_store(
+        path, require_existing=require_existing, error=AlternativesError, prefix="alternatives"
+    )
 
 
 def _result_exit_code(report: dict[str, Any]) -> ExitCode:

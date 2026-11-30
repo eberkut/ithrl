@@ -1,6 +1,6 @@
 ---
 name: ithrl
-description: Install and try ithrl, inspect saved coding-agent sessions, or test how context affects a chosen response or tool request. Use for context reduction, explicit-context repair or degradation comparisons, bounded alternative contexts, prior-user text appends, compaction inspection, result interpretation and token cost estimates.
+description: Install and try ithrl, inspect saved coding-agent sessions, or test how context affects a chosen response or tool request. Use for context reduction, explicit-context repair or degradation comparisons, bounded alternative contexts, declared two-component interactions, prior-user text appends, compaction inspection, result interpretation and token cost estimates.
 license: Apache-2.0
 ---
 
@@ -27,13 +27,15 @@ development builds. The agent using this skill need not be the harness that prod
 | Does removing this context degrade the selected behavior? | Extract a case, then use `ithrl prepare compare` |
 | Does another declared context change improve or degrade the behavior? | Extract a case, then configure `ithrl compare` |
 | Which structurally distinct contexts preserve the behavior? | Check qualification, then use `ithrl prepare alternatives` |
+| Do two declared context components interact on the probability scale? | Check qualification, then use `ithrl prepare interaction` |
 | What reference-price estimate follows from recorded token counts? | `ithrl cost --help` |
 
 Read the relevant section of [workflow references](references/workflows.md) for the selected task.
 Passive inspection, extraction, preparation and cost reporting make no provider calls. Native
 preflight can start bounded, network-denied harness probes. Native calibration,
 reduction, fuzzing and comparison consume provider quota.
-Alternative discovery currently has provider-free validation only; native support is unqualified.
+Alternative discovery and declared interactions have provider-free validation only; native support
+is unqualified.
 
 ## Prepare and execute
 
@@ -93,6 +95,14 @@ Operational errors are not behavioral losses. Interpret each workflow's evidence
   only an explicit `confirm` opens final collection. Do not report any member as confirmed until
   the complete eligible family is available. Structural distinctness establishes neither semantic
   diversity nor minimality, and separate preserving removals cannot be combined without a new test.
+- Interactions bind two declared whole-record groups and four common-background contexts, with
+  retained-component coordinates `11`, `10`, `01`, `00`. Freeze direction and threshold before
+  calibration. Three eligible calibration observations per cell can include zero matches; only
+  `confirm` after review opens fresh confirmation. Report `J=p11-p10-p01+p00` and its directional
+  bound only after complete eligible collection in every cell. An unresolved result does not
+  establish no interaction, and a significant bundle with nonsignificant singletons is not an
+  interaction test. The contrast alone establishes neither individual necessity nor a logical
+  mechanism.
 - Passive inspection reports captured fields and their completeness, without establishing current
   resource state or compaction's causal effects.
 - Costs report the priced scope and missing usage or rate coverage. Byte reduction is not token or

@@ -1526,6 +1526,44 @@ def test_initial_block_still_binds_unused_candidate_identity(tmp_path: Path) -> 
         _revalidate(evidence, runs=(run,), blocks=(block,))
 
 
+@pytest.mark.parametrize("conflict", ["holdout", "schedule", "execution", "provider-budget"])
+def test_parent_final_manifest_is_canonical_before_child_selection(
+    tmp_path: Path, conflict: str
+) -> None:
+    evidence = _snapshot(tmp_path, members=2)
+    partial = _revalidate(
+        evidence,
+        state=evidence.state.model_copy(update={"phase": "confirmation"}),
+        runs=tuple(
+            run
+            if run.run_id == evidence.state.discovery.run_id
+            else run.model_copy(update={"selection": None, "blocks": run.blocks[:1]})
+            for run in evidence.runs
+        ),
+        blocks=tuple(block for block in evidence.blocks if block.plan.role != "confirmation"),
+    )
+    plan = partial.state.confirmation_plans[0]
+    if conflict == "holdout":
+        changes = {"block_id": "confirmation-" + "f" * 64}
+    elif conflict == "schedule":
+        seed = plan.schedule_seed + 1
+        samples = partial.state.profile.configuration.original_samples
+        changes = {"schedule_seed": seed, "schedule": sampling_schedule(samples, samples, seed)}
+    elif conflict == "execution":
+        identity = plan.original_identity.model_copy(update={"execution_plan_digest": "f" * 64})
+        changes = {"original_identity": identity, "candidate_identity": identity}
+    else:
+        changes = {"provider_calls_per_attempt": 1}
+    changed = SamplingBlockPlan.model_validate_json(
+        plan.model_copy(update=changes).model_dump_json()
+    )
+    state = partial.state.model_copy(
+        update={"confirmation_plans": (changed, *partial.state.confirmation_plans[1:])}
+    )
+    with pytest.raises(ValueError, match="final plan differs from its selected member"):
+        _revalidate(partial, state=state)
+
+
 @pytest.mark.parametrize("entrypoint", ["case", "discovery"])
 def test_offline_source_binding_refuses_a_different_case(tmp_path: Path, entrypoint: str) -> None:
     evidence = _snapshot(tmp_path)

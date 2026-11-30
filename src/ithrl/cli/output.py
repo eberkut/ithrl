@@ -125,7 +125,15 @@ class CommandOutput(_OutputEnvelope):
 class ErrorOutput(_OutputEnvelope):
     kind: Literal["deterministic"] = "deterministic"
     command: Literal[
-        "ithrl", "extract", "shrink", "fuzz", "inspect", "prepare", "cost", "alternatives"
+        "ithrl",
+        "extract",
+        "shrink",
+        "fuzz",
+        "inspect",
+        "prepare",
+        "cost",
+        "alternatives",
+        "interaction",
     ]
     status: Literal["error"] = "error"
     exit_code: int
@@ -366,7 +374,15 @@ class JsonAwareGroup(TyperGroup):
             )
         except ClickException as error:
             command: Literal[
-                "ithrl", "extract", "shrink", "fuzz", "inspect", "prepare", "cost", "alternatives"
+                "ithrl",
+                "extract",
+                "shrink",
+                "fuzz",
+                "inspect",
+                "prepare",
+                "cost",
+                "alternatives",
+                "interaction",
             ] = "ithrl"
             context = getattr(error, "ctx", None)
             subcommand = context.find_root().invoked_subcommand if context is not None else None
@@ -384,6 +400,8 @@ class JsonAwareGroup(TyperGroup):
                 command = "cost"
             elif subcommand == "alternatives":
                 command = "alternatives"
+            elif subcommand == "interaction":
+                command = "interaction"
             report = ErrorOutput(
                 command=command,
                 exit_code=error.exit_code,
@@ -410,7 +428,9 @@ def _requests_json(arguments: Sequence[str]) -> bool:
 
 
 def command_boundary(
-    command: Literal["extract", "shrink", "inspect", "prepare", "cost", "alternatives"],
+    command: Literal[
+        "extract", "shrink", "inspect", "prepare", "cost", "alternatives", "interaction"
+    ],
 ) -> Callable[[Callable[..., None]], Callable[..., None]]:
     """Convert uncaught command failures to the public error format."""
 
@@ -820,7 +840,9 @@ def fail(
     message: str,
     code: ExitCode,
     output_format: OutputFormat,
-    command: Literal["extract", "shrink", "inspect", "prepare", "cost", "alternatives"],
+    command: Literal[
+        "extract", "shrink", "inspect", "prepare", "cost", "alternatives", "interaction"
+    ],
     error_code: str,
 ) -> Never:
     if output_format is OutputFormat.JSON:

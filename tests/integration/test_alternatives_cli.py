@@ -6,7 +6,6 @@ import json
 import os
 import sqlite3
 import stat
-import subprocess
 import sys
 from contextlib import closing
 from copy import deepcopy
@@ -42,32 +41,9 @@ from ithrl.runner import PreparedAttempt, RunnerRegistry
 from ithrl.synthetic import extract_inference
 from ithrl.workflow import PreparedExperiment
 from native_support import codex, copilot
+from storage_support import leave_hot_journal as _hot_journal
 
 type Inputs = tuple[CaseWorkspace, Path]
-
-
-def _hot_journal(path: Path) -> None:
-    """Crash a disposable transaction after spilling pages; retain real SQLite recovery."""
-    subprocess.run(  # noqa: S603 - Fixed interpreter/script and disposable generated fixture path.
-        [
-            sys.executable,
-            "-c",
-            """
-import os, sqlite3, sys
-connection = sqlite3.connect(sys.argv[1])
-connection.execute('PRAGMA cache_size=1')
-connection.execute('BEGIN IMMEDIATE')
-connection.execute('CREATE TABLE crash_spill (value BLOB)')
-connection.executemany('INSERT INTO crash_spill VALUES (zeroblob(4096))', [()] * 64)
-os._exit(0)
-""",
-            str(path),
-        ],
-        check=True,
-        capture_output=True,
-        timeout=10,
-    )
-    assert path.with_name(path.name + "-journal").is_file()
 
 
 def _unstarted_run(
@@ -1560,3 +1536,80 @@ def test_complete_unconfirmed_report_retains_scientific_outcome_and_exit(
     assert rendered == report
     assert rendered["members"][0]["confirmed"] is False
     assert "error_code" not in rendered
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
+def test_operator_discovery_missing_exact_numerics_has_install_guidance(
+    inputs: Inputs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, source = inputs
+    output = tmp_path / "plan"
+    runner = CliRunner()
+    prepared = runner.invoke(app, arguments(workspace, source, output))
+    assert prepared.exit_code == 0, prepared.output
+    before = (output / "profile.json").read_bytes()
+    monkeypatch.setitem(sys.modules, "scipy.special", None)
+    result = runner.invoke(app, ["alternatives", "discover", str(output), "--format", "json"])
+    assert result.exit_code == 2, result.output
+    report = json.loads(result.output)
+    assert report["error_code"] == "alternatives-extra-required"
+    assert "ithrl[alternatives]" in report["message"]
+    assert (output / "profile.json").read_bytes() == before
+    assert not (workspace.root / ".runs").exists()
+
+
+@pytest.mark.parametrize("command", ["confirm", "resume", "inspect"])
+@pytest.mark.parametrize("numerics_available", [True, False])
+@pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
+def test_operator_completed_family_uses_saved_evidence_and_requires_exact_numerics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    command: str,
+    numerics_available: bool,
+) -> None:
+    from ithrl.alternatives.contracts import alternatives_implementation_digest
+    from ithrl.alternatives.results import AlternativesEvidence, write_alternatives_result
+    from ithrl.cli import alternatives
+    from unit.test_alternatives_results import _snapshot
+
+    # Reuse the validated frozen-block fixture. One observation per final arm is
+    # complete but insufficient for its preservation certificate; no runner runs.
+    saved = _snapshot(tmp_path, members=1, samples=1)
+    # Its unit-test implementation marker is deliberately synthetic. This fresh
+    # canonical CLI artifact records the current implementation's actual digest.
+    saved = AlternativesEvidence.model_validate(
+        {
+            **saved.model_dump(),
+            "state": {
+                **saved.state.model_dump(),
+                "implementation_digest": alternatives_implementation_digest(),
+            },
+        }
+    )
+    assert saved.state.phase == "complete"
+    assert saved.member_preservation(1).confirmed is False
+    state_file = AlternativesStateFile.create(saved.state)
+    path = saved.state.profile.case_path / "results" / (saved.state.run_id + ".json")
+    write_alternatives_result(path, saved)
+    before = path.read_bytes()
+    runtime = Mock(side_effect=AssertionError("completed evidence must not prepare a runtime"))
+    monkeypatch.setattr(alternatives, "_prepare_runtime", runtime)
+    if not numerics_available:
+        monkeypatch.setitem(sys.modules, "scipy.special", None)
+    values = (
+        ["inspect", "alternatives", str(path)]
+        if command == "inspect"
+        else ["alternatives", command, str(state_file.path.parent)]
+    )
+    result = CliRunner().invoke(app, [*values, "--format", "json"])
+    report = json.loads(result.output)
+    if numerics_available:
+        assert result.exit_code == (0 if command == "inspect" else 4), result.output
+        assert report["phase"] == "complete"
+        assert report["members"][0]["confirmed"] is False
+    else:
+        assert result.exit_code == 2, result.output
+        assert report["error_code"] == "alternatives-extra-required"
+        assert "ithrl[alternatives]" in report["message"]
+    assert path.read_bytes() == before
+    runtime.assert_not_called()

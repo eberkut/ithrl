@@ -25,6 +25,7 @@ The skill installer does not install or upgrade ithrl.
 | Configure and run text-append fuzzing | `docs/fuzzing.md` |
 | Prepare an ablation or compare two explicit contexts | `docs/comparison.md` |
 | Discover and confirm a bounded family of preserving contexts | `docs/alternatives.md` |
+| Test a declared two-component probability-scale interaction | `docs/interactions.md` |
 | Select an exact tool output text span | `docs/comparison.md#select-tool-output-text` |
 | Inspect results, resume work and estimate token costs | `docs/results.md` |
 | Resolve reported failures | `docs/troubleshooting.md` |
@@ -187,6 +188,36 @@ Use `inspect alternatives RUN --member 1` or `--member 2` for a fixed selected s
 unconfirmed bound is unresolved, not demonstrated loss. One confirmed member is one reproducer;
 two confirmed members are structural alternatives. Neither establishes semantic diversity,
 minimality, exhaustive discovery or preservation of their combined removals.
+
+## Test declared interactions
+
+Read the matching source ref's Declared interactions guide and install the `interaction` extra.
+Native interactions remain unqualified; use the guide's provider-free walkthrough for execution.
+Existing reduction or comparison qualification does not qualify this workflow. Preparation and
+result publication require Linux with atomic no-replace rename support.
+
+Use `ithrl prepare interaction CASE --profile PROFILE --output PLAN`, with repeated
+`--component-a ID` and `--component-b ID` options naming complete disjoint whole-record groups.
+Coordinates indicate retained components: `11` keeps both, `10` keeps A, `01` keeps B and `00`
+keeps neither. Refuse undeclared dependency changes even if the four contexts differ. Optional
+`--selection` supplies common omissions and a frozen supported paragraph removal; its edited node
+must survive all cells. Profiles supply execution facts, not historical samples or preservation.
+
+Freeze one direction, threshold, family alpha, equal per-cell final sample count, seed, freshness
+and complete call/time ceilings before calibration. Review
+`ithrl interaction calibrate PLAN --dry-run --format json`, then run calibration only within
+authorization, with a private observation store outside protected inputs. Three eligible
+observations per cell are required; zero matches can be valid. Inspect all cells with
+`ithrl inspect interaction RUN --format json` at `review`. Only `ithrl interaction confirm RUN`
+opens final collection. `resume RUN` preserves the phase and never opens that gate at review.
+
+Final cells share one confirmation clock; review time and global pacing consume the family budget.
+Do not renew a deadline, change the declared groups or replace failed attempts. Require complete,
+archived, eligible final observations in all four cells before reporting an interaction bound.
+`--cell 11`, `10`, `01` or `00` filters inspection only. The reported estimate is always
+`J=p11-p10-p01+p00`; the lower bound concerns the frozen direction of J. An unresolved result
+establishes neither no interaction nor its opposite, and a confirmed contrast alone does not
+identify a historical cause, individual necessity or a logical AND/OR mechanism.
 
 ## Interpret results and costs
 

@@ -160,7 +160,9 @@ async def collect_sampling_block(
     """
 
     _validate_sampling_mutation(mutation, plan)
-    with state_file.acquire_lock(store):
+    with state_file.acquire_lock(
+        store, recover_store=not isinstance(plan.procedure, SampledFamilyCollectionPlan)
+    ):
         return await _collect_sampling_block_owned(
             evidence=evidence,
             original=original,
@@ -203,7 +205,21 @@ async def _collect_sampling_block_owned(
         family_authority.validate(state_file=state_file, store=store, plan=plan, now=clock())
     elif family_authority is not None:
         raise ValueError("parent family authority requires a family collection procedure")
-    if isinstance(plan.procedure, SampledComparisonPlan):
+    if (
+        isinstance(plan.procedure, SampledFamilyCollectionPlan)
+        and plan.procedure.reference is not None
+    ):
+        reference = plan.procedure.reference
+        originals = prepare_candidate(
+            evidence,
+            original.execution_plan,
+            reference.removed_context_ids,
+            mutation=reference.mutation,
+        )
+        selected = prepare_candidate(
+            evidence, candidate.execution_plan, removed_context_ids, mutation=mutation
+        )
+    elif isinstance(plan.procedure, SampledComparisonPlan):
         if removed_context_ids:
             raise ValueError("comparison removals belong to the frozen context selections")
         reference_context, candidate_context = plan.procedure.reference, plan.procedure.candidate

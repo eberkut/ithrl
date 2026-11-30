@@ -23,6 +23,7 @@ $ ithrl [OPTIONS] COMMAND [ARGS]...
 * `extract`: Create a case from a saved session or...
 * `shrink`: Find a smaller context that preserves the...
 * `alternatives`: Discover alternative contexts, review...
+* `interaction`: Calibrate four declared contexts, review,...
 * `inspect`: Inspect saved sessions, cases and reports...
 * `prepare`: Prepare private experiment configurations...
 
@@ -289,6 +290,91 @@ $ ithrl alternatives resume [OPTIONS] {run}
 * `--format <human|json>`: [default: human]
 * `--help`: Show this message and exit.
 
+## `ithrl interaction`
+
+Calibrate four declared contexts, review, then confirm their interaction.
+
+**Usage**:
+
+```console
+$ ithrl interaction [OPTIONS] COMMAND [ARGS]...
+```
+
+**Options**:
+
+* `--help`: Show this message and exit.
+
+**Commands**:
+
+* `calibrate`: Calibrate all four frozen cells, then stop...
+* `confirm`: Approve the reviewed frozen family and...
+* `resume`: Continue an interrupted authorized phase;...
+
+### `ithrl interaction calibrate`
+
+Calibrate all four frozen cells, then stop for inspection and review.
+
+Each cell requires three eligible observations. Zero target matches can pass;
+calibration imposes no rate ordering and contributes no confirmation samples.
+
+**Usage**:
+
+```console
+$ ithrl interaction calibrate [OPTIONS] {plan}
+```
+
+**Arguments**:
+
+* `plan`: Private plan directory from prepare interaction.  [required]
+
+**Options**:
+
+* `--dry-run`: Validate recorded facts and show the budget without detection or creating a run.
+* `--acknowledge-model-execution`: Approve this command&#x27;s bounded native model execution.
+* `--observation-store <path>`: Private SQLite store outside protected inputs.
+* `--format <human|json>`: [default: human]
+* `--help`: Show this message and exit.
+
+### `ithrl interaction confirm`
+
+Approve the reviewed frozen family and open its final confirmation once.
+
+**Usage**:
+
+```console
+$ ithrl interaction confirm [OPTIONS] {run}
+```
+
+**Arguments**:
+
+* `run`: Canonical interaction run directory.  [required]
+
+**Options**:
+
+* `--acknowledge-model-execution`: Approve opening this frozen family&#x27;s confirmation once.
+* `--format <human|json>`: [default: human]
+* `--help`: Show this message and exit.
+
+### `ithrl interaction resume`
+
+Continue an interrupted authorized phase; never open confirmation at review.
+
+**Usage**:
+
+```console
+$ ithrl interaction resume [OPTIONS] {run}
+```
+
+**Arguments**:
+
+* `run`: Canonical interaction run directory.  [required]
+
+**Options**:
+
+* `--acknowledge-model-execution`: Approve continuation within the already authorized phase.
+* `--format <human|json>`: [default: human]
+* `--help`: Show this message and exit.
+
 ## `ithrl inspect`
 
 Inspect saved sessions, cases and reports without running a harness.
@@ -306,6 +392,7 @@ $ ithrl inspect [OPTIONS] COMMAND [ARGS]...
 **Commands**:
 
 * `alternatives`: Inspect published alternative evidence...
+* `interaction`: Inspect published interaction evidence...
 * `costs`: Inspect a saved token-cost report.
 * `comparison`: Inspect a saved context comparison.
 * `tool`: List captured tool output fields or...
@@ -330,6 +417,26 @@ $ ithrl inspect alternatives [OPTIONS] {run}
 **Options**:
 
 * `--member <int range>`: Show frozen member 1 or 2.  [1&lt;=x&lt;=2]
+* `--format <human|json>`: [default: human]
+* `--help`: Show this message and exit.
+
+### `ithrl inspect interaction`
+
+Inspect published interaction evidence without a harness or observation database.
+
+**Usage**:
+
+```console
+$ ithrl inspect interaction [OPTIONS] {run}
+```
+
+**Arguments**:
+
+* `run`: Canonical run directory or saved interaction result JSON.  [required]
+
+**Options**:
+
+* `--cell <11|10|01|00>`: Show one frozen cell (11, 10, 01 or 00).
 * `--format <human|json>`: [default: human]
 * `--help`: Show this message and exit.
 
@@ -504,6 +611,7 @@ $ ithrl prepare [OPTIONS] COMMAND [ARGS]...
 * `shrink`: Generate a native reduction configuration...
 * `compare`: Prepare one source-bound ablation without...
 * `alternatives`: Prepare bounded alternative discovery...
+* `interaction`: Prepare a declared interaction without...
 
 ### `ithrl prepare shrink`
 
@@ -615,6 +723,47 @@ $ ithrl prepare alternatives [OPTIONS] {case}
 * `--candidate-samples <int range>`: Fresh candidate confirmation samples for each member.  [x&gt;=1]
 * `--seed <int range>`: [x&gt;=0]
 * `--freshness <int range>`: Frozen block freshness window in seconds.  [x&gt;=1]
+* `--max-provider-calls <int range>`: [x&gt;=0]
+* `--max-wall-time <int range>`: Entire family wall allowance in seconds.  [x&gt;=1]
+* `--inter-attempt-delay <int range>`: Global pacing in seconds; defaults to zero.  [x&gt;=0]
+* `--format <human|json>`: [default: human]
+* `--help`: Show this message and exit.
+
+### `ithrl prepare interaction`
+
+Prepare a declared interaction without detecting or starting a harness.
+
+Supply a saved comparison profile, or a receipt and its exact saved experiment.
+Required statistics and budgets have no implicit values. Coordinates indicate
+retained components: 11 keeps A+B, 10 keeps A, 01 keeps B and 00 keeps neither.
+A common selection is preserved in all four cells and grants no sample credit.
+
+**Usage**:
+
+```console
+$ ithrl prepare interaction [OPTIONS] {case}
+```
+
+**Arguments**:
+
+* `case`: Immutable source case directory.  [required]
+
+**Options**:
+
+* `--output <path>`: New private immutable plan directory.  [required]
+* `--profile <path>`: Recorded comparison profile supplying execution facts.
+* `--preflight <path>`: Recorded native receipt; requires its exact saved experiment.
+* `--experiment <path>`: Exact resolved experiment associated with --preflight.
+* `--selection <path>`: Optional common omissions and frozen paragraph removal applied to every cell.
+* `--settings <path>`: Optional reusable interaction TOML; explicit options override it.
+* `--component-a <str>`: ID in the complete component A group; repeat for each record.
+* `--component-b <str>`: ID in the complete component B group; repeat for each record.
+* `--direction <positive|negative>`: Prespecified direction of the probability contrast J.
+* `--threshold <float range>`: Strict minimum directed interaction on the probability scale.  [0&lt;=x&lt;=2]
+* `--alpha <float range>`: Whole-family error allocation; each cell receives alpha/4.  [0&lt;=x&lt;=1]
+* `--samples <int range>`: Fixed fresh confirmation observations in each of the four cells.  [x&gt;=1]
+* `--seed <int range>`: [x&gt;=0]
+* `--freshness <int range>`: Complete family confirmation freshness window in seconds.  [x&gt;=1]
 * `--max-provider-calls <int range>`: [x&gt;=0]
 * `--max-wall-time <int range>`: Entire family wall allowance in seconds.  [x&gt;=1]
 * `--inter-attempt-delay <int range>`: Global pacing in seconds; defaults to zero.  [x&gt;=0]

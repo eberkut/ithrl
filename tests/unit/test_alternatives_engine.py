@@ -476,3 +476,86 @@ def test_known_model_reroute_receives_no_valid_credit_or_further_dispatch(tmp_pa
     assert resumed.state.phase == "initial-calibration"
     assert resumed.state.refusal == "ineligible-block"
     assert len(fixture.runner.attempts) == 1
+
+
+def test_creation_refuses_a_different_case_location_before_publishing(tmp_path: Path) -> None:
+    fixture, profile, _ = _campaign(tmp_path)
+    runs_before = set((profile.case_path / ".runs").rglob("*"))
+    with pytest.raises(AlternativesError, match="case-location-mismatch"):
+        create_alternatives_run(
+            case_path=tmp_path / "different-case",
+            evidence=fixture.evidence,
+            prepared=fixture.prepared,
+            profile=profile,
+            store=fixture.store,
+        )
+    assert set((profile.case_path / ".runs").rglob("*")) == runs_before
+    assert fixture.runner.attempts == []
+
+
+def test_preparation_refuses_current_resource_limits_outside_the_frozen_profile(
+    tmp_path: Path,
+) -> None:
+    from dataclasses import replace
+
+    fixture, profile, _ = _campaign(tmp_path)
+    limits = fixture.prepared.resource_limits
+    changed = type(limits).model_validate(
+        {**limits.model_dump(), "max_native_output_bytes": limits.max_native_output_bytes + 1}
+    )
+    with pytest.raises(AlternativesError, match="current-execution-mismatch"):
+        prepare_alternatives(
+            fixture.evidence, replace(fixture.prepared, resource_limits=changed), profile
+        )
+    assert fixture.runner.attempts == []
+
+
+def test_invalid_action_refuses_before_loading_or_dispatching(tmp_path: Path) -> None:
+    from typing import cast
+
+    fixture, _, state = _campaign(tmp_path)
+    before = state.path.read_bytes()
+    with pytest.raises(AlternativesError, match="action-invalid"):
+        _run(fixture, state, cast(Any, "approve"))
+    assert state.path.read_bytes() == before
+    assert fixture.runner.attempts == []
+
+
+def test_examination_requires_a_durably_selected_proposal(tmp_path: Path) -> None:
+    from ithrl.alternatives.engine import _Campaign
+
+    fixture, _, state = _campaign(tmp_path)
+    with state.acquire_lock():
+        owner = _Campaign(
+            fixture.evidence, fixture.prepared, state, fixture.store, lambda: datetime.now(UTC)
+        )
+        before = state.path.read_bytes()
+        with pytest.raises(AlternativesError, match="proposal-missing"):
+            asyncio.run(owner.examine())
+        assert state.path.read_bytes() == before
+    assert fixture.runner.attempts == []
+
+
+def test_existing_block_intent_cannot_be_reused_for_another_candidate(tmp_path: Path) -> None:
+    from ithrl.alternatives.engine import _Campaign
+    from ithrl.runner import prepare_candidate
+
+    fixture, _, state = _campaign(tmp_path)
+    with state.acquire_lock():
+        owner = _Campaign(
+            fixture.evidence, fixture.prepared, state, fixture.store, lambda: datetime.now(UTC)
+        )
+        child = owner.state.discovery
+        plan = owner._plan(child, child.candidate, "calibration", "calibration-discovery")
+        file = owner.child(child)
+        with file.acquire_lock(fixture.store, recover_store=False):
+            file.admit_block(fixture.store, plan)
+        context_id = next(
+            node.id for node in fixture.evidence.context.nodes if node.path == "/input/0"
+        )
+        changed = prepare_candidate(
+            fixture.evidence, fixture.prepared.execution_plan, (context_id,)
+        )
+        with pytest.raises(AlternativesError, match="block-intent-mismatch"):
+            owner._plan(child, changed, "calibration", "calibration-discovery")
+    assert fixture.runner.attempts == []

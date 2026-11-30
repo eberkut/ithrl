@@ -676,16 +676,22 @@ class ObservationStore:
         self.path = path
 
     @contextmanager
-    def acquire_sampling_lock(self) -> Generator[None]:
+    def acquire_sampling_lock(self, *, recover: bool = True) -> Generator[None]:
         """Serialize sampled ownership across reconciliation and progress publication.
 
         SQLite transactions still protect individual appends. This wider lock belongs to
         sampled run storage and must be held across a reservation's dispatch lifecycle.
+        Legacy workflows recover interrupted writes under the lock. Family children
+        disable recovery and use their bound active continuation gate instead.
         """
 
         if not os.path.lexists(self.path):
             raise ObservationStoreError("observation database is unavailable")
-        self.initialize()
+        # Refuse unsafe controlling paths before creating a lock or recovering SQLite.
+        try:
+            self._existing_read_layout()
+        except (OSError, UnsafePathError):
+            raise ObservationStoreError("observation database is unavailable or unsafe") from None
         lock_path = self.path.with_name(f"{self.path.name}.sampling.lock")
         _reject_symlink_components(lock_path)
         try:
@@ -699,6 +705,12 @@ class ObservationStore:
                 "another sampled run is using the observation store"
             ) from error
         try:
+            if recover:
+                # Legacy workflows recover interrupted SQLite writes under ownership.
+                # Family children instead use their bound active recovery gate.
+                self.initialize()
+            else:
+                self.validate_existing(strict_layout=False)
             yield
         finally:
             lock.release()
@@ -858,6 +870,7 @@ class ObservationStore:
                 arm.value,
             ),
             order_by="attempt",
+            read_only=False,
         )
 
     def list_for_experiment(self, experiment_digest: str) -> tuple[Observation, ...]:
@@ -866,7 +879,7 @@ class ObservationStore:
         if not experiment_digest:
             raise ValueError("experiment_digest must not be empty")
         self.initialize()
-        return self._select("experiment_digest = ?", (experiment_digest,))
+        return self._select("experiment_digest = ?", (experiment_digest,), read_only=False)
 
     def read_snapshot(
         self, *, case_digest: str, experiment_digest: str, limit: int = 10_000
@@ -914,16 +927,18 @@ class ObservationStore:
         except sqlite3.Error:
             raise ObservationStoreError("cannot read a bounded observation snapshot") from None
 
-    def validate_existing(self) -> None:
+    def validate_existing(self, *, strict_layout: bool = True) -> None:
         """Validate an existing private rollback-journal store without modifying it.
 
         This does not initialize an empty database, repair permissions, acquire
-        a sampling lock, or accept WAL stores. Normal collection still uses
-        initialize() and its existing creation and ownership rules.
+        a sampling lock, or accept WAL stores. New collection initializes its
+        store explicitly; rollback recovery requires bound active continuation.
+        Strict layout validation freezes all metadata. Transactional validation
+        permits cooperating writes after the read while retaining file identity.
         """
 
         try:
-            with self._existing_read_connection():
+            with self._existing_read_connection(strict_layout=strict_layout):
                 pass
         except sqlite3.Error as error:
             if getattr(error, "sqlite_errorcode", None) == sqlite3.SQLITE_READONLY_ROLLBACK:
@@ -1029,14 +1044,20 @@ class ObservationStore:
             )
         return layout
 
+    def _rollback_read_layout(self) -> dict[Path, tuple[int, ...]]:
+        layout = self._existing_read_layout()
+        with self.path.open("rb") as source:
+            header = source.read(20)
+        if header[:16] != b"SQLite format 3\x00" or header[18:20] != b"\x01\x01":
+            raise ObservationStoreError("observation reads require rollback-journal SQLite")
+        return layout
+
     @contextmanager
-    def _existing_read_connection(self, *, recover: bool = False) -> Generator[sqlite3.Connection]:
+    def _existing_read_connection(
+        self, *, recover: bool = False, strict_layout: bool = True
+    ) -> Generator[sqlite3.Connection]:
         try:
-            layout = self._existing_read_layout()
-            with self.path.open("rb") as source:
-                header = source.read(20)
-            if header[:16] != b"SQLite format 3\x00" or header[18:20] != b"\x01\x01":
-                raise ObservationStoreError("observation reads require rollback-journal SQLite")
+            layout = self._rollback_read_layout()
             with closing(
                 sqlite3.connect(
                     self.path.absolute().as_uri() + ("?mode=rw" if recover else "?mode=ro"),
@@ -1056,8 +1077,17 @@ class ObservationStore:
                 connection.execute("BEGIN")
                 self._validate_schema(connection, _user_tables(connection))
                 yield connection
-            if not recover and self._existing_read_layout() != layout:
-                raise ObservationStoreError("observation database changed during read")
+            if not recover:
+                finished = self._rollback_read_layout()
+                # Reference queries own one SQLite snapshot. A later cooperating
+                # write or idempotent permission check does not invalidate its rows.
+                # Strict exports additionally freeze the complete physical layout.
+                if (
+                    finished != layout
+                    if strict_layout
+                    else finished[self.path][:2] != layout[self.path][:2]
+                ):
+                    raise ObservationStoreError("observation database changed during read")
         except FileNotFoundError:
             raise
         except (OSError, UnsafePathError):
@@ -1072,7 +1102,6 @@ class ObservationStore:
             raise ValueError("observation_id must not be empty")
         if not os.path.lexists(self.path):
             raise ObservationStoreError("observation database is unavailable")
-        self.initialize()
         try:
             observations = self._select("observation_id = ?", (observation_id,))
         except (ValidationError, ValueError) as error:
@@ -1089,12 +1118,10 @@ class ObservationStore:
             raise ValueError("observation references must be nonempty and unique")
         if not os.path.lexists(self.path):
             raise ObservationStoreError("observation database is unavailable")
-        self.initialize()
         observations: dict[str, Observation] = {}
         columns = ", ".join(_OBSERVATION_COLUMNS)
         try:
-            with self._connection() as connection:
-                connection.execute("BEGIN")
+            with self._existing_read_connection(strict_layout=False) as connection:
                 # Keep below older SQLite parameter limits, including on Python 3.12.
                 for start in range(0, len(references), 512):
                     batch = references[start : start + 512]
@@ -1107,7 +1134,7 @@ class ObservationStore:
                     for row in rows:
                         observation = _from_row(row)
                         observations[observation.observation_id] = observation
-        except sqlite3.Error as error:
+        except (sqlite3.Error, FileNotFoundError) as error:
             raise ObservationStoreError("cannot resolve observation references") from error
         except (ValidationError, ValueError) as error:
             raise ObservationStoreError("stored observation is invalid") from error
@@ -1132,7 +1159,6 @@ class ObservationStore:
             raise ValueError("attempt must be a positive integer")
         if not os.path.lexists(self.path):
             raise ObservationStoreError("observation database is unavailable")
-        self.initialize()
         try:
             observations = self._select(
                 """
@@ -1212,9 +1238,14 @@ class ObservationStore:
         parameters: Iterable[str | int],
         *,
         order_by: str = "recorded_at, observation_id",
+        read_only: bool = True,
     ) -> tuple[Observation, ...]:
         try:
-            with self._connection() as connection:
+            with (
+                self._existing_read_connection(strict_layout=False)
+                if read_only
+                else self._connection()
+            ) as connection:
                 rows = connection.execute(
                     f"""
                     SELECT observation_id, recorded_at, case_digest, candidate_digest,
@@ -1228,7 +1259,7 @@ class ObservationStore:
                     """,  # noqa: S608 -- SQL fragments are private module constants.
                     tuple(parameters),
                 ).fetchall()
-        except sqlite3.Error as error:
+        except (sqlite3.Error, FileNotFoundError) as error:
             raise ObservationStoreError(
                 f"cannot query observation database: {self.path}"
             ) from error
