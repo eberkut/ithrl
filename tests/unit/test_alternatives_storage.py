@@ -43,6 +43,69 @@ _COST = SamplingAttemptCost(provider_calls=0, runner_seconds=1)
 type Family = tuple[AlternativesState, ObservationStore]
 
 
+def test_family_directory_entries_are_durable_before_create_returns(
+    family: Family,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ithrl.alternatives.storage as storage
+
+    state, _ = family
+    original = storage.sync_directory
+    synced: list[Path] = []
+
+    def sync(path: Path) -> None:
+        original(path)
+        synced.append(path)
+
+    monkeypatch.setattr(storage, "sync_directory", sync)
+    parent = AlternativesStateFile.create(state)
+    assert synced == [state.profile.case_path, parent.path.parent, parent.path.parent.parent]
+    assert parent.path.is_file()
+
+
+@pytest.mark.parametrize("existing_directory", [False, True])
+@pytest.mark.parametrize("sync_fails", [False, True])
+def test_child_parent_sync_precedes_state_publication_even_after_interrupted_mkdir(
+    family: Family,
+    monkeypatch: pytest.MonkeyPatch,
+    existing_directory: bool,
+    sync_fails: bool,
+) -> None:
+    import ithrl.alternatives.storage as storage
+
+    state, store = family
+    parent = AlternativesStateFile.create(state)
+    directory = state.profile.case_path / ".runs" / state.discovery.run_id
+    if existing_directory:
+        directory.mkdir(mode=0o700)
+    events: list[str] = []
+    original_sync, original_write = storage.sync_directory, SampledRunStateFile._write
+
+    def sync(path: Path) -> None:
+        assert path == directory.parent
+        events.append("sync")
+        if sync_fails:
+            raise OSError("directory sync failed")
+        original_sync(path)
+
+    def write(file: SampledRunStateFile, value: Any) -> None:
+        events.append("write")
+        original_write(file, value)
+
+    monkeypatch.setattr(storage, "sync_directory", sync)
+    monkeypatch.setattr(SampledRunStateFile, "_write", write)
+    with parent.acquire_lock():
+        if sync_fails:
+            with pytest.raises(OSError, match="directory sync failed"):
+                parent.ensure_child(state, state.discovery, store, cost=_COST)
+            assert events == ["sync"]
+            assert not (directory / "sampled-state.json").exists()
+        else:
+            child = parent.ensure_child(state, state.discovery, store, cost=_COST)
+            assert events == ["sync", "write"]
+            assert child.path.is_file()
+
+
 @pytest.fixture
 def family(tmp_path: Path) -> Family:
     workspace = extract_inference(

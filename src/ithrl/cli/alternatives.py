@@ -131,6 +131,12 @@ def _refuse(
         else "alternatives-input-invalid"
     )
     message = "Alternative workflow refused; verify private inputs and explicit settings."
+    if code == "alternatives-unbound-store-recovery-unsupported":
+        message = (
+            "This workflow cannot recover a store without a bound run. Preserve the database "
+            "and journal; use a new private store for discovery. See the Alternatives guide's "
+            "recovery procedure."
+        )
     if isinstance(error, ValidationError):
         flags = {
             ("margin",): "--margin",
@@ -573,7 +579,8 @@ def discover(
     """Discover and calibrate a frozen family, then stop for inspection and review."""
     try:
         profile = load_alternatives_profile(plan)
-        store_path = _store_path(profile, observation_store, protected=(plan.absolute(),))
+        plan_directory = plan if plan.is_dir() else plan.parent
+        store_path = _store_path(profile, observation_store, protected=(plan_directory.absolute(),))
         if dry_run:
             evidence = CaseWorkspace.open(profile.case_path).load()
             validate_alternatives_profile(evidence, profile)
@@ -589,7 +596,8 @@ def discover(
         prepare_alternatives(evidence, prepared, profile)
         if os.path.lexists(store_path):
             store.validate_existing()
-        store.initialize()
+        else:
+            store.initialize(require_new=True)
         state_file = create_alternatives_run(
             case_path=profile.case_path,
             evidence=evidence,
@@ -611,7 +619,7 @@ def discover(
         _refuse(
             "alternatives",
             output_format,
-            AlternativesError("alternatives-store-recovery-requires-continuation"),
+            AlternativesError("alternatives-unbound-store-recovery-unsupported"),
         )
     except ImportError:
         fail(

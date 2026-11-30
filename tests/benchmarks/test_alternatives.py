@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from ithrl.context import content_digest
-from ithrl.experiment import SampledFamilyCollectionPlan
+from ithrl.experiment import SampledFamilyCollectionPlan, _family_collection_digest
 from unit.test_family_collection import _procedure
 
 pytestmark = pytest.mark.benchmark
@@ -29,5 +29,11 @@ def test_repeated_family_identity(benchmark: Any, working_set: int) -> None:
             for index in range(128)
         )
 
-    result = benchmark.pedantic(hydrate, rounds=10, iterations=1)
+    def setup() -> tuple[tuple[()], dict[str, object]]:
+        _family_collection_digest.cache_clear()
+        for plan in plans:
+            _ = plan.digest
+        return (), {}
+
+    result = benchmark.pedantic(hydrate, setup=setup, rounds=10, iterations=1)
     assert result == tuple(expected[index % working_set] for index in range(128))

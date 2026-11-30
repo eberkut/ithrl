@@ -118,8 +118,17 @@ def test_profile_json_is_checked_before_typed_parsing(
         if invalid == "duplicate"
         else source.replace('"alpha":0.05', '"alpha":NaN', 1)
         if invalid == "nonfinite"
-        else source[:-1] + ',"unknown":' + "[" * 100 + "0" + "]" * 100 + "}"
+        else source[:-1] + ',"unknown":' + "[" * 130 + "0" + "]" * 130 + "}"
     )
+    from ithrl.alternatives.preparation import checked_json
+
+    message = {
+        "duplicate": "duplicate key",
+        "nonfinite": "non-finite number",
+        "deep": "nesting exceeds",
+    }[invalid]
+    with pytest.raises(ValueError, match=message):
+        checked_json(source)
     atomic_write(destination, source)
     with pytest.raises(AlternativesError, match="profile-invalid"):
         load_alternatives_profile(destination)

@@ -387,14 +387,24 @@ def _revalidate(evidence: AlternativesEvidence, **changes: Any) -> AlternativesE
     )
 
 
+def _saved_snapshot(path: Path, evidence: AlternativesEvidence) -> Path:
+    """Supply portable private input to loader tests independently of publication."""
+
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    path.write_text(evidence.model_dump_json())
+    path.chmod(0o600)
+    return path
+
+
 @pytest.mark.parametrize("members", [0, 1, 2])
 def test_private_result_round_trip_and_content_safe_offline_report(
     tmp_path: Path, members: int
 ) -> None:
     evidence = _snapshot(tmp_path, members=members)
     path = tmp_path / "private" / "result.json"
-    assert write_alternatives_result(path, evidence) == path
-    assert path.stat().st_mode & 0o777 == 0o600
+    _saved_snapshot(path, evidence)
+    if os.name == "posix":
+        assert path.stat().st_mode & 0o777 == 0o600
     loaded = load_alternatives_result(path)
     assert loaded == evidence
     report = alternatives_report(loaded)
@@ -423,8 +433,155 @@ def test_complete_family_does_not_promote_one_member_from_partial_or_missing_oth
     )
     assert incomplete.member_preservation(1).confirmed is None
     assert incomplete.member_preservation(2).lower_bound is None
-    missing = _revalidate(evidence, runs=evidence.runs[:-1], blocks=evidence.blocks[:-2])
-    assert missing.member_preservation(1).confirmed is None
+    with pytest.raises(ValueError, match="requires complete passing calibration"):
+        _revalidate(evidence, runs=evidence.runs[:-1], blocks=evidence.blocks[:-2])
+
+
+@pytest.mark.parametrize("members", [1, 2])
+def test_complete_confirmation_requires_the_final_progress_to_be_archived(
+    tmp_path: Path,
+    members: int,
+) -> None:
+    evidence = _snapshot(tmp_path, members=members)
+    unarchived = _changed_block(
+        evidence, len(evidence.blocks) - 1, evidence.blocks[-1], archived=False
+    )
+    assert evidence.blocks[-1].complete
+    for member in range(1, members + 1):
+        assert evidence.member_preservation(member).confirmed is True
+        assert unarchived.member_preservation(member).lower_bound is None
+
+
+@pytest.mark.parametrize("slot", [0, 1])
+@pytest.mark.parametrize("arm", ["baseline", "candidate"])
+def test_confirmation_requires_both_calibration_arms_to_pass_for_every_member(
+    tmp_path: Path,
+    slot: int,
+    arm: str,
+) -> None:
+    evidence = _snapshot(tmp_path, members=2)
+    index = next(
+        index
+        for index, block in enumerate(evidence.blocks)
+        if block.plan.procedure == evidence.state.members[slot].procedure
+        and block.plan.role == "calibration"
+    )
+    block = evidence.blocks[index]
+    changed = 0
+    attempts = []
+    for attempt in block.attempts:
+        if attempt.observation.arm.value == arm and changed < 2:
+            attempt = attempt.model_copy(
+                update={
+                    "observation": attempt.observation.model_copy(
+                        update={"outcome": ObservationOutcome.NO_MATCH}
+                    )
+                }
+            )
+            changed += 1
+        attempts.append(attempt)
+    failed = block.model_copy(update={"attempts": tuple(attempts)})
+    with pytest.raises(ValueError, match="requires complete passing calibration"):
+        _changed_block(evidence, index, failed)
+    calibration = _calibration_stage(evidence)
+    index = next(i for i, block in enumerate(calibration.blocks) if block.plan == failed.plan)
+    retained = _changed_block(calibration, index, failed)
+    assert retained.state.phase == "calibration"
+    assert _revalidate(retained, state=retained.state.model_copy(update={"phase": "stopped"}))
+
+
+@pytest.mark.parametrize("conflict", ["position", "chronology"])
+def test_pending_dispatch_follows_its_resolved_block_progress(
+    tmp_path: Path,
+    conflict: str,
+) -> None:
+    evidence = _snapshot(tmp_path)
+    block = evidence.blocks[0]
+    first, latest, following = block.attempts
+    position = 0 if conflict == "position" else 2
+    pending = SamplingDispatchReservation(
+        block_id=block.plan.block_id,
+        block_digest=block.plan.digest,
+        schedule_position=position,
+        arm=block.plan.schedule[position],
+        attempt=3,
+        attempt_id=following.observation.attempt_evidence.attempt_id,
+        attempt_digest=following.observation.attempt_evidence.attempt_digest,
+        reserved_at=latest.observation.recorded_at
+        + timedelta(microseconds=1 if conflict == "position" else -1),
+        provider_calls=0,
+        runner_seconds=1,
+    )
+    with pytest.raises(ValueError, match="pending dispatch conflicts"):
+        _changed_block(
+            evidence,
+            0,
+            block.model_copy(update={"attempts": (first, latest)}),
+            archived=False,
+            pending=pending,
+        )
+
+
+@pytest.mark.parametrize("activity", ["recorded", "pending", "none"])
+def test_confirmation_manifest_cannot_predate_completed_calibration(
+    tmp_path: Path,
+    activity: str,
+) -> None:
+    evidence = _snapshot(tmp_path, members=2)
+    final = next(block for block in evidence.blocks if block.plan.role == "confirmation")
+    first = final.attempts[0]
+    # The last member has calibrated but its confirmation block is not admitted.
+    # Its own next-block timestamp guard cannot establish cross-member ordering yet.
+    payload = evidence.model_dump()
+    unopened = evidence.state.confirmation_plans[-1].block_id
+    payload["blocks"] = tuple(
+        block for block in payload["blocks"] if block["plan"]["block_id"] != unopened
+    )
+    payload["runs"][-1]["blocks"] = payload["runs"][-1]["blocks"][:-1]
+    payload["state"]["phase"] = "confirmation"
+    if activity != "recorded":
+        for run in payload["runs"]:
+            for progress in run["blocks"]:
+                if progress["plan"]["role"] == "confirmation":
+                    progress.update(observations=(), archived=False)
+            if activity == "pending" and run["run_id"] == evidence.state.members[0].run_id:
+                run["pending"] = SamplingDispatchReservation(
+                    block_id=final.plan.block_id,
+                    block_digest=final.plan.digest,
+                    schedule_position=0,
+                    arm=final.plan.schedule[0],
+                    attempt=1,
+                    attempt_id=first.observation.attempt_evidence.attempt_id,
+                    attempt_digest=first.observation.attempt_evidence.attempt_digest,
+                    reserved_at=first.observation.recorded_at,
+                    provider_calls=0,
+                    runner_seconds=1,
+                ).model_dump()
+        for block in payload["blocks"]:
+            if block["plan"]["role"] == "confirmation":
+                block["attempts"] = ()
+    evidence = AlternativesEvidence.model_validate(payload)
+    index = next(
+        index
+        for index, block in enumerate(evidence.blocks)
+        if block.plan.procedure == evidence.state.members[-1].procedure
+        and block.plan.role == "calibration"
+    )
+    block = evidence.blocks[index]
+    last = block.attempts[-1]
+    opened = evidence.state.confirmation_opened_at
+    assert opened is not None
+    late = last.model_copy(
+        update={
+            "observation": last.observation.model_copy(
+                update={"recorded_at": opened + timedelta(microseconds=1)}
+            )
+        }
+    )
+    with pytest.raises(ValueError, match="frozen sequential collection order"):
+        _changed_block(
+            evidence, index, block.model_copy(update={"attempts": (*block.attempts[:-1], late)})
+        )
 
 
 @pytest.mark.parametrize(
@@ -502,10 +659,20 @@ def test_private_loader_rejects_strict_json_failures_without_echoing_content(
         load_alternatives_result(path)
 
 
-@pytest.mark.parametrize("unsafe", ["public", "symlink", "hardlink"])
+@pytest.mark.parametrize(
+    "unsafe",
+    [
+        pytest.param(
+            "public",
+            marks=pytest.mark.skipif(os.name != "posix", reason="POSIX private-mode contract"),
+        ),
+        "symlink",
+        "hardlink",
+    ],
+)
 def test_private_loader_refuses_unsafe_files(tmp_path: Path, unsafe: str) -> None:
     evidence = _snapshot(tmp_path)
-    original = write_alternatives_result(tmp_path / "private" / "result.json", evidence)
+    original = _saved_snapshot(tmp_path / "private" / "result.json", evidence)
     if unsafe == "public":
         original.chmod(0o644)
         path = original
@@ -519,6 +686,7 @@ def test_private_loader_refuses_unsafe_files(tmp_path: Path, unsafe: str) -> Non
         load_alternatives_result(path)
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
 def test_snapshot_replacement_preserves_history_and_rejects_foreign_family(tmp_path: Path) -> None:
     evidence = _snapshot(tmp_path)
     path = write_alternatives_result(tmp_path / "private" / "result.json", evidence)
@@ -537,7 +705,7 @@ def test_snapshot_replacement_preserves_history_and_rejects_foreign_family(tmp_p
     assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("failure", ["phase", "calibration", "ineligible", "small-sample"])
+@pytest.mark.parametrize("failure", ["phase", "ineligible", "small-sample"])
 def test_family_conclusion_requires_reviewed_calibration_and_complete_eligible_evidence(
     tmp_path: Path, failure: str
 ) -> None:
@@ -546,57 +714,32 @@ def test_family_conclusion_requires_reviewed_calibration_and_complete_eligible_e
         evidence = _revalidate(
             evidence, state=evidence.state.model_copy(update={"phase": "confirmation"})
         )
-    elif failure in {"calibration", "ineligible"}:
+    elif failure == "ineligible":
         block_index = next(
             index
             for index, block in enumerate(evidence.blocks)
-            if block.plan.procedure
-            == evidence.state.members[0 if failure == "calibration" else -1].procedure
-            and block.plan.role == ("calibration" if failure == "calibration" else "confirmation")
+            if block.plan.procedure == evidence.state.members[-1].procedure
+            and block.plan.role == "confirmation"
         )
         block = evidence.blocks[block_index]
-        attempts = list(block.attempts)
-        indices = (
-            [
-                index
-                for index, attempt in enumerate(attempts)
-                if attempt.observation.arm.value == "candidate"
-            ][:2]
-            if failure == "calibration"
-            else [0]
-        )
-        for index in indices:
-            observation = attempts[index].observation
-            if failure == "calibration":
-                observation = observation.model_copy(
-                    update={"outcome": ObservationOutcome.NO_MATCH}
+        first = block.attempts[0]
+        observation = first.observation
+        saved = observation.attempt_evidence
+        assert saved.accounting is not None
+        saved = saved.model_copy(
+            update={
+                "accounting": saved.accounting.model_copy(
+                    update={"source_store_effect": "may-change"}
                 )
-            else:
-                saved = observation.attempt_evidence
-                assert saved.accounting is not None
-                saved = saved.model_copy(
-                    update={
-                        "accounting": saved.accounting.model_copy(
-                            update={"source_store_effect": "may-change"}
-                        )
-                    }
-                )
-                observation = observation.model_copy(update={"attempt_evidence": saved})
-            attempts[index] = attempts[index].model_copy(update={"observation": observation})
-        block = block.model_copy(update={"attempts": tuple(attempts)})
-        blocks = (*evidence.blocks[:block_index], block, *evidence.blocks[block_index + 1 :])
-        review = content_digest(
-            [
-                b.model_dump(mode="json")
-                for b in blocks
-                if b.plan.role == "calibration"
-                and b.plan.procedure != evidence.state.discovery.procedure
-            ]
+            }
         )
-        evidence = _revalidate(
+        changed = first.model_copy(
+            update={"observation": observation.model_copy(update={"attempt_evidence": saved})}
+        )
+        evidence = _changed_block(
             evidence,
-            blocks=blocks,
-            state=evidence.state.model_copy(update={"calibration_review_digest": review}),
+            block_index,
+            block.model_copy(update={"attempts": (changed, *block.attempts[1:])}),
         )
     results = tuple(evidence.member_preservation(index) for index in (1, 2))
     if failure == "small-sample":
@@ -612,7 +755,7 @@ def test_source_bound_loading_needs_no_observation_store_or_native_execution(
 ) -> None:
     evidence = _snapshot(tmp_path, members=1)
     source = CaseWorkspace(tmp_path / "case").load()
-    path = write_alternatives_result(tmp_path / "private" / "result.json", evidence)
+    path = _saved_snapshot(tmp_path / "private" / "result.json", evidence)
 
     def forbidden(*args: object, **kwargs: object) -> Any:
         pytest.fail("offline interpretation must not open an observation database")
@@ -675,6 +818,7 @@ def test_family_rejects_cross_child_evidence_reuse(tmp_path: Path, duplicate: st
         )
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
 def test_latest_snapshot_cannot_discard_recorded_observations(tmp_path: Path) -> None:
     evidence = _snapshot(tmp_path)
     path = write_alternatives_result(tmp_path / "private" / "result.json", evidence)
@@ -943,6 +1087,7 @@ def test_process_interruption_cannot_leave_a_published_hardlinked_snapshot(
     assert load_alternatives_result(destination) == evidence
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
 def test_first_publication_never_replaces_a_concurrent_foreign_leaf(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1488,8 +1633,10 @@ def test_source_binding_checks_claimed_closure_and_background_identity(tmp_path:
         ("lost-run", "snapshot loses child progress"),
         ("child-identity", "snapshot changes its child identity"),
         ("observation-facts", "snapshot changes resolved observations"),
+        ("store-identity", "snapshot cannot replace its frozen history"),
     ],
 )
+@pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
 def test_snapshot_extension_preserves_child_and_resolved_observation_history(
     tmp_path: Path, history: str, message: str
 ) -> None:
@@ -1502,6 +1649,11 @@ def test_snapshot_extension_preserves_child_and_resolved_observation_history(
         run = previous.runs[0]
         approval = run.approvals[0].model_copy(update={"approval_id": "changed-approval"})
         changes["runs"] = (run.model_copy(update={"approvals": (approval,)}),)
+    elif history == "store-identity":
+        device, inode = previous.state.observation_store_identity
+        changes["state"] = previous.state.model_copy(
+            update={"observation_store_identity": (device, inode + 1)}
+        )
     else:
         block = previous.blocks[0]
         attempt = block.attempts[0]
@@ -1521,9 +1673,10 @@ def test_snapshot_extension_preserves_child_and_resolved_observation_history(
     assert load_alternatives_result(path) == previous
 
 
-@pytest.mark.parametrize("resolved", [False, True])
+@pytest.mark.parametrize("resolution", ["missing", "valid", "before-reservation", "wrong-ordinal"])
+@pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
 def test_snapshot_extension_requires_exact_resolution_of_pending_dispatch(
-    tmp_path: Path, resolved: bool
+    tmp_path: Path, resolution: str
 ) -> None:
     full = _snapshot(tmp_path)
     block = full.blocks[0]
@@ -1533,10 +1686,14 @@ def test_snapshot_extension_requires_exact_resolution_of_pending_dispatch(
         block_digest=block.plan.digest,
         schedule_position=0,
         arm=block.plan.schedule[0],
-        attempt=1,
+        attempt=2 if resolution == "wrong-ordinal" else 1,
         attempt_id=first.observation.attempt_evidence.attempt_id,
         attempt_digest=first.observation.attempt_evidence.attempt_digest,
-        reserved_at=block.plan.frozen_at,
+        reserved_at=(
+            first.observation.recorded_at + timedelta(microseconds=1)
+            if resolution == "before-reservation"
+            else block.plan.frozen_at
+        ),
         provider_calls=0,
         runner_seconds=1,
     )
@@ -1546,7 +1703,7 @@ def test_snapshot_extension_requires_exact_resolution_of_pending_dispatch(
     path = write_alternatives_result(tmp_path / "private" / "result.json", previous)
     run = previous.runs[0]
     progress = run.blocks[0]
-    if resolved:
+    if resolution != "missing":
         block = block.model_copy(update={"attempts": (first,)})
         progress = progress.model_copy(
             update={"observations": full.runs[0].blocks[0].observations[:1]}
@@ -1560,7 +1717,7 @@ def test_snapshot_extension_requires_exact_resolution_of_pending_dispatch(
         blocks=(block,),
         recorded_at=previous.recorded_at + timedelta(seconds=1),
     )
-    if resolved:
+    if resolution == "valid":
         write_alternatives_result(path, updated)
         assert load_alternatives_result(path) == updated
         assert updated.runs[0].blocks[0].observations[0].attempt_id == pending.attempt_id

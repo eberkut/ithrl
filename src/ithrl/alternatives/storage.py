@@ -27,6 +27,7 @@ from ithrl.case.filesystem import (
     prepare_private_directory,
     read_safe_bytes,
     reject_symlink_components,
+    sync_directory,
     validate_existing_root,
 )
 from ithrl.execution.budget import SamplingAttemptCost
@@ -194,11 +195,13 @@ class AlternativesStateFile:
         validate_existing_root(state.profile.case_path)
         runs = state.profile.case_path / ".runs"
         prepare_private_directory(runs)
+        sync_directory(state.profile.case_path)
         directory = runs / state.run_id
         directory.mkdir(mode=0o700, exist_ok=False)
         instance = cls(directory / "alternatives-state.json")
         with instance.acquire_lock():
             instance.write(state)
+        sync_directory(runs)
         return instance
 
     @contextmanager
@@ -268,11 +271,7 @@ class AlternativesStateFile:
                 stream.flush()
                 os.fsync(stream.fileno())
             temporary.replace(self.path)
-            descriptor = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(descriptor)
-            finally:
-                os.close(descriptor)
+            sync_directory(self.path.parent)
         finally:
             temporary.unlink(missing_ok=True)
 
@@ -303,6 +302,7 @@ class AlternativesStateFile:
                 validate_existing_root(instance.path.parent)
             else:
                 instance.path.parent.mkdir(mode=0o700)
+            sync_directory(instance.path.parent.parent)
         with instance.acquire_lock(store):
             if not os.path.lexists(instance.path):
                 _validate_interrupted_child(instance.path.parent)

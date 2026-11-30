@@ -154,6 +154,99 @@ def test_confirm_before_review_refuses_without_attempts(tmp_path: Path) -> None:
     assert fixture.runner.attempts == []
 
 
+def test_clock_rollback_cannot_commit_confirmation_before_calibration(
+    tmp_path: Path,
+) -> None:
+    from ithrl.alternatives.engine import _Campaign
+
+    fixture, _, state = _campaign(tmp_path)
+    reviewed = _run(fixture, state)
+    assert reviewed.state.selected_at is not None
+    before = state.path.read_bytes()
+    attempts = len(fixture.runner.attempts)
+    with state.acquire_lock():
+        campaign = _Campaign(
+            fixture.evidence,
+            fixture.prepared,
+            state,
+            fixture.store,
+            lambda: reviewed.state.selected_at + timedelta(microseconds=1),
+        )
+        with pytest.raises(AlternativesError, match="clock-precedes-progress"):
+            campaign.open_confirmation()
+    assert state.path.read_bytes() == before
+    assert len(fixture.runner.attempts) == attempts
+    assert _run(fixture, state, "confirm").state.phase == "complete"
+
+
+def test_clock_rollback_cannot_commit_selection_before_discovery_evidence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ithrl.alternatives.engine import _Campaign
+
+    fixture, _, state = _campaign(tmp_path)
+    select = _Campaign.select
+
+    def rolled_back(campaign: _Campaign) -> None:
+        before = campaign.file.path.read_bytes()
+        clock = campaign.clock
+        campaign.clock = lambda: campaign.state.started_at
+        try:
+            with pytest.raises(AlternativesError, match="clock-precedes-progress"):
+                select(campaign)
+            assert campaign.file.path.read_bytes() == before
+        finally:
+            campaign.clock = clock
+        raise SystemExit("selection clock rollback")
+
+    monkeypatch.setattr(_Campaign, "select", rolled_back)
+    with pytest.raises(SystemExit, match="selection clock rollback"):
+        _run(fixture, state)
+    before = len([attempt for attempt in fixture.runner.attempts if attempt.phase == "discovery"])
+    monkeypatch.setattr(_Campaign, "select", select)
+    reviewed = _run(fixture, state, "resume")
+    assert reviewed.state.phase == "review"
+    assert (
+        len([attempt for attempt in fixture.runner.attempts if attempt.phase == "discovery"])
+        == before
+    )
+
+
+@pytest.mark.parametrize("execution_error", [None, RuntimeError("execution"), SystemExit("loss")])
+def test_snapshot_failure_preserves_the_primary_execution_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    execution_error: BaseException | None,
+) -> None:
+    from ithrl.alternatives.engine import _Campaign
+
+    fixture, _, state = _campaign(tmp_path)
+    snapshot = _Campaign.snapshot
+    executed = False
+    failure = OSError("snapshot publication failed")
+
+    async def discover(_campaign: _Campaign) -> None:
+        nonlocal executed
+        executed = True
+        if execution_error is not None:
+            raise execution_error
+
+    def publish(campaign: _Campaign) -> AlternativesEvidence:
+        if executed:
+            raise failure
+        return snapshot(campaign)
+
+    monkeypatch.setattr(_Campaign, "discover", discover)
+    monkeypatch.setattr(_Campaign, "snapshot", publish)
+    expected = failure if execution_error is None else execution_error
+    with pytest.raises(type(expected)) as stopped:
+        _run(fixture, state)
+    assert stopped.value is expected
+    if execution_error is not None:
+        assert stopped.value.__cause__ is failure
+
+
 def test_insufficient_complete_budget_refuses_before_dispatch(tmp_path: Path) -> None:
     fixture, profile, _ = _campaign(tmp_path)
     limits = profile.configuration.limits.model_copy(update={"max_wall_time_seconds": 1})

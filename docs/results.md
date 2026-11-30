@@ -397,10 +397,10 @@ harness. Native alternatives remain unqualified; the
 
 The report shows discovery and member counts, phase, conservative charges and recomputed
 preservation bounds. At `review`, selected contexts have calibration evidence but no final
-preservation claim. No member confirms until the complete selected family has eligible fresh
-confirmation and passing postselection calibration. `confirmed: false` with a bound is unresolved
-preservation; `confirmed: null` means the family conclusion is unavailable. Neither establishes a
-behavioral loss or licenses combining the members' removals.
+preservation claim. No member confirms until the complete selected family has archived, eligible
+fresh confirmation and passing postselection calibration. `confirmed: false` with a bound is
+unresolved preservation; `confirmed: null` means the family conclusion is unavailable. Neither
+establishes a behavioral loss or licenses combining the members' removals.
 
 The parent snapshot contains private execution settings, source paths, edit descriptors and
 resolved observations. Keep it private even though the normal report omits that content.

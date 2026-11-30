@@ -37,6 +37,50 @@ def _layout(directory: Path) -> dict[str, tuple[int, bytes | str | None]]:
     return result
 
 
+@pytest.mark.parametrize("collision", ["existing", "at-open", "after-path-check"])
+def test_exclusive_store_initialization_never_opens_or_modifies_an_existing_file(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    collision: str,
+) -> None:
+    path = tmp_path / "observations.sqlite3"
+
+    def competing_file() -> None:
+        path.write_bytes(b"FOREIGN_PRIVATE_DATABASE")
+        path.chmod(0o640)
+
+    if collision == "at-open":
+        original_open = os.open
+
+        def create_race(target: Any, flags: int, mode: int = 0o777, **kwargs: Any) -> int:
+            if Path(target) == path:
+                competing_file()
+            return original_open(target, flags, mode, **kwargs)
+
+        monkeypatch.setattr(os, "open", create_race)
+    elif collision == "after-path-check":
+        is_symlink = Path.is_symlink
+
+        def create_after_check(target: Path) -> bool:
+            if target == path:
+                competing_file()
+            return is_symlink(target)
+
+        monkeypatch.setattr(Path, "is_symlink", create_after_check)
+    else:
+        competing_file()
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        pytest.fail("exclusive initialization opened an existing SQLite file")
+
+    monkeypatch.setattr(sqlite3, "connect", forbidden)
+    with pytest.raises(ObservationStoreError, match="database already exists"):
+        ObservationStore(path).initialize(require_new=True)
+    assert path.read_bytes() == b"FOREIGN_PRIVATE_DATABASE"
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o640
+
+
 def test_existing_store_validation_reads_schema_without_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -31,8 +31,9 @@ environment, `python -m pip install 'ithrl[all]'`. For a smaller installation, u
 extras, or select `'ithrl[fuzz]'` for context fuzzing, `'ithrl[compare]'` for context comparison,
 or `'ithrl[alternatives]'` for bounded alternative discovery.
 
-Tested on Python 3.12–3.14. Native runners require Linux. APIs and saved formats may change before
-1.0; keep your source sessions and record the version used for each case.
+Tested on Python 3.12–3.14. Linux is required for native runners and for preparing or running
+alternatives. APIs and saved formats may change before 1.0; keep your source sessions and record
+the version used for each case.
 
 ## Try it
 

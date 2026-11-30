@@ -24,6 +24,18 @@ type FileSignature = tuple[int, int, int, int, int]
 type FileIdentity = tuple[int, int]
 
 
+def sync_directory(path: Path) -> None:
+    """Make directory entries durable on POSIX, closing the descriptor on failure."""
+
+    if os.name != "posix":
+        return
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 @dataclass(frozen=True, slots=True)
 class PublishedFile:
     """Identity of a case file created during one publication operation."""

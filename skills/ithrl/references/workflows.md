@@ -162,7 +162,8 @@ plan to retry a failure.
 
 Read the matching source ref's Alternative contexts guide and install the `alternatives` extra.
 Native alternatives remain unqualified; use its provider-free walkthrough for execution. Existing
-qualified reduction or comparison profiles do not qualify this workflow.
+qualified reduction or comparison profiles do not qualify this workflow. Preparation and result
+publication require Linux with atomic no-replace rename support.
 
 Prepare with `ithrl prepare alternatives CASE --profile PROFILE --output PLAN`, supplying the
 guide's explicit margin, family alpha, original/candidate sample counts, seed, freshness and
@@ -172,8 +173,9 @@ experiment. Preparation imports execution facts, not prior selections or sample 
 original. Keep the resulting plan private.
 
 Inspect `ithrl alternatives discover PLAN --dry-run --format json` before execution. Successful
-`discover PLAN --observation-store STORE` uses a private store outside the case and protected
-workspace, freezes up to two structurally incomparable contexts, calibrates them and stops at
+`discover PLAN --observation-store STORE` uses a private store outside the case, plan directory and
+protected workspace, such as a private sibling of the plan. It freezes up to two structurally
+incomparable contexts, calibrates them and stops at
 `review`. Inspect the canonical run with `ithrl inspect alternatives RUN --format json`, review
 calibration and conservative charges, then invoke `ithrl alternatives confirm RUN` only within
 existing authorization. Each member requires its own fresh original and candidate observations;

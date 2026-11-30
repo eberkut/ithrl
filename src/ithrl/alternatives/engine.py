@@ -70,10 +70,10 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _attempt(
+def _materialization(
     evidence: CaseEvidence, prepared: PreparedExperiment, candidate: Candidate
-) -> PreparedAttempt:
-    return PreparedAttempt(
+) -> str:
+    attempt = PreparedAttempt(
         evidence=evidence,
         candidate=candidate,
         target=prepared.experiment.target,
@@ -83,12 +83,6 @@ def _attempt(
         phase="discovery",
         arm="candidate",
     )
-
-
-def _materialization(
-    evidence: CaseEvidence, prepared: PreparedExperiment, candidate: Candidate
-) -> str:
-    attempt = _attempt(evidence, prepared, candidate)
     if not evidence.has_request:
         if not isinstance(prepared.runner, CandidateMaterialization):
             raise AlternativesError("materialization-identity-unavailable")
@@ -526,9 +520,19 @@ class _Campaign:
                     procedure=_procedure(self.state.profile, self.state.family_digest, slot),
                 )
             )
+        selected_at = self.clock()
+        discovery = self.child(self.state.discovery)
+        with discovery.acquire_lock(self.store):
+            blocks = discovery.evidence(self.store)
+        if any(
+            attempt.observation.recorded_at > selected_at
+            for block in blocks
+            for attempt in block.attempts
+        ):
+            raise AlternativesError("alternative-clock-precedes-progress")
         self.update(
             selected=selected,
-            selected_at=self.clock(),
+            selected_at=selected_at,
             members=tuple(members),
             phase="calibration",
             refusal=None,
@@ -555,6 +559,8 @@ class _Campaign:
                 or (blocks[0].original_counts.matches < 2 or blocks[0].candidate_counts.matches < 2)
             ):
                 raise AlternativesError("alternatives-calibration-review-required")
+            if any(attempt.observation.recorded_at > opened for attempt in blocks[0].attempts):
+                raise AlternativesError("alternative-clock-precedes-progress")
             calibration.extend(blocks)
             digest = content_digest({"run_id": member.run_id, "role": "confirmation"})
             seed = int(digest[:16], 16)
@@ -648,8 +654,12 @@ async def run_alternatives(
                 await campaign.discover()
             elif campaign.state.phase == "confirmation":
                 await campaign.confirm()
-        finally:
-            campaign.snapshot()
+        except BaseException as execution_error:
+            try:
+                campaign.snapshot()
+            except Exception as snapshot_error:
+                raise execution_error from snapshot_error
+            raise
         return campaign.snapshot()
 
 

@@ -31,6 +31,7 @@ from ithrl.case.filesystem import (
     prepare_private_directory,
     reject_symlink_components,
     rename_noreplace,
+    sync_directory,
 )
 from ithrl.context import content_digest
 from ithrl.execution import ExecutionPlanMetadata
@@ -115,9 +116,15 @@ class AlternativesEvidence(Contract):
                     observations.add(observation.observation_id)
                     attempts.add(observation.attempt_evidence.attempt_id)
             if run.pending is not None:
+                pending_block = block_map[run.pending.block_id]
                 if (
                     run.pending.attempt_id in attempts
                     or not run.started_at <= run.pending.reserved_at <= self.recorded_at
+                    or run.pending.schedule_position != pending_block.next_schedule_position
+                    or any(
+                        item.observation.recorded_at > run.pending.reserved_at
+                        for item in pending_block.attempts
+                    )
                 ):
                     raise ValueError("alternative pending dispatch conflicts with its evidence")
                 attempts.add(run.pending.attempt_id)
@@ -299,10 +306,13 @@ class AlternativesEvidence(Contract):
                 (block_map[p.plan.block_id] for p in run.blocks if p.plan.role == "calibration"),
                 None,
             )
+            progress = next((item for item in run.blocks if item.plan == plan), None)
             if (
                 block.plan != plan
                 or run.selection.plan != plan
                 or not block.complete
+                or progress is None
+                or not progress.archived
                 or not _block_eligible(self, block)
                 or calibration is None
                 or not calibration.complete
@@ -385,6 +395,7 @@ def _block_eligible(evidence: AlternativesEvidence, block: SamplingBlockEvidence
 def _validate_member_order(evidence: AlternativesEvidence) -> None:
     runs = {run.run_id: run for run in evidence.runs}
     blocks = {block.plan.block_id: block for block in evidence.blocks}
+    calibrations: list[tuple[SamplingBlockProgress, SamplingBlockEvidence]] = []
     confirmation_activity = False
     for role in ("calibration", "confirmation"):
         previous: tuple[SamplingBlockProgress, SamplingBlockEvidence] | None = None
@@ -420,17 +431,43 @@ def _validate_member_order(evidence: AlternativesEvidence) -> None:
                 )
             ):
                 raise ValueError("alternative members violate frozen sequential collection order")
-            confirmation_activity |= role == "confirmation" and bool(activity)
+            if role == "calibration" and progress is not None and block is not None:
+                calibrations.append((progress, block))
+            elif role == "confirmation":
+                confirmation_activity |= bool(activity)
             previous = None if progress is None or block is None else (progress, block)
     # A mismatched calibration is retained as audit evidence, never as permission to
     # advance to review or collect a confirmation from any selected member.
-    if (confirmation_activity or evidence.state.phase not in {"calibration", "stopped"}) and any(
+    requires_calibration = confirmation_activity or evidence.state.phase not in {
+        "calibration",
+        "stopped",
+    }
+    if requires_calibration and any(
         block.plan.role == "calibration"
         and block.plan.procedure != evidence.state.discovery.procedure
         and not _matching_model(evidence, block)
         for block in evidence.blocks
     ):
         raise ValueError("alternative progression requires matching calibration models")
+    if requires_calibration and (
+        len(calibrations) != len(evidence.state.members)
+        or any(
+            not progress.archived
+            or not block.complete
+            or not _block_eligible(evidence, block)
+            or block.original_counts.matches < 2
+            or block.candidate_counts.matches < 2
+            for progress, block in calibrations
+        )
+    ):
+        raise ValueError("alternative progression requires complete passing calibration")
+    opened = evidence.state.confirmation_opened_at
+    if opened is not None and any(
+        attempt.observation.recorded_at > opened
+        for _, block in calibrations
+        for attempt in block.attempts
+    ):
+        raise ValueError("alternative members violate frozen sequential collection order")
 
 
 def validate_discovery(
@@ -731,6 +768,7 @@ def _validate_extension(previous: AlternativesEvidence, result: AlternativesEvid
         old.family_digest != new.family_digest
         or old.started_at != new.started_at
         or old.observation_store != new.observation_store
+        or old.observation_store_identity != new.observation_store_identity
         or old.implementation_digest != new.implementation_digest
         or old.discovery != new.discovery
         or result.recorded_at < previous.recorded_at
@@ -768,16 +806,27 @@ def _validate_extension(previous: AlternativesEvidence, result: AlternativesEvid
         ) or (run.selection is not None and run.selection != updated.selection):
             raise ValueError("alternative snapshot changes its child identity")
         if run.pending is not None and run.pending != updated.pending:
-            references = tuple(
-                reference for progress in updated.blocks for reference in progress.observations
+            block = new_blocks.get(run.pending.block_id)
+            attempt = (
+                next(
+                    (
+                        item
+                        for item in block.attempts
+                        if item.schedule_position == run.pending.schedule_position
+                    ),
+                    None,
+                )
+                if block is not None
+                else None
             )
-            if not any(
-                reference.attempt_id == run.pending.attempt_id
-                and reference.attempt_digest == run.pending.attempt_digest
-                and reference.schedule_position == run.pending.schedule_position
-                for reference in references
-            ):
+            if attempt is None:
                 raise ValueError("alternative snapshot loses an unresolved dispatch")
+            try:
+                SampledRunStateFile._reserved_reference(
+                    run, attempt.observation, attempt.independence_evidence_digest
+                )
+            except ValueError:
+                raise ValueError("alternative snapshot loses an unresolved dispatch") from None
         for earlier, later in zip(run.blocks, updated.blocks, strict=False):
             if (
                 earlier.plan != later.plan
@@ -829,12 +878,7 @@ def write_alternatives_result(path: Path, evidence: AlternativesEvidence) -> Pat
                 temporary.replace(path)
             else:
                 _publish_noreplace(temporary, path)
-            if os.name == "posix":
-                descriptor = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-                try:
-                    os.fsync(descriptor)
-                finally:
-                    os.close(descriptor)
+            sync_directory(path.parent)
         finally:
             temporary.unlink(missing_ok=True)
     return path

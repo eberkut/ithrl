@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 
 from ithrl.case.contracts import CaseError
 from ithrl.case.filesystem import read_safe_bytes
+from ithrl.case.filesystem import sync_directory as _sync_directory
 from ithrl.comparison.contracts import ComparisonProgress
 from ithrl.context import content_digest
 from ithrl.execution import MAX_PROVIDER_CALLS_PER_ATTEMPT
@@ -218,16 +219,6 @@ def _reject_unsafe_path(path: Path) -> None:
         current /= part
         if os.path.lexists(current) and current.is_symlink():
             raise RunStateError(f"run-state path contains a symbolic link: {current}")
-
-
-def _sync_directory(path: Path) -> None:
-    if os.name != "posix":
-        return
-    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
 
 
 type _StateDigest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]

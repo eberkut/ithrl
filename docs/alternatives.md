@@ -6,7 +6,8 @@ inputs differ. This is structural distinctness; it does not establish different 
 
 Install `ithrl[alternatives]` or `ithrl[all]`. The workflow has provider-free validation. Native
 Codex and Copilot alternatives remain unqualified; existing reduction or comparison qualification
-does not establish support for this workflow. Use the local walkthrough below for execution.
+does not establish support for this workflow. The local walkthrough requires Linux with atomic
+no-replace rename support for private plan and result publication.
 
 ## Prepare a local plan
 
@@ -55,7 +56,8 @@ wall-time recommendation. A budget that admits the workflow does not guarantee a
     and calibrates each selected context against fresh original observations. Successful discovery
     stops at `phase: review`; final confirmation has not started. A stopped or interrupted run keeps
     its recorded progress and charges. The report supplies `run_id`. Use a fresh private observation
-    store outside the source case and protected workspace; its path stays frozen for continuation.
+    store outside the source case, plan directory and protected workspace; its path stays frozen for
+    continuation.
 
 2. Replace `RUN_ID` below with that identifier and inspect the saved evidence:
 
@@ -172,8 +174,9 @@ claims without requiring independence between members. Operational errors stay o
 denominators and can leave collection incomplete; they do not become nonmatches.
 Known reported-model mismatches receive no sample credit.
 
-No member is promoted until every selected member has complete eligible confirmation and passing
-postselection calibration. The report distinguishes `confirmed`, `partial` and `unresolved`:
+No member is promoted until every selected member has complete, archived, eligible confirmation
+and passing postselection calibration. All member calibration must finish before any final
+confirmation attempt. The report distinguishes `confirmed`, `partial` and `unresolved`:
 `confirmed: false` with a bound means preservation was not established by complete evidence;
 `confirmed: null` means the family conclusion is unavailable. Neither establishes behavioral loss.
 Describe two confirmed members as structural alternatives. One confirmed member is a single
@@ -207,6 +210,12 @@ after the stored file identity and private layout have been verified, under the 
 locks. This neither initializes an empty file nor grants sample credit to an unresolved dispatch.
 Native execution still requires its explicit acknowledgment; completed and stopped runs perform no
 recovery.
+
+A hot store without a bound alternatives run cannot be recovered by this workflow. Preserve the
+private database and its journal for investigation; do not delete the journal or edit saved
+identities. Start discovery with a new private store outside the case, plan and protected workspace.
+Keep the old evidence and conservative charges separate; the new run imports no sample credit
+from that store. This is a new experiment, not continuation of the interrupted one.
 
 The canonical parent lives at `CASE/.runs/RUN_ID/alternatives-state.json`; child sampled state
 and observations remain authoritative for dispatch and execution. `CASE/results/RUN_ID.json`

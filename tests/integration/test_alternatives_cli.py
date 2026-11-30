@@ -9,6 +9,7 @@ import stat
 import subprocess
 import sys
 from contextlib import closing
+from copy import deepcopy
 from pathlib import Path
 from typing import Any, NoReturn
 from unittest.mock import Mock
@@ -226,18 +227,17 @@ def test_offline_preparation_and_dry_run_never_detect_or_open_store(
     assert "preparation-output-exists" in again.output
 
 
-@pytest.mark.parametrize(
-    "payload",
-    [
-        '{"schema_version":2,"schema_version":1}',
-        '{"schema_version":NaN}',
-        '{"private":' + "[" * 100 + "0" + "]" * 100 + "}",
-    ],
-)
-def test_captured_source_json_refuses_duplicate_nonfinite_and_deep_inputs(
-    inputs: Inputs, tmp_path: Path, payload: str
+def test_captured_source_json_refuses_duplicate_keys_in_an_otherwise_valid_profile(
+    inputs: Inputs, tmp_path: Path
 ) -> None:
+    from ithrl.cli.comparison_session import ComparisonProfile
+
     workspace, source = inputs
+    payload = source.read_text().replace(
+        '"schema_version": 1', '"schema_version": 2, "schema_version": 1', 1
+    )
+    assert payload != source.read_text()
+    assert ComparisonProfile.model_validate_json(payload)
     source.write_text(payload)
     output = tmp_path / "plan"
     result = CliRunner().invoke(app, arguments(workspace, source, output))
@@ -343,6 +343,7 @@ def test_recorded_timeout_cannot_be_changed_by_settings(inputs: Inputs, tmp_path
     assert "alternatives-recorded-timeout-mismatch" in result.output
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
 def test_preparation_refuses_output_under_source_case(inputs: Inputs) -> None:
     workspace, source = inputs
     output = workspace.root / "plan"
@@ -855,7 +856,8 @@ def test_native_runtime_preserves_saved_calibration_without_probes(
 
 @pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
 @pytest.mark.parametrize(
-    "location", ["case", "plan", "wal-symlink", "lock-hardlink", "uncontrolled-parent"]
+    "location",
+    ["case", "plan", "plan-profile", "wal-symlink", "lock-hardlink", "uncontrolled-parent"],
 )
 def test_discovery_validates_store_and_lifecycle_paths_before_sqlite(
     inputs: Inputs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, location: str
@@ -872,6 +874,8 @@ def test_discovery_validates_store_and_lifecycle_paths_before_sqlite(
         store = workspace.root / "experiments/default.toml"
     elif location == "plan":
         store = output / "profile.json"
+    elif location == "plan-profile":
+        store = output / "observations.sqlite"
     elif location == "wal-symlink":
         store.with_name(store.name + "-wal").symlink_to(source)
     elif location == "lock-hardlink":
@@ -892,7 +896,7 @@ def test_discovery_validates_store_and_lifecycle_paths_before_sqlite(
         [
             "alternatives",
             "discover",
-            str(output),
+            str(output / "profile.json" if location == "plan-profile" else output),
             "--observation-store",
             str(store),
             "--format",
@@ -1071,6 +1075,8 @@ def test_new_discovery_accepts_an_existing_valid_private_store_without_sampling(
     _, store = _unstarted_run(inputs, tmp_path)
     before = store.path.read_bytes()
     execute = Mock()
+    initialize = Mock(side_effect=AssertionError("existing discovery store must stay read-only"))
+    monkeypatch.setattr(ObservationStore, "initialize", initialize)
     monkeypatch.setattr(alternatives, "_execute", execute)
     result = CliRunner().invoke(
         app,
@@ -1089,6 +1095,55 @@ def test_new_discovery_accepts_an_existing_valid_private_store_without_sampling(
     assert execute.call_args.kwargs["store"].path == store.path
     assert store.path.read_bytes() == before
     assert stat.S_IMODE(store.path.stat().st_mode) == 0o600
+    initialize.assert_not_called()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
+def test_existing_store_becoming_hot_before_binding_is_not_recovered_by_discovery(
+    inputs: Inputs,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from ithrl.cli import alternatives
+
+    _, store = _unstarted_run(inputs, tmp_path)
+    validate = ObservationStore.validate_existing
+    captured: list[tuple[bytes, bytes]] = []
+    checks = 0
+    journal = store.path.with_name(store.path.name + "-journal")
+
+    def become_hot(current: ObservationStore) -> None:
+        nonlocal checks
+        validate(current)
+        checks += 1
+        if checks == 2:
+            _hot_journal(current.path)
+            captured.append((current.path.read_bytes(), journal.read_bytes()))
+
+    initialize = Mock(side_effect=AssertionError("unbound discovery cannot initialize or recover"))
+    execute = Mock(side_effect=AssertionError("unbound discovery cannot dispatch"))
+    monkeypatch.setattr(ObservationStore, "validate_existing", become_hot)
+    monkeypatch.setattr(ObservationStore, "initialize", initialize)
+    monkeypatch.setattr(alternatives, "_execute", execute)
+    result = CliRunner().invoke(
+        app,
+        [
+            "alternatives",
+            "discover",
+            str(tmp_path / "plan"),
+            "--observation-store",
+            str(store.path),
+            "--format",
+            "json",
+        ],
+    )
+    assert result.exit_code == 2, result.output
+    assert (
+        json.loads(result.output)["error_code"] == "alternatives-unbound-store-recovery-unsupported"
+    )
+    assert (store.path.read_bytes(), journal.read_bytes()) == captured[0]
+    initialize.assert_not_called()
+    execute.assert_not_called()
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
@@ -1231,10 +1286,9 @@ def test_discovery_cannot_recover_an_unbound_hot_store(
         ],
     )
     assert result.exit_code == 2, result.output
-    assert (
-        json.loads(result.output)["error_code"]
-        == "alternatives-store-recovery-requires-continuation"
-    )
+    report = json.loads(result.output)
+    assert report["error_code"] == "alternatives-unbound-store-recovery-unsupported"
+    assert "new private store" in report["message"]
     assert (store.path.read_bytes(), journal.read_bytes()) == before
     recover.assert_not_called()
 
@@ -1500,7 +1554,7 @@ def test_complete_unconfirmed_report_retains_scientific_outcome_and_exit(
         "refusal": None,
     }
     with pytest.raises(typer.Exit) as stopped:
-        _finish(report, OutputFormat.JSON)
+        _finish(deepcopy(report), OutputFormat.JSON)
     assert stopped.value.exit_code == 4
     rendered = json.loads(capsys.readouterr().out)
     assert rendered == report

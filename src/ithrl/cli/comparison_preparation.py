@@ -30,6 +30,7 @@ from ithrl.case.filesystem import (
     rename_noreplace,
     validate_existing_root,
 )
+from ithrl.case.filesystem import sync_directory as _sync_directory
 from ithrl.cli.comparison_session import ComparisonProfile
 from ithrl.cli.output import (
     ExitCode,
@@ -261,16 +262,6 @@ def _check_output(path: Path, *, protected: tuple[Path, ...], workspace: Path) -
         if ancestor.exists() and file_identity(ancestor.lstat()) == workspace_identity:
             raise PreparationError("preparation-output-overlap")
     return destination
-
-
-def _sync_directory(path: Path) -> None:
-    if os.name != "posix":
-        return
-    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
 
 
 def _publish_directory_noreplace(staging: Path, destination: Path) -> None:

@@ -186,6 +186,7 @@ def test_profile_requires_exact_unedited_original_and_recorded_execution(
         removed = payload["catalog"][0]
         payload["original"]["removed_context_ids"] = [removed]
         payload["original"]["retained_context_ids"].remove(removed)
+        payload["catalog"].remove(removed)
     elif mismatch == "mutation":
         payload["original"]["mutation"] = {
             "edits": [

@@ -1156,6 +1156,7 @@ attempt_timeout_seconds = 1
     _assert_installed_tool_output_text(python, executable, runtime, child_environment)
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
 @pytest.mark.parametrize(("origin", "extra"), [("wheel", "alternatives"), ("sdist", "all")])
 def test_installed_alternatives_discovers_reviews_confirms_and_inspects(
     distributions: tuple[Path, Path], tmp_path: Path, origin: str, extra: str

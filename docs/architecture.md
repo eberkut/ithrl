@@ -298,6 +298,8 @@ has an exact family-bound collection procedure and retains authoritative observa
 reservations and conservative charges in the existing sampled state and store. The parent owns
 the single global clock, budget, pacing and confirmation gate; shared collection asks that parent
 authority before dispatch. Child collection establishes no reduction or comparison verdict.
+Parent directory entries are synced before dispatch so the family and child ledgers remain
+reachable after a crash.
 
 Discovery calibrates the original, performs at most eight three-per-arm exploratory screens and
 counts pure refusals against its structural proposal ceiling. It freezes the selected contexts
@@ -309,9 +311,11 @@ confirmation cannot restart search or change the selected family.
 `alternatives/inference.py` applies exact one-sided Clopper–Pearson preservation bounds with
 `alpha / (2 * Kmax)` per bound and fixed `Kmax=2`. `alternatives/results.py` binds resolved child
 blocks to their persisted references, verifies family and source identities, recomputes the
-calibration review digest and withholds all member conclusions until the complete eligible family
-is available. Its private result snapshot supports offline interpretation without SQLite or a
-harness. Snapshot updates preserve recorded history; child state remains authoritative for resume.
+calibration review digest and withholds all member conclusions until the complete, archived,
+eligible family is available. It verifies that every member's calibration passes and finishes
+before any confirmation attempt. Its private result snapshot supports offline interpretation without
+SQLite or a harness. Snapshot updates preserve recorded history; child state remains authoritative
+for resume.
 
 Native runners expose an optional pure materialization digest through `runner/contracts.py`.
 It hashes the harness-owned reconstructed inputs and detects aliases that different context

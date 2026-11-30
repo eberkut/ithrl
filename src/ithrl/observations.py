@@ -703,8 +703,8 @@ class ObservationStore:
         finally:
             lock.release()
 
-    def initialize(self) -> None:
-        """Create a new store or validate the exact supported schema."""
+    def initialize(self, *, require_new: bool = False) -> None:
+        """Create a store or validate its schema; optionally refuse every existing file."""
 
         _reject_symlink_components(self.path.parent)
         parent_existed = os.path.lexists(self.path.parent)
@@ -716,14 +716,15 @@ class ObservationStore:
             raise ObservationStoreError(
                 f"observation database must not be a symbolic link: {self.path}"
             )
-        if not os.path.lexists(self.path):
+        if require_new or not os.path.lexists(self.path):
             flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
             if hasattr(os, "O_NOFOLLOW"):
                 flags |= os.O_NOFOLLOW
             try:
                 descriptor = os.open(self.path, flags, 0o600)
             except FileExistsError:
-                pass
+                if require_new:
+                    raise ObservationStoreError("observation database already exists") from None
             except OSError as error:
                 raise ObservationStoreError(
                     f"cannot create observation database: {self.path}"
