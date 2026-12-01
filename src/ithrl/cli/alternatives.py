@@ -9,7 +9,7 @@ import os
 import re
 import tomllib
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Never
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Never, cast
 
 import typer
 from pydantic import ValidationError
@@ -287,10 +287,8 @@ def prepare_alternatives(
             exact_experiment, plan = source.experiment, source.execution_plan
             original_workspace = source.original_workspace
         else:
-            if preflight is None or experiment is None:
-                raise AlternativesError("alternatives-execution-input-required")
-            receipt = NativePreparationReceipt.from_json(capture(preflight))
-            exact_experiment = parse_experiment_toml(capture(experiment))
+            receipt = NativePreparationReceipt.from_json(capture(cast(Path, preflight)))
+            exact_experiment = parse_experiment_toml(capture(cast(Path, experiment)))
             if (
                 content_digest(exact_experiment.oracle.model_dump(mode="json"))
                 != receipt.oracle_digest
@@ -782,8 +780,6 @@ def inspect_alternatives(
         if directory and run != saved.state.profile.case_path / ".runs" / saved.state.run_id:
             raise AlternativesError("alternatives-canonical-run-required")
         _render(alternatives_report(saved, member=member), output_format)
-    except typer.Exit:
-        raise
     except ImportError:
         fail(
             "Alternative inspection requires ithrl[alternatives].",
