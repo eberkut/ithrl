@@ -435,6 +435,60 @@ def test_observation_storage_cannot_overlap_protected_or_disposable_state(
         sampled._observation_store_path(workspace, original, roots[relative] / "store.sqlite")
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX controlling-directory contract")
+@pytest.mark.parametrize("private_child", ["absent", "existing", "planned"])
+def test_shared_store_directory_requires_a_private_child(
+    prepared_case: _PreparedCase, tmp_path: Path, private_child: str
+) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o1777)
+    parent = shared
+    if private_child != "absent":
+        parent = shared / "private"
+        if private_child == "existing":
+            parent.mkdir(mode=0o700)
+    store = parent / "observations.sqlite"
+    arguments = (prepared_case.workspace, prepared_case.original_workspace, store)
+    if private_child != "absent":
+        assert sampled._observation_store_path(*arguments) == store
+    else:
+        with pytest.raises(ValueError, match="writable by other users"):
+            sampled._observation_store_path(*arguments)
+    assert not store.exists()
+    if private_child == "planned":
+        assert not parent.exists()
+    if parent.exists():
+        assert list(parent.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX symlink-free path contract")
+def test_shared_store_directory_cannot_redirect_during_resolution(
+    prepared_case: _PreparedCase, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o1777)
+    parent = shared / "new-private"
+    store = parent / "observations.sqlite"
+    target = tmp_path / "untouched"
+    target.mkdir(mode=0o700)
+    resolve = Path.resolve
+
+    def redirect(path: Path, strict: bool = False) -> Path:
+        if path == store:
+            parent.symlink_to(target, target_is_directory=True)
+        return resolve(path, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", redirect)
+    with pytest.raises(ValueError, match="changed during validation"):
+        sampled._observation_store_path(
+            prepared_case.workspace, prepared_case.original_workspace, store
+        )
+    assert list(target.iterdir()) == []
+    assert not store.exists()
+
+
 @pytest.mark.parametrize(
     "suffix", ["", ".calibration.lock", ".calibration.inflight", "-wal", "-shm", "-journal"]
 )

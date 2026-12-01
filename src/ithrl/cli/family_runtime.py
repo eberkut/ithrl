@@ -13,7 +13,6 @@ from ithrl.execution import ResolvedExecutionPlan
 from ithrl.experiment import NativeRunnerConfig, SampledExperimentDefinition
 from ithrl.families.contracts import FamilyLimits
 from ithrl.observations import ObservationStore
-from ithrl.path_safety import validate_directory_chain
 from ithrl.workflow import PreparedExperiment
 
 
@@ -106,7 +105,6 @@ def family_store_path(
         requested,
         require_original_workspace=False,
     )
-    validate_directory_chain(path.parent)
     roots = tuple(root.resolve(strict=False) for root in protected)
     for entry in observation_storage_paths(path):
         if any(entry == root or root in entry.parents or entry in root.parents for root in roots):

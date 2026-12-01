@@ -698,13 +698,92 @@ def test_store_uses_private_permissions(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission contract")
-def test_store_makes_a_new_parent_private(tmp_path: Path) -> None:
-    store = ObservationStore(tmp_path / "new-private" / "observations.sqlite")
+@pytest.mark.parametrize("mode", [0o700, 0o1777], ids=["private", "shared-sticky"])
+def test_store_makes_a_new_parent_private(tmp_path: Path, mode: int) -> None:
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    parent.chmod(mode)
+    store = ObservationStore(parent / "new-private" / "observations.sqlite")
 
     store.initialize()
 
     assert store.path.parent.stat().st_mode & 0o777 == 0o700
     assert store.path.stat().st_mode & 0o777 == 0o600
+    with store.acquire_sampling_lock():
+        pass
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission contract")
+@pytest.mark.parametrize("mode", [0o770, 0o777])
+def test_new_parent_under_an_unsafe_directory_is_not_created(tmp_path: Path, mode: int) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(mode)
+    store = ObservationStore(shared / "new-private" / "observations.sqlite")
+    with pytest.raises(ObservationStoreError, match="directory is unsafe"):
+        store.initialize()
+    assert list(shared.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission contract")
+@pytest.mark.parametrize("require_new", [False, True])
+@pytest.mark.parametrize("existing_leaf", [False, True])
+def test_new_database_refuses_a_parent_that_appeared_after_preflight(
+    tmp_path: Path, require_new: bool, existing_leaf: bool
+) -> None:
+    from ithrl.path_safety import validate_directory_chain
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o1777)
+    parent = shared / "new-private"
+    validate_directory_chain(parent, allow_private_creation=True)
+    parent.mkdir()
+    parent.chmod(0o777)
+    store = ObservationStore(parent / "observations.sqlite")
+    if existing_leaf:
+        store.path.touch(mode=0o644)
+    before = {path.name: (path.stat().st_mode, path.read_bytes()) for path in parent.iterdir()}
+    with pytest.raises(ObservationStoreError, match="directory is unsafe"):
+        store.initialize(require_new=require_new)
+    assert parent.stat().st_mode & 0o777 == 0o777
+    assert {
+        path.name: (path.stat().st_mode, path.read_bytes()) for path in parent.iterdir()
+    } == before
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission contract")
+@pytest.mark.parametrize("fault", ["broad-mode", "symlink"])
+def test_new_parent_is_rechecked_before_permissions_or_database_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o1777)
+    untouched = tmp_path / "untouched"
+    untouched.mkdir(mode=0o755)
+    before = untouched.stat().st_mode
+    store = ObservationStore(shared / "new-private" / "observations.sqlite")
+    mkdir = Path.mkdir
+
+    def raced_mkdir(
+        path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False
+    ) -> None:
+        if path == store.path.parent and fault == "symlink":
+            path.symlink_to(untouched, target_is_directory=True)
+        else:
+            mkdir(path, mode=mode, parents=parents, exist_ok=exist_ok)
+            if path == store.path.parent:
+                path.chmod(0o777)
+
+    monkeypatch.setattr(Path, "mkdir", raced_mkdir)
+    with pytest.raises(ObservationStoreError, match="directory is unsafe"):
+        store.initialize()
+    assert not store.path.exists()
+    assert untouched.stat().st_mode == before
+    assert list(untouched.iterdir()) == []
+    if fault == "broad-mode":
+        assert store.path.parent.stat().st_mode & 0o777 == 0o777
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission contract")

@@ -120,6 +120,25 @@ def test_sticky_shared_directory_requires_an_existing_private_descendant(
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX directory ownership contract")
+@pytest.mark.parametrize("mode", [0o1777, 0o777], ids=["sticky", "nonsticky"])
+def test_planned_private_creation_preserves_existing_directory_checks(
+    tmp_path: Path, mode: int
+) -> None:
+    parent = tmp_path / "shared"
+    parent.mkdir()
+    parent.chmod(mode)
+    child = parent / "new-private"
+    if mode == 0o1777:
+        validate_directory_chain(child, allow_private_creation=True)
+    else:
+        with pytest.raises(UnsafePathError, match="writable by other users"):
+            validate_directory_chain(child, allow_private_creation=True)
+    with pytest.raises(UnsafePathError, match="writable by other users"):
+        validate_directory_chain(parent, allow_private_creation=True)
+    assert not child.exists()
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX directory ownership contract")
 def test_directory_chain_rejects_a_foreign_owner(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

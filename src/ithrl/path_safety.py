@@ -34,15 +34,22 @@ def private_file_lock(path: Path) -> FileLock:
     return FileLock(path, timeout=0, mode=0o600)
 
 
-def validate_directory_chain(path: Path) -> None:
-    """Require existing path components to be directories controlled by the active user."""
+def validate_directory_chain(path: Path, *, allow_private_creation: bool = False) -> None:
+    """Require directory components controlled by the active user.
+
+    Private creation permits a missing descendant below a trusted sticky directory.
+    The caller must create it with mode 0700 and revalidate before using it. Existing
+    directories retain the same checks; this function never creates directories.
+    """
 
     if ".." in path.parts:
         raise UnsafePathError("path cannot contain '..'")
     absolute = path.absolute()
     existing = _existing_directories(absolute)
     if os.name == "posix":
-        _validate_posix_control(existing)
+        _validate_posix_control(
+            existing, private_creation=allow_private_creation and existing[-1][0] != absolute
+        )
     elif not _is_below_user_profile(absolute):
         raise UnsafePathError("path must be inside the active user's profile on the host platform")
 
@@ -72,7 +79,9 @@ def _existing_directories(path: Path) -> tuple[tuple[Path, os.stat_result], ...]
     return tuple(existing)
 
 
-def _validate_posix_control(existing: tuple[tuple[Path, os.stat_result], ...]) -> None:
+def _validate_posix_control(
+    existing: tuple[tuple[Path, os.stat_result], ...], *, private_creation: bool = False
+) -> None:
     effective_user = os.geteuid()
     system_owner = existing[0][1].st_uid
     private_user_positions = {
@@ -80,6 +89,9 @@ def _validate_posix_control(existing: tuple[tuple[Path, os.stat_result], ...]) -
         for index, (_, metadata) in enumerate(existing)
         if metadata.st_uid == effective_user and stat.S_IMODE(metadata.st_mode) & 0o077 == 0
     }
+    if private_creation:
+        # The planned private descendant follows every existing ancestor.
+        private_user_positions.add(len(existing))
     for index, (_, metadata) in enumerate(existing):
         mode = stat.S_IMODE(metadata.st_mode)
         if mode & 0o022:

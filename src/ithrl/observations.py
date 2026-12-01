@@ -720,9 +720,15 @@ class ObservationStore:
 
         _reject_symlink_components(self.path.parent)
         parent_existed = os.path.lexists(self.path.parent)
-        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        if not parent_existed:
-            _restrict_permissions(self.path.parent, 0o700)
+        try:
+            if not parent_existed:
+                validate_directory_chain(self.path.parent, allow_private_creation=True)
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            validate_directory_chain(self.path.parent)
+            if not parent_existed:
+                _restrict_permissions(self.path.parent, 0o700)
+        except UnsafePathError:
+            raise ObservationStoreError("observation database directory is unsafe") from None
         _reject_symlink_components(self.path)
         if self.path.is_symlink():
             raise ObservationStoreError(
