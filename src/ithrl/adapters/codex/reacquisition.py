@@ -276,11 +276,11 @@ def _captured_text(value: object) -> tuple[str, ...]:
         return (value,)
     if isinstance(value, list):
         return tuple(
-            item["text"]
+            text
             for item in value
             if isinstance(item, dict)
             and item.get("type") in ("input_text", "text")
-            and isinstance(item.get("text"), str)
+            and isinstance(text := item.get("text"), str)
         )
     return ()
 

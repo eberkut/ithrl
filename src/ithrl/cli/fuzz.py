@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Literal, TypedDict
+from typing import TYPE_CHECKING, Annotated, Literal, TypedDict, cast
 
 import typer
 from platformdirs import user_data_path
@@ -101,7 +101,8 @@ def prepare_fuzz_profile(
         case_path=workspace.root.absolute(),
         original_workspace=original_workspace.absolute() if original_workspace else None,
         configuration=config,
-        experiment=prepared.experiment,
+        # prepare_fuzz_sampling has validated this experiment's kind.
+        experiment=cast(SampledExperimentDefinition, prepared.experiment),
         execution_plan=prepared.execution_plan,
         identity=prepared.identity,
     )

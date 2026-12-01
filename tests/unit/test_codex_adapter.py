@@ -86,7 +86,7 @@ def test_parser_rejects_invalid_record_envelopes(
     value: object,
 ) -> None:
     records = copy.deepcopy(document.records)
-    records[record_index][field] = value  # type: ignore[assignment]
+    records[record_index][field] = value  # ty: ignore[invalid-assignment]
 
     with pytest.raises(AdapterError) as raised:
         PARSER.parse(_document(records))

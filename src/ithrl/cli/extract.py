@@ -543,4 +543,4 @@ def _case_destination(output: Path | None, identity: str) -> Path:
 
 
 def _is_interactive(output_format: OutputFormat) -> bool:
-    return output_format is OutputFormat.HUMAN and sys.stdin.isatty()
+    return output_format is OutputFormat.HUMAN and bool(sys.stdin.isatty())

@@ -286,7 +286,7 @@ def test_invalid_budget_arguments_fail_closed() -> None:
             charged_provider_calls=0,
             elapsed_seconds=0,
             remaining_attempts=0,
-            attempt_cost=object(),  # type: ignore[arg-type]
+            attempt_cost=object(),  # ty: ignore[invalid-argument-type]
             confirmation_attempts=1,
             search_blocks=1,
             initial_pause_seconds=0,

@@ -172,4 +172,4 @@ def test_invalid_administrative_inputs_fail_closed(changes: dict[str, object]) -
         **changes,
     }
     with pytest.raises(ValueError, match=r"budget|delay|attempts|provider cost"):
-        reduction_budget_bounds(**arguments)  # type: ignore[arg-type]
+        reduction_budget_bounds(**arguments)  # ty: ignore[invalid-argument-type]

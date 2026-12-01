@@ -942,7 +942,7 @@ def test_comparison_requires_a_sampled_execution_experiment(tmp_path: Path) -> N
     with pytest.raises(ValueError, match="requires a sampled experiment"):
         comparison_engine.bind_comparison(
             fixture.evidence,
-            deterministic.experiment,  # type: ignore[arg-type] - Exercise the runtime refusal.
+            deterministic.experiment,  # ty: ignore[invalid-argument-type] - Exercise the runtime refusal.
             deterministic.execution_plan,
             fixture.configuration,
         )

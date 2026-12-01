@@ -49,7 +49,7 @@ uv run ruff check .
 uv run ruff format --check .
 uv run rumdl fmt --check .
 uv run rumdl check .
-uv run pyrefly check
+uv run ty check
 uv run pytest --ignore=tests/packaging --durations=20
 uv run radon cc src/ithrl --min B --show-complexity --total-average
 uv run radon mi src/ithrl --min B --show
@@ -86,6 +86,14 @@ accepts a skipped matrix only after successful Markdown-only classification; mis
 failures and unexpected skips fail it.
 
 The logo sources, usage rules and regeneration commands are in [branding](docs/branding/README.md).
+
+### Typing
+
+The ty and Ruff settings in [`pyproject.toml`](pyproject.toml) define the typing policy. Resolve
+warnings as well as errors. Use a selective `# ty: ignore[rule]` where a test deliberately violates
+a typed contract. For external typing defects, verify a minimal reproducer and check for an
+upstream fix before adding a suppression; explain the mismatch beside the affected diagnostic.
+Preserve precise types and runtime validation rather than widening interfaces to `Any`.
 
 ## Performance and maintainability
 

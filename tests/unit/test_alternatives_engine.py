@@ -228,6 +228,7 @@ def test_clock_rollback_cannot_commit_confirmation_before_calibration(
     fixture, _, state = _campaign(tmp_path)
     reviewed = _run(fixture, state)
     assert reviewed.state.selected_at is not None
+    selected_at = reviewed.state.selected_at
     before = state.path.read_bytes()
     attempts = len(fixture.runner.attempts)
     with state.acquire_lock():
@@ -236,7 +237,7 @@ def test_clock_rollback_cannot_commit_confirmation_before_calibration(
             fixture.prepared,
             state,
             fixture.store,
-            lambda: reviewed.state.selected_at + timedelta(microseconds=1),
+            lambda: selected_at + timedelta(microseconds=1),
         )
         with pytest.raises(AlternativesError, match="clock-precedes-progress"):
             campaign.open_confirmation()

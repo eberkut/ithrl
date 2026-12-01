@@ -585,7 +585,7 @@ def test_prepared_attempt_rejects_tampered_candidate_identity(tmp_path: Path) ->
             arm=attempt.arm,
         )
     with pytest.raises(FrozenInstanceError):
-        attempt.phase = "search"  # type: ignore[misc]
+        attempt.phase = "search"  # ty: ignore[invalid-assignment]
 
 
 def test_run_result_rejects_executed_action_as_a_safety_failure(tmp_path: Path) -> None:
@@ -1141,13 +1141,13 @@ def test_fake_runner_rejects_invalid_direct_configuration(
     arguments: dict[str, object],
 ) -> None:
     with pytest.raises(ValueError, match=r"empty|exactly one behavior family|requires tool_name"):
-        FakeRunner(**arguments)  # type: ignore[arg-type]
+        FakeRunner(**arguments)  # ty: ignore[invalid-argument-type]
 
 
 @pytest.mark.parametrize("runner_types", [(), ("",)])
 def test_runner_registry_requires_named_factories(runner_types: tuple[str, ...]) -> None:
     with pytest.raises(ValueError, match="named factories"):
-        RunnerRegistry(dict.fromkeys(runner_types, FakeRunner))  # type: ignore[arg-type]
+        RunnerRegistry(dict.fromkeys(runner_types, FakeRunner))  # ty: ignore[invalid-argument-type]
 
 
 @pytest.mark.parametrize("completed", [0, 1])

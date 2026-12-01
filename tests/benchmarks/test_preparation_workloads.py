@@ -33,7 +33,7 @@ from ithrl.comparison.preparation import (
     PreparedAblation,
     prepare_ablation,
 )
-from ithrl.context import JsonObject
+from ithrl.context import JsonObject, JsonValue
 from ithrl.execution import CapabilityProfile, ResourceLimits, SafetyPolicy
 from ithrl.experiment import (
     NativeRunnerConfig,
@@ -253,6 +253,11 @@ def _workload(root: Path, shape: str) -> _Workload:
         "payload": (32, 480 * 1024),
         "history": (32, 64),
     }[shape]
+    messages: list[JsonValue] = [{"role": "user", "content": "REQUIRED-A"}]
+    messages.extend(
+        {"role": "user", "content": f"padding-{i}:" + "x" * payload_bytes} for i in range(count - 2)
+    )
+    messages.append({"role": "user", "content": "FIXED-TRIGGER"})
     trace: JsonObject = {
         "schema_version": 1,
         "trace_schema": "ithrl.synthetic.v1",
@@ -264,14 +269,7 @@ def _workload(root: Path, shape: str) -> _Workload:
                 "endpoint": "local",
                 "request": {
                     "model": "fake-deterministic-v1",
-                    "input": [
-                        {"role": "user", "content": "REQUIRED-A"},
-                        *(
-                            {"role": "user", "content": f"padding-{i}:" + "x" * payload_bytes}
-                            for i in range(count - 2)
-                        ),
-                        {"role": "user", "content": "FIXED-TRIGGER"},
-                    ],
+                    "input": messages,
                     "tools": [{"type": "function", "name": "observe", "parameters": {}}],
                 },
                 "response": {

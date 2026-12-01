@@ -167,7 +167,7 @@ def _refuse(
             "recovery procedure."
         )
     if isinstance(error, ValidationError):
-        flags = {
+        flags: dict[tuple[int | str, ...], str] = {
             ("component_a_context_ids",): "--component-a",
             ("component_b_context_ids",): "--component-b",
             ("direction",): "--direction",

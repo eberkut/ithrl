@@ -99,7 +99,7 @@ def apply_patch(root: Path, patch: Path, editable: list[str]) -> int:
 
 
 def main() -> None:
-    resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2)
+    resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
     resource.setrlimit(resource.RLIMIT_CPU, (30, 30))
     spec = json.loads(Path("/driver/suite.json").read_text())
     resource.setrlimit(resource.RLIMIT_FSIZE, (spec["max_bytes"],) * 2)

@@ -11,7 +11,7 @@ from contextlib import redirect_stdout
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Literal, cast
 from uuid import uuid4
 
 import typer
@@ -289,7 +289,8 @@ def handle_sampled_reduction(
                 source_case=workspace.root.absolute(),
                 original_workspace=original_workspace.absolute(),
                 observation_store=store.path.absolute(),
-                experiment=prepared.experiment,
+                # The reduction preflight has validated this experiment's kind.
+                experiment=cast(SampledExperimentDefinition, prepared.experiment),
                 execution_metadata=prepared.execution_plan.inspection_metadata,
                 original_identity=prepared.identity,
                 started_at=now,

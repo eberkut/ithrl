@@ -200,7 +200,7 @@ def test_preparation_refuses_input_token_ceiling_and_unknown_baseline_mode(
             original.execution_plan,
             settings(),
             removal=removal,
-            mode="PRIVATE-SECRET",  # type: ignore[arg-type]
+            mode="PRIVATE-SECRET",  # ty: ignore[invalid-argument-type]
         )
 
 

@@ -160,7 +160,7 @@ jobs:
         run: uv run ruff format --check .
 
       - name: Check types
-        run: uv run pyrefly check
+        run: uv run ty check
 
       - name: Measure local workloads
         run: uv run pytest tests/benchmarks --benchmark-only --no-cov --benchmark-json="$RUNNER_TEMP/benchmarks.json"

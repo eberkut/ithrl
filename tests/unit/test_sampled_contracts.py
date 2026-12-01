@@ -57,6 +57,10 @@ NEIGHBOR = "c" * 64
 
 class _MissingUtcOffset(tzinfo):
     @override
+    def tzname(self, dt: datetime | None) -> None:
+        return None
+
+    @override
     def utcoffset(self, dt: datetime | None) -> None:
         return None
 

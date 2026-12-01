@@ -8,7 +8,7 @@ import os
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import cast
 
 from ithrl.adapters.contracts import ParsingLimits, SourceFacts
 from ithrl.adapters.errors import AdapterError, AdapterErrorCode
@@ -222,7 +222,7 @@ def _parse_record(raw: bytes, line_number: int) -> tuple[JsonObject, int]:
         ) from None
 
     try:
-        value: Any = json.loads(
+        value: object = json.loads(
             text,
             object_pairs_hook=_reject_duplicate_keys,
             parse_constant=_reject_constant,
@@ -253,7 +253,7 @@ def _parse_record(raw: bytes, line_number: int) -> tuple[JsonObject, int]:
             "session record exceeds JSON structure limits",
             line=line_number,
         ) from None
-    return value, json_items
+    return cast(JsonObject, value), json_items
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:

@@ -171,7 +171,7 @@ def source_selector(index: int, record: JsonObject) -> SourceRecordSelector:
 def opaque_prefix(records: tuple[JsonObject, ...]) -> tuple[bool, ...]:
     """Track whether each source prefix contains frozen opaque context."""
 
-    prefixes = [False]
+    prefixes: list[bool] = [False]
     for record in records:
         prefixes.append(prefixes[-1] or _is_opaque_record(record))
     return tuple(prefixes)

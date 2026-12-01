@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 from collections import defaultdict
+from typing import cast
 
 from ithrl.case.contracts import CaseFormatError
 from ithrl.case.source import SourceArtifact
@@ -107,7 +108,7 @@ def _load_record(raw: bytes) -> JsonObject:
         raise CaseFormatError("selected source record is not valid JSON") from error
     if not isinstance(value, dict):
         raise CaseFormatError("selected source record must be a JSON object")
-    return value
+    return cast(JsonObject, value)
 
 
 def _validate_record_identity(record: JsonObject, selector: SourceRecordSelector) -> None:

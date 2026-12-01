@@ -1719,7 +1719,7 @@ def _observation_count(store: Path) -> int:
     """Detect extra fake attempts even though their provider-call charge is zero."""
 
     with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as database:
-        return database.execute("SELECT COUNT(*) FROM observations").fetchone()[0]
+        return int(database.execute("SELECT COUNT(*) FROM observations").fetchone()[0])
 
 
 def _assert_installed_ablation_preparation(

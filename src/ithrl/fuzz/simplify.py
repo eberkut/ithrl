@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable, Generator
 from dataclasses import dataclass, field
 from enum import StrEnum
 from itertools import pairwise
+from typing import cast
 
 from ithrl.fuzz.contracts import MAX_FUZZ_CANDIDATES, require_fuzz_mutation
 from ithrl.mutation import TextAppend, TextMutation
@@ -46,7 +47,7 @@ async def simplify_mutation(
         try:
             proposed = steps.send(decision)
         except StopIteration as finished:
-            return finished.value
+            return cast(SimplificationResult, finished.value)
 
 
 def simplification_steps(

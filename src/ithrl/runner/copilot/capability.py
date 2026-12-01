@@ -13,7 +13,7 @@ from enum import StrEnum
 from operator import itemgetter
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
-from typing import BinaryIO
+from typing import BinaryIO, cast
 
 from ithrl.case import CaseError
 from ithrl.case.filesystem import atomic_write_bytes
@@ -350,7 +350,7 @@ def _probe_version(runtime: CopilotRuntime, environment: dict[str, str], cwd: Pa
             stdout=result.stdout,
             stderr=result.stderr,
         )
-    return match.group("version").removesuffix(".")
+    return cast(str, match.group("version")).removesuffix(".")
 
 
 def _probe_sdk_protocol(

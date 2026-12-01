@@ -6,7 +6,6 @@ __pycache__/
 .ruff_cache/
 .rumdl_cache/
 .hypothesis/
-.pyrefly/
 .coverage
 .coverage.*
 htmlcov/

@@ -6,7 +6,7 @@ import json
 import math
 from collections.abc import Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import ValidationError
 
@@ -575,7 +575,7 @@ def json_object(value: Mapping[str, Any], *, label: str) -> JsonObject:
         raise ResultSnapshotError(f"{label} is not a JSON-compatible object: {error}") from error
     if not isinstance(decoded, dict):
         raise ResultSnapshotError(f"{label} must be a JSON object")
-    return decoded
+    return cast(JsonObject, decoded)
 
 
 def _normalize_json(

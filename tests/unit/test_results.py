@@ -4,7 +4,7 @@ import json
 import os
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 from pydantic import ValidationError
@@ -185,7 +185,12 @@ def _checkpoint(
 ) -> ReductionCheckpoint:
     if plan is None:
         plan = _plan()
-    specifications = (
+    specifications: tuple[
+        tuple[
+            Literal["chunk", "final-sweep"], tuple[str, ...], tuple[str, ...], tuple[str, ...], bool
+        ],
+        ...,
+    ] = (
         ("chunk", (), ("ctx-a", "ctx-b"), ("ctx-a", "ctx-b"), False),
         ("chunk", (), ("ctx-b",), ("ctx-b",), True),
         ("final-sweep", ("ctx-b",), ("ctx-a",), ("ctx-a", "ctx-b"), False),
@@ -1056,7 +1061,7 @@ def test_result_snapshot_round_trip_is_complete_and_immutable(tmp_path: Path) ->
         "checkpoint.json",
     }
     with pytest.raises(ValidationError, match="frozen"):
-        loaded.summary.status = "stopped"  # type: ignore[misc]
+        loaded.summary.status = "stopped"  # ty: ignore[invalid-assignment]
 
 
 def test_source_backed_result_has_no_materialized_request(tmp_path: Path) -> None:
@@ -1421,7 +1426,7 @@ def test_writer_rejects_non_json_request_values_before_writing(
         write_result_snapshot(
             destination=destination,
             summary=_summary(),
-            request=request_value,  # type: ignore[arg-type]
+            request=request_value,  # ty: ignore[invalid-argument-type]
             retained_context_lines=(),
             experiment_source=experiment_path,
             provenance={

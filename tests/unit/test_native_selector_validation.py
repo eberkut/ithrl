@@ -3,12 +3,14 @@ from __future__ import annotations
 from importlib import import_module
 from pathlib import Path
 from types import ModuleType
+from typing import cast
 
 import pytest
 
 from ithrl.adapters import parse_session
 from ithrl.adapters.contracts import NativeSession
 from ithrl.adapters.errors import AdapterError, AdapterErrorCode
+from ithrl.adapters.registry import DecisionEnumerator
 from ithrl.context import SourceRecordSelector
 from ithrl.decisions import DecisionSelector
 
@@ -22,7 +24,8 @@ def selected(request: pytest.FixtureRequest) -> tuple[ModuleType, NativeSession,
     session = parse_session(FIXTURES / source)
     context = import_module(f"ithrl.adapters.{harness}.context")
     decisions = import_module(f"ithrl.adapters.{harness}.decisions")
-    return context, session, decisions.enumerate_decisions(session)[0].selector
+    enumerate_decisions = cast(DecisionEnumerator, decisions.enumerate_decisions)
+    return context, session, enumerate_decisions(session)[0].selector
 
 
 @pytest.mark.parametrize(

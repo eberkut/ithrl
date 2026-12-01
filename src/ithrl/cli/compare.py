@@ -46,7 +46,7 @@ if TYPE_CHECKING:
     from ithrl.comparison.engine import PreparedComparison
     from ithrl.comparison.results import ComparisonEvidence
     from ithrl.experiment import AnyExperimentDefinition
-    from ithrl.observations import ObservationStore, SamplingBlockEvidence
+    from ithrl.observations import ObservationStore, SamplingBlockEvidence, SamplingBudgetAllowance
     from ithrl.run_state import SampledRunState, SampledRunStateFile
 
 
@@ -243,7 +243,7 @@ def report_for_profile(profile: ComparisonProfile, *, harness_started: bool) -> 
     )
 
 
-def _allowance(profile: ComparisonProfile, run_id: str):
+def _allowance(profile: ComparisonProfile, run_id: str) -> SamplingBudgetAllowance:
     from ithrl.comparison.engine import comparison_budget_bounds
     from ithrl.execution.budget import sampling_attempt_cost
     from ithrl.observations import SamplingBudgetAllowance

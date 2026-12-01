@@ -16,6 +16,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from textwrap import indent
 from types import MappingProxyType
+from typing import Any
 
 import pytest
 
@@ -232,7 +233,7 @@ def test_refuses_invalid_selected_call_limit_before_probing(
         detect_codex_capability(
             _runtime(Path("/bin/true")),
             _configuration(),
-            max_provider_calls_per_attempt=selected_limit,  # type: ignore[arg-type]
+            max_provider_calls_per_attempt=selected_limit,  # ty: ignore[invalid-argument-type]
         )
 
 
@@ -788,10 +789,10 @@ def test_structural_timeout_stops_namespace_and_cleans_private_state(
     monkeypatch.setattr(capability, "_PROBE_TIMEOUT_SECONDS", 0.1)
     processes: list[subprocess.Popen[bytes]] = []
     roots: list[Path] = []
-    original_popen = subprocess.Popen
+    original_popen = subprocess.Popen[bytes]
 
-    def capture_process(*args: object, **kwargs: object) -> subprocess.Popen[bytes]:
-        process = original_popen(*args, **kwargs)  # type: ignore[arg-type]
+    def capture_process(*args: Any, **kwargs: Any) -> subprocess.Popen[bytes]:
+        process = original_popen(*args, **kwargs)
         processes.append(process)
         roots.append(Path(str(kwargs["cwd"])).parent)
         return process

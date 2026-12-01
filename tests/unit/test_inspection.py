@@ -106,8 +106,8 @@ def _case() -> tuple[CaseEvidence, ExperimentDefinition]:
     ids = ("ctx-a", "ctx-b", "ctx-c", "ctx-d", "ctx-frozen", "ctx-protected", "ctx-untested")
     values: list[JsonValue] = [
         {"role": "user", "content": _PRIVATE + "[red] café\u202e\x1b[31m\n\nExtra background."},
-        *({"text": i} for i in ids[1:]),
     ]
+    values.extend({"text": i} for i in ids[1:])
     evidence = CaseEvidence(
         manifest=CaseManifest(
             adapter="synthetic",

@@ -378,15 +378,16 @@ class _Campaign:
             materialization = _materialization(self.evidence, self.prepared, candidate)
         except CandidateInvalidError:
             return DiscoveryTrial(proposal=proposal, status="invalid", refusal="candidate-invalid")
-        values = {
-            "effective_removals": candidate.removed_context_ids,
-            "candidate_digest": candidate.digest,
-            "materialization_digest": materialization,
-        }
         if materialization == self.state.discovery.materialization_digest or any(
             trial.materialization_digest == materialization for trial in self.state.trials
         ):
-            return DiscoveryTrial(proposal=proposal, status="duplicate", **values)
+            return DiscoveryTrial(
+                proposal=proposal,
+                status="duplicate",
+                effective_removals=candidate.removed_context_ids,
+                candidate_digest=candidate.digest,
+                materialization_digest=materialization,
+            )
         plan = self._plan(
             self.state.discovery, candidate, "discovery", f"discovery-{len(self.state.trials):02d}"
         )
@@ -407,7 +408,9 @@ class _Campaign:
             proposal=proposal,
             status="accepted" if accepted else "rejected",
             block_id=plan.block_id,
-            **values,
+            effective_removals=candidate.removed_context_ids,
+            candidate_digest=candidate.digest,
+            materialization_digest=materialization,
         )
 
     def select(self) -> None:

@@ -9,7 +9,7 @@ import os
 import tomllib
 from collections.abc import Iterable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from pydantic import ValidationError
 
@@ -227,7 +227,7 @@ def _load_optional_request(root: Path) -> JsonObject | None:
     if not isinstance(request, dict):
         raise CaseFormatError("request.json must contain a JSON object")
     validate_json_limits(request)
-    return request
+    return cast(JsonObject, request)
 
 
 def _load_optional_decision(root: Path) -> DecisionEvidence | None:

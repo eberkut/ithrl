@@ -520,7 +520,7 @@ def test_workspace_rejects_non_json_requests_before_writing(
         CaseWorkspace.create(
             target,
             manifest=_manifest(),
-            request=request_value,  # type: ignore[arg-type]
+            request=request_value,  # ty: ignore[invalid-argument-type]
             nodes=(),
             default_experiment=EXPERIMENT,
         )

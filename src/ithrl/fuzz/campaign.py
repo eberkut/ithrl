@@ -6,7 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from functools import partial
-from typing import Literal
+from typing import Literal, cast
 
 from ithrl.case import CaseEvidence
 from ithrl.context import content_digest
@@ -152,7 +152,7 @@ def _replay(
     except StopIteration as finished:
         if progress.trials:
             raise RunStateError("campaign contains trials outside its bounded traversal") from None
-        return finished.value
+        return cast(TextMutation | None, finished.value)
     by_id = {b.plan.block_id: b for b in blocks}
     for index, trial in enumerate(progress.trials):
         if (trial.role, trial.mutation) != expected:
@@ -171,7 +171,7 @@ def _replay(
         except StopIteration as finished:
             if index != len(progress.trials) - 1:
                 raise RunStateError("campaign contains trials after final choice") from None
-            return finished.value
+            return cast(TextMutation | None, finished.value)
     return expected
 
 

@@ -13,8 +13,18 @@ import stat
 import sys
 import threading
 from pathlib import Path
-from typing import Any, cast, override
+from typing import TYPE_CHECKING, Any, Never, Protocol, cast, override
 from urllib.parse import urlsplit
+
+if TYPE_CHECKING:
+    import httpx
+    from copilot import CopilotRequestContext
+
+    class _RequestContext(Protocol):
+        session_id: str | None
+        parent_agent_id: str | None
+        transport: str
+
 
 MAX_REQUEST_BYTES = 2 * 1024 * 1024
 MAX_NATIVE_SESSION_BYTES = 64 * 1024 * 1024
@@ -186,8 +196,8 @@ def _parse_request(raw: bytes) -> dict[str, Any]:
 
 
 def _managed_request(
-    request: Any,
-    context: Any,
+    request: httpx.Request,
+    context: _RequestContext,
     *,
     session_id: str,
     reasoning_effort: str | None = None,
@@ -237,7 +247,7 @@ def _managed_request(
     return content
 
 
-def _is_model_catalog_request(request: Any, context: Any) -> bool:
+def _is_model_catalog_request(request: httpx.Request, context: _RequestContext) -> bool:
     """Recognize the SDK's session-independent managed model discovery request."""
 
     url = urlsplit(str(request.url))
@@ -259,7 +269,9 @@ def _is_model_catalog_request(request: Any, context: Any) -> bool:
     )
 
 
-def _is_session_metadata_request(request: Any, context: Any, *, session_id: str) -> bool:
+def _is_session_metadata_request(
+    request: httpx.Request, context: _RequestContext, *, session_id: str
+) -> bool:
     """Recognize managed model metadata needed before native context proof."""
 
     url = urlsplit(str(request.url))
@@ -409,7 +421,9 @@ async def _run_session(
 
     class OneRequest(CopilotRequestHandler):
         @override
-        async def send_request(self, request: Any, ctx: Any) -> Any:
+        async def send_request(
+            self, request: httpx.Request, ctx: CopilotRequestContext
+        ) -> httpx.Response:
             nonlocal failed, dispatch_digest, failure_stage, failure_reason, failure_code
             nonlocal catalog_requests_started, metadata_requests_started
             if denied_target:
@@ -525,7 +539,7 @@ async def _run_session(
                 raise WorkerError("Copilot request failed or was refused") from None
 
         @override
-        async def open_websocket(self, ctx: Any) -> Any:
+        async def open_websocket(self, ctx: CopilotRequestContext) -> Never:
             nonlocal failed
             gate.websockets_rejected += 1
             failed = True

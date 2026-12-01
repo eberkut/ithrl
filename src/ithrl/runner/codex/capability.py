@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from enum import StrEnum
 from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
-from typing import BinaryIO, Protocol
+from typing import BinaryIO, Protocol, cast
 
 from ithrl.case import CaseError
 from ithrl.case.filesystem import atomic_write_bytes
@@ -378,7 +378,7 @@ def _probe_version(runtime: CodexRuntime, environment: Mapping[str, str], cwd: P
             CodexCapabilityErrorCode.UNAVAILABLE,
             "Codex reported an unsupported version string",
         )
-    return match.group("version")
+    return cast(str, match.group("version"))
 
 
 def _verify_policy(runtime: CodexRuntime, environment: Mapping[str, str], cwd: Path) -> None:
