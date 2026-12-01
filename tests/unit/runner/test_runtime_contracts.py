@@ -25,7 +25,7 @@ def test_process_spec_copies_its_environment(tmp_path: Path) -> None:
     assert "argument" not in repr(spec)
     assert str(tmp_path) not in repr(spec)
     with pytest.raises(TypeError):
-        spec.environment["OTHER"] = "value"  # type: ignore[index]
+        spec.environment["OTHER"] = "value"  # ty: ignore[invalid-assignment]
 
 
 def test_process_spec_rejects_standard_stream_as_inherited_descriptor(
@@ -46,7 +46,7 @@ def test_process_spec_rejects_non_callable_stdout_stop_condition(tmp_path: Path)
             argv=("/bin/true",),
             cwd=tmp_path,
             environment={},
-            stop_after_stdout_line=object(),  # type: ignore[arg-type]
+            stop_after_stdout_line=object(),  # ty: ignore[invalid-argument-type]
         )
 
 

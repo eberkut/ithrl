@@ -303,7 +303,7 @@ def test_changed_grader_refuses_before_native_dispatch(
 ) -> None:
     runner, prepared, attempt = _attempt(tmp_path, monkeypatch)
 
-    def changed(_config):
+    def changed(_config: PatchGradingConfig) -> None:
         raise ValueError("private filename")
 
     monkeypatch.setattr(measurement, "validate_grading", changed)

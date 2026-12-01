@@ -80,7 +80,7 @@ def test_search_reuses_first_frozen_trial_without_replay_or_checkpoint(
         pytest.fail("a frozen decision must not publish another checkpoint")
 
     search = _Search(
-        evidence=None,  # type: ignore[arg-type]
+        evidence=None,  # ty: ignore[invalid-argument-type]
         removable=["A"],
         classify=unexpected_classify,
         prior_trials=prior,
@@ -111,7 +111,7 @@ def test_search_indexes_replayed_and_new_trials_in_checkpoint_order() -> None:
         checkpoints.append(tuple(trials))
 
     search = _Search(
-        evidence=None,  # type: ignore[arg-type]
+        evidence=None,  # ty: ignore[invalid-argument-type]
         removable=["A", "B"],
         classify=classify,
         prior_trials=prior,

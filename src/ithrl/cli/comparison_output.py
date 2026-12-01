@@ -152,7 +152,7 @@ class ComparisonOutput(BaseModel):
     text_requested: bool = False
 
     def public(self) -> dict[str, object]:
-        result = self.model_dump(mode="json")
+        result: dict[str, object] = self.model_dump(mode="json")
         if self.usage is not None:
             result["usage"] = {
                 **self.usage.model_dump(mode="json"),

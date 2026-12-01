@@ -325,7 +325,9 @@ def test_cheap_search_trial_deduplication(benchmark: Any, tmp_path: Path) -> Non
         )
 
     async def traverse() -> list[_CheapTrial]:
-        search = _Search(evidence, [], classify, deque(), False, lambda *_args: None, [])
+        search: _Search[_CheapTrial] = _Search(
+            evidence, [], classify, deque(), False, lambda *_args: None, []
+        )
         for index in range(1000):
             await search._run_trial(frozenset(), (str(index),), "chunk")
         # Duplicate decisions remain frozen and preserve the authoritative list order.

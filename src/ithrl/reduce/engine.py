@@ -53,6 +53,7 @@ from ithrl.runner import Candidate, PreparedAttempt, Runner, prepare_candidate
 from ithrl.runner.contracts import CandidateAdmission, CandidateInvalidError
 
 if TYPE_CHECKING:
+    from ithrl.reduce.search import _SearchOutcome
     from ithrl.run_state import SampledRunState, SampledRunStateFile, SampledRunUsage
     from ithrl.workflow import PreparedExperiment
 
@@ -651,7 +652,9 @@ class SampledReducer:
                 )
             valid += item.valid
 
-    async def _run_search(self, evidence: CaseEvidence, *, publish: bool):
+    async def _run_search(
+        self, evidence: CaseEvidence, *, publish: bool
+    ) -> _SearchOutcome[SampledTrial]:
         self._fine_trials = []
         self._fine_complete = False
         self._coarse_stopped = False

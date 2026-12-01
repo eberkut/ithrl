@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Never, cast
+from typing import Never
 
 from ithrl.adapters._jsonl import JsonlDocument
 from ithrl.adapters.contracts import NativeSession, SessionFormat, SessionMetadata
@@ -116,7 +116,7 @@ def _validate_envelopes(records: tuple[JsonObject, ...]) -> tuple[_Record, ...]:
                 record_id=record_id,
                 parent_id=parent,
                 record_type=record_type,
-                data=cast(JsonObject, data),
+                data=data,
             )
         )
     return tuple(validated)

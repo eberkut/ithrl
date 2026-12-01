@@ -560,7 +560,7 @@ def test_sampled_experiment_cannot_enter_deterministic_search(tmp_path: Path) ->
             evidence=case,
             prepared=prepared,
             store=ObservationStore(tmp_path / "observations.sqlite"),
-            reducer=None,  # type: ignore[arg-type] -- the guard runs before dereferencing it.
+            reducer=None,  # ty: ignore[invalid-argument-type] -- the guard runs before dereferencing it.
             calibrate_only=False,
         )
 

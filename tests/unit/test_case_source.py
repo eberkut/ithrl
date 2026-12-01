@@ -125,7 +125,7 @@ def test_source_path_limit_counts_utf8_bytes_across_valid_components() -> None:
 
 def test_source_collection_refuses_untyped_artifacts() -> None:
     with pytest.raises(TypeError, match="source artifacts must use SourceArtifact"):
-        case_source.prepare_source_artifacts((object(),))  # type: ignore[arg-type]
+        case_source.prepare_source_artifacts((object(),))  # ty: ignore[invalid-argument-type]
 
 
 def _create_case(
@@ -359,7 +359,7 @@ def test_source_artifact_requires_exact_bytes(content: object) -> None:
         SourceArtifact(
             path="source/events.jsonl",
             media_type="application/x-ndjson",
-            content=content,  # type: ignore[arg-type]
+            content=content,  # ty: ignore[invalid-argument-type]
         )
 
 

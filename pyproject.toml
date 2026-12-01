@@ -77,7 +77,6 @@ dev = [
   "GitPython>=3.2",
   "hypothesis>=6.138",
   "pre-commit>=4.3",
-  "pyrefly==1.4.0",
   "pytest>=9",
   "pytest-benchmark>=5.2.3",
   "pytest-cov>=7",
@@ -87,6 +86,7 @@ dev = [
   "ruff==0.17.6",
   "rumdl==0.3.5",
   "scipy-stubs>=1.18",
+  "ty==1.0.0",
   "types-jsonschema>=4.25",
   "types-PyYAML>=6",
 ]
@@ -169,11 +169,21 @@ packages = ["src/ithrl"]
 [tool.hatch.build.targets.wheel.force-include]
 "skills/ithrl" = "ithrl/.agents/skills/ithrl"
 
-[tool.pyrefly]
-preset = "strict"
-project-includes = ["src", "tests", "scripts/release.py"]
+[tool.ty.environment]
 python-version = "3.12"
-search-path = ["src", "tests"]
+root = ["src", "tests"]
+
+[tool.ty.src]
+include = ["src", "tests", "scripts"]
+
+[tool.ty.analysis]
+return-type-inference = "always"
+
+[tool.ty.rules]
+division-by-zero = "error"
+missing-override-decorator = "error"
+missing-type-argument = "error"
+unsound-return = "error"
 
 [tool.pytest]
 pythonpath = ["tests"]
@@ -241,6 +251,9 @@ ignore = [
   "S107",   # The same false-positive risk applies to default arguments.
 ]
 select = [
+  "ANN001",
+  "ANN002",
+  "ANN003",
   "ASYNC",
   "B",
   "C4",
@@ -263,6 +276,8 @@ select = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
+# Research programs are outside the project's type-checking scope.
+"research/**/*.py" = ["ANN001", "ANN002", "ANN003"]
 "tests/**/*.py" = [
   "S101", # Assertions are the normal pytest interface.
 ]

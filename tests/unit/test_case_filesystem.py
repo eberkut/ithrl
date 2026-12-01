@@ -20,8 +20,8 @@ def test_failed_atomic_write_closes_descriptors_and_removes_only_owned_temporary
     descriptors: list[int] = []
     mkstemp = filesystem.tempfile.mkstemp
 
-    def allocate(**kwargs: Any) -> tuple[int, str]:
-        descriptor, name = mkstemp(**kwargs)
+    def allocate(*, prefix: str, suffix: str, dir: Path) -> tuple[int, str]:
+        descriptor, name = mkstemp(prefix=prefix, suffix=suffix, dir=dir)
         descriptors.append(descriptor)
         return descriptor, name
 

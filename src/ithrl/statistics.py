@@ -80,11 +80,12 @@ def exact_binomial_bound(
     require_exact_numerics()
     from scipy.special import betainccinv, betaincinv
 
+    # scipy-stubs' scalar ufunc overloads are rejected by ty for valid int/float inputs.
     if side == "lower":
         bound = (
             0.0
             if sample.matches == 0
-            else float(betaincinv(sample.matches, sample.valid - sample.matches + 1, gamma))
+            else float(betaincinv(sample.matches, sample.valid - sample.matches + 1, gamma))  # ty: ignore[no-matching-overload]
         )
     else:
         bound = (
@@ -92,7 +93,7 @@ def exact_binomial_bound(
             if sample.matches == sample.valid
             # Invert the survival probability directly: 1-gamma can round enough
             # to understate the upper bound even while gamma remains admissible.
-            else float(betainccinv(sample.matches + 1, sample.valid - sample.matches, gamma))
+            else float(betainccinv(sample.matches + 1, sample.valid - sample.matches, gamma))  # ty: ignore[no-matching-overload]
         )
     if not isfinite(bound) or not 0 <= bound <= 1:
         raise ValueError("exact-binomial computation returned invalid probability bounds")

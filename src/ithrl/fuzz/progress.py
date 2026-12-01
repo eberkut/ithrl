@@ -6,13 +6,13 @@ import hashlib
 from collections.abc import Generator
 from functools import lru_cache
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ithrl.context import content_digest
 from ithrl.fuzz.contracts import MAX_FUZZ_CANDIDATES, FuzzCampaignConfig, FuzzOutcome
-from ithrl.fuzz.simplify import MutationDecision, simplification_steps
+from ithrl.fuzz.simplify import MutationDecision, SimplificationResult, simplification_steps
 from ithrl.mutation import MAX_MUTATION_TEXT_BYTES, TextMutation
 from ithrl.observations import SamplingBlockPlan
 
@@ -114,4 +114,4 @@ def campaign_steps(
         try:
             proposed = steps.send(decision)
         except StopIteration as finished:
-            return finished.value.mutation
+            return cast(SimplificationResult, finished.value).mutation

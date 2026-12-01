@@ -121,7 +121,7 @@ def test_graph_indexes_follow_copied_nodes_without_changing_serialization(deep: 
 def test_graph_index_view_cannot_mutate_graph() -> None:
     graph = _graph(_request())
     with pytest.raises(TypeError):
-        graph.by_id["B"] = graph.nodes[0]  # type: ignore[index]
+        graph.by_id["B"] = graph.nodes[0]  # ty: ignore[invalid-assignment]
     assert graph.dependency_closure({"B"}) == frozenset({"B", "C"})
 
 

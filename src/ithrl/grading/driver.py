@@ -46,7 +46,8 @@ class _UnittestCounts(unittest.TextTestResult):
         case = cast(Any, test)
         self.test_method = case._callTestMethod
         self.tear_down = case._callTearDown
-        self.cleanups = case.doCleanups
+        # The stdlib retains its boolean result, although the stub returns None.
+        self.cleanups = cast(Callable[[], bool], test.doCleanups)
 
         def call_test_method(method: Callable[..., Any]) -> None:
             self.in_test = True
@@ -166,9 +167,9 @@ def _pytest(spec: dict[str, Any]) -> dict[str, int]:
 
 def main() -> None:
     # These hard limits also apply to code imported by the test suite.
-    resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024,) * 2)
+    resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
     resource.setrlimit(resource.RLIMIT_CPU, (30, 30))
-    resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024,) * 2)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (1024 * 1024, 1024 * 1024))
     resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
     resource.setrlimit(resource.RLIMIT_NPROC, (0, 0))
     spec = json.loads(Path("/driver/suite.json").read_text())

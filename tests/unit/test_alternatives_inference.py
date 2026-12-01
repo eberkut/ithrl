@@ -55,7 +55,8 @@ def test_upper_endpoint_preserves_the_declared_survival_probability_at_tiny_tail
     from scipy.special import betaincc
 
     upper = exact_binomial_bound(sample, tail_error=gamma, side="upper")
-    assert betaincc(sample.matches + 1, sample.valid - sample.matches, upper) == pytest.approx(
+    # ty currently rejects scipy-stubs' scalar ufunc overloads.
+    assert betaincc(sample.matches + 1, sample.valid - sample.matches, upper) == pytest.approx(  # ty: ignore[no-matching-overload]
         gamma, rel=2e-12, abs=0
     )
 
@@ -77,7 +78,8 @@ def test_tiny_tail_rounding_cannot_turn_an_unresolved_preservation_bound_into_co
     )
     assert result.candidate_lower_bound == pytest.approx(gamma ** (1 / 160))
     assert result.original_upper_bound is not None
-    assert betaincc(2, 18, result.original_upper_bound) == pytest.approx(gamma, rel=2e-12, abs=0)
+    # ty currently rejects scipy-stubs' scalar ufunc overloads.
+    assert betaincc(2, 18, result.original_upper_bound) == pytest.approx(gamma, rel=2e-12, abs=0)  # ty: ignore[no-matching-overload]
     assert result.lower_bound == pytest.approx(-0.10097060, abs=1e-8)
     assert result.confirmed is False
 
@@ -105,14 +107,22 @@ def test_complete_preservation_decisions_match_independent_small_count_grid(
 
 
 def test_preservation_boundary_is_inclusive_and_uses_the_fixed_two_member_allocation() -> None:
-    arguments = {"required_candidate": 20, "required_original": 20, "alpha": 0.05}
     sample = BinomialSample(20, 20)
-    initial = confirm_preservation(sample, sample, margin=0.1, **arguments)
+    initial = confirm_preservation(
+        sample, sample, margin=0.1, required_candidate=20, required_original=20, alpha=0.05
+    )
     assert initial.lower_bound is not None
     margin = -initial.lower_bound
-    at_boundary = confirm_preservation(sample, sample, margin=margin, **arguments)
+    at_boundary = confirm_preservation(
+        sample, sample, margin=margin, required_candidate=20, required_original=20, alpha=0.05
+    )
     below = confirm_preservation(
-        sample, sample, margin=math.nextafter(margin, -math.inf), **arguments
+        sample,
+        sample,
+        margin=math.nextafter(margin, -math.inf),
+        required_candidate=20,
+        required_original=20,
+        alpha=0.05,
     )
     assert at_boundary.confirmed is True
     assert below.confirmed is False

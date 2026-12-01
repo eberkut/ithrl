@@ -9,7 +9,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
-from typing import Literal, Protocol, overload
+from typing import Literal, Protocol, cast, overload
 
 _CHUNK_SIZE = 64 * 1024
 _MAX_LABEL_LENGTH = 128
@@ -647,7 +647,7 @@ def _file_open_flags() -> int:
         )
     flags = os.O_RDONLY | os.O_NOFOLLOW
     for option in ("O_CLOEXEC", "O_BINARY", "O_NONBLOCK"):
-        flags |= getattr(os, option, 0)
+        flags |= cast(int, getattr(os, option, 0))
     return flags
 
 

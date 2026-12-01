@@ -159,20 +159,18 @@ def test_execution_projection_refuses_an_unavailable_runner() -> None:
 
 
 def binding(configuration: ComparisonConfiguration) -> BoundComparison:
-    common = {
-        "case_digest": "a" * 64,
-        "execution_plan_digest": "b" * 64,
-    }
     return BoundComparison(
         procedure=configuration.procedure,
         reference=Candidate(
-            **common,
+            case_digest="a" * 64,
+            execution_plan_digest="b" * 64,
             materialization="exact-request",
             retained_context_ids=("trigger",),
             removed_context_ids=("ctx-a",),
         ),
         candidate=Candidate(
-            **common,
+            case_digest="a" * 64,
+            execution_plan_digest="b" * 64,
             materialization="exact-request",
             retained_context_ids=("ctx-a", "trigger"),
             removed_context_ids=(),
@@ -589,18 +587,16 @@ def test_bound_tool_comparison_requires_identical_materialized_record_partitions
             "candidate": _span_selection(),
         }
     )
-    common = {
-        "case_digest": "a" * 64,
-        "execution_plan_digest": "b" * 64,
-    }
     reference = Candidate(
-        **common,
+        case_digest="a" * 64,
+        execution_plan_digest="b" * 64,
         materialization="source-backed",
         retained_context_ids=("prior", "tool-result"),
         removed_context_ids=(),
     )
     candidate = Candidate(
-        **common,
+        case_digest="a" * 64,
+        execution_plan_digest="b" * 64,
         materialization="source-backed",
         retained_context_ids=("tool-result",),
         removed_context_ids=("prior",),
@@ -623,17 +619,22 @@ def test_tool_comparison_binds_closed_partitions_instead_of_requested_roots(
             "candidate": candidate_selection,
         }
     )
-    common = {
-        "case_digest": "a" * 64,
-        "execution_plan_digest": "b" * 64,
-        "retained_context_ids": ("tool-result",),
-        "removed_context_ids": ("prior", "dependent"),
-    }
     pair = BoundComparison(
         procedure=configuration.procedure,
-        reference=Candidate(**common, materialization="source-backed"),
+        reference=Candidate(
+            case_digest="a" * 64,
+            execution_plan_digest="b" * 64,
+            retained_context_ids=("tool-result",),
+            removed_context_ids=("prior", "dependent"),
+            materialization="source-backed",
+        ),
         candidate=Candidate(
-            **common, materialization="source-backed", mutation=candidate_selection.mutation
+            case_digest="a" * 64,
+            execution_plan_digest="b" * 64,
+            retained_context_ids=("tool-result",),
+            removed_context_ids=("prior", "dependent"),
+            materialization="source-backed",
+            mutation=candidate_selection.mutation,
         ),
     )
     assert BoundComparison.model_validate_json(pair.model_dump_json()) == pair

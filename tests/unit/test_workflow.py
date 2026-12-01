@@ -475,12 +475,15 @@ def test_incomplete_provider_attempt_blocks_automatic_retry(
         }
     )
 
+    plan = report.plan
+    assert plan is not None
+
     def attempt() -> PreparedAttempt:
         return PreparedAttempt(
             evidence=evidence,
             candidate=candidate,
             target=prepared.experiment.target,
-            execution_plan=report.plan,
+            execution_plan=plan,
             safety_policy=policy,
             resource_limits=limits,
             phase="calibration",
@@ -565,12 +568,15 @@ def test_inconsistent_provider_accounting_blocks_automatic_retry(
         }
     )
 
+    plan = report.plan
+    assert plan is not None
+
     def attempt() -> PreparedAttempt:
         return PreparedAttempt(
             evidence=evidence,
             candidate=candidate,
             target=prepared.experiment.target,
-            execution_plan=report.plan,
+            execution_plan=plan,
             safety_policy=policy,
             resource_limits=limits,
             phase="calibration",

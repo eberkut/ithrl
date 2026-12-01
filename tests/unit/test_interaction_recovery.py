@@ -198,13 +198,14 @@ def test_second_child_is_not_given_a_new_confirmation_freshness_window(
         committed = state.load(fixture.store)
     assert committed.confirmation_opened_at is not None
     count = len(fixture.runner.attempts)
+    confirmation_opened_at = committed.confirmation_opened_at
     assert count == 26
     monkeypatch.setattr(_Campaign, "collect", collect)
     result = run(
         fixture,
         state,
         "resume",
-        clock=lambda: committed.confirmation_opened_at + timedelta(seconds=87),
+        clock=lambda: confirmation_opened_at + timedelta(seconds=87),
     )
     assert result.state.phase == "confirmation"
     assert result.state.refusal == "freshness-expired"

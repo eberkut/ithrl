@@ -109,7 +109,9 @@ def _copilot_records() -> tuple[list[dict[str, Any]], dict[str, tuple[str, ...]]
 
 
 def _identity(record: dict[str, Any], harness: Harness) -> str | None:
-    return record["payload"].get("id") if harness == "codex" else record["id"]
+    value = record["payload"].get("id") if harness == "codex" else record["id"]
+    assert value is None or isinstance(value, str)
+    return value
 
 
 def _setup(

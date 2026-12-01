@@ -1353,7 +1353,7 @@ def test_missing_comparison_progress_refuses_before_store_or_native_preparation(
 ) -> None:
     from ithrl.comparison import engine
 
-    async def stop_before_collection(**_kwargs):
+    async def stop_before_collection(**_kwargs: object) -> None:
         raise RuntimeError("fixture stop")
 
     with monkeypatch.context() as scoped:

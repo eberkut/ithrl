@@ -1470,6 +1470,7 @@ def test_direct_result_publication_refuses_schema_valid_but_source_invalid_check
     workspace = CaseWorkspace.open(fixture.state_file.path.parents[2])
     original = tmp_path / "original"
     original.mkdir(mode=0o700)
+    assert isinstance(fixture.prepared.experiment, SampledExperimentDefinition)
     session = SampledRunMetadata(
         run_id=state.run_id,
         run_directory=fixture.state_file.path.parent,

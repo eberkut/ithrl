@@ -6,14 +6,15 @@ import asyncio
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 import pytest
 
 from ithrl.families.collection import candidate_materialization, collect_family_block
 from ithrl.families.results import validate_family_observations, write_family_snapshot
 from ithrl.interactions.engine import _Campaign
-from ithrl.run_state import SampledRunState
+from ithrl.observations import SamplingBlockEvidence
+from ithrl.run_state import SampledRunState, SampledRunStateFile
+from ithrl.sampling import SamplingCollectionResult
 from native_support.interaction import campaign, run
 from unit.test_interaction_native_materialization import _setup
 
@@ -34,7 +35,9 @@ def test_parent_owned_collection_archives_and_reuses_evidence(
         published: list[bool] = []
         archives = 0
 
-        def publish(runs: tuple[SampledRunState, ...], blocks: tuple[Any, ...]) -> None:
+        def publish(
+            runs: tuple[SampledRunState, ...], blocks: tuple[SamplingBlockEvidence, ...]
+        ) -> None:
             nonlocal archives
             assert tuple(run.run_id for run in runs) == (child.run_id,)
             published.append(bool(blocks) and blocks[-1].complete)
@@ -43,24 +46,28 @@ def test_parent_owned_collection_archives_and_reuses_evidence(
                 file.archive_block(fixture.store)
                 archives += 1
 
-        def collect(**changes: Any):
-            arguments = {
-                "evidence": fixture.evidence,
-                "prepared": fixture.prepared,
-                "candidate": child.candidate,
-                "plan": plan,
-                "state_file": file,
-                "family_files": (file,),
-                "store": fixture.store,
-                "authority": owner.authority,
-                "started_at": owner.state.started_at,
-                "max_wall_time_seconds": 1000,
-                "clock": lambda: datetime.now(UTC),
-                "error": ValueError,
-                "on_progress": publish if archive_in_callback else None,
-            }
-            arguments.update(changes)
-            return asyncio.run(collect_family_block(**arguments))
+        def collect(
+            *,
+            family_files: tuple[SampledRunStateFile, ...] = (file,),
+            max_wall_time_seconds: int = 1000,
+        ) -> SamplingCollectionResult:
+            return asyncio.run(
+                collect_family_block(
+                    evidence=fixture.evidence,
+                    prepared=fixture.prepared,
+                    candidate=child.candidate,
+                    plan=plan,
+                    state_file=file,
+                    family_files=family_files,
+                    store=fixture.store,
+                    authority=owner.authority,
+                    started_at=owner.state.started_at,
+                    max_wall_time_seconds=max_wall_time_seconds,
+                    clock=lambda: datetime.now(UTC),
+                    error=ValueError,
+                    on_progress=publish if archive_in_callback else None,
+                )
+            )
 
         with pytest.raises(ValueError, match="foreign-child"):
             collect(family_files=())

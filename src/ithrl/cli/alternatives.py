@@ -142,7 +142,7 @@ def _refuse(
             "recovery procedure."
         )
     if isinstance(error, ValidationError):
-        flags = {
+        flags: dict[tuple[int | str, ...], str] = {
             ("margin",): "--margin",
             ("alpha",): "--alpha",
             ("original_samples",): "--original-samples",

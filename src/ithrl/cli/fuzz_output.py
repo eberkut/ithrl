@@ -42,7 +42,11 @@ class FuzzCounts(BaseModel):
 
     def public(self) -> dict[str, int | float | None]:
         return {
-            **self.model_dump(),
+            "dispatched": self.dispatched,
+            "matches": self.matches,
+            "no_matches": self.no_matches,
+            "invalid_observations": self.invalid_observations,
+            "runner_errors": self.runner_errors,
             "valid": self.valid,
             "match_rate": self.matches / self.valid if self.valid else None,
             "valid_rate": self.valid / self.dispatched if self.dispatched else None,
@@ -159,7 +163,7 @@ class FuzzOutput(BaseModel):
     next_command_shell: Literal["posix", "powershell"] | None = None
 
     def public(self) -> dict[str, object]:
-        result = self.model_dump(mode="json")
+        result: dict[str, object] = self.model_dump(mode="json")
         for name in (
             "calibration",
             "confirmation_original",
@@ -168,7 +172,10 @@ class FuzzOutput(BaseModel):
         ):
             result[name] = getattr(self, name).public()
         if self.usage is not None:
-            result["usage"]["charged_provider_calls"] = self.usage.charged_provider_calls
+            result["usage"] = {
+                **self.usage.model_dump(mode="json"),
+                "charged_provider_calls": self.usage.charged_provider_calls,
+            }
         return result
 
 

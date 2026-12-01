@@ -121,7 +121,7 @@ async def run_search[Trial: _Trial](
 ) -> _SearchOutcome[Trial]:
     """Run the same chunk order and restarting final sweep for either decision policy."""
 
-    search = _Search(
+    search: _Search[Trial] = _Search(
         evidence=evidence,
         removable=removable,
         classify=classify,

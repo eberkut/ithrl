@@ -225,13 +225,14 @@ def _snapshot(tmp_path: Path, *, members: int = 0, samples: int = 20) -> Alterna
                 (*proposal.base_removals, *proposal.requested_removals),
             )
             digest = materialization(candidate)
-            values = {
-                "effective_removals": candidate.removed_context_ids,
-                "candidate_digest": candidate.digest,
-                "materialization_digest": digest,
-            }
             if digest in seen:
-                trial = DiscoveryTrial(proposal=proposal, status="duplicate", **values)
+                trial = DiscoveryTrial(
+                    proposal=proposal,
+                    status="duplicate",
+                    effective_removals=candidate.removed_context_ids,
+                    candidate_digest=candidate.digest,
+                    materialization_digest=digest,
+                )
             else:
                 matched = marker_ids["/input/0"] in candidate.retained_context_ids or (
                     members == 2 and marker_ids["/input/2"] in candidate.retained_context_ids
@@ -249,7 +250,9 @@ def _snapshot(tmp_path: Path, *, members: int = 0, samples: int = 20) -> Alterna
                     proposal=proposal,
                     status="accepted" if matched else "rejected",
                     block_id=frozen.plan.block_id,
-                    **values,
+                    effective_removals=candidate.removed_context_ids,
+                    candidate_digest=candidate.digest,
+                    materialization_digest=digest,
                 )
                 if matched:
                     accepted.append(

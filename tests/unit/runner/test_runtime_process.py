@@ -682,7 +682,7 @@ def test_startup_cancellation_retains_process_ownership_after_delayed_return(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    popen = runtime_process.subprocess.Popen
+    popen = runtime_process.subprocess.Popen[bytes]
     started_process: subprocess.Popen[bytes] | None = None
 
     def delayed_popen(

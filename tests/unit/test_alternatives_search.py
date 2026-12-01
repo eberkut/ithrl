@@ -46,16 +46,16 @@ def _trial(
 def _run(
     catalog: tuple[str, ...], choose: Callable[[DiscoveryProposal, int], DiscoveryTrial]
 ) -> tuple[DiscoveryTrial, ...]:
-    trials: tuple[DiscoveryTrial, ...] = ()
-    while (proposal := next_proposal(catalog, trials)) is not None:
+    trials: list[DiscoveryTrial] = []
+    while (proposal := next_proposal(catalog, tuple(trials))) is not None:
         trial = choose(proposal, len(trials))
-        trials = (*trials, trial)
+        trials.append(trial)
         # Every accepted durable prefix resumes to the same next proposal.
         restored = tuple(
             DiscoveryTrial.model_validate_json(item.model_dump_json()) for item in trials
         )
-        assert next_proposal(catalog, restored) == next_proposal(catalog, trials)
-    return trials
+        assert next_proposal(catalog, restored) == next_proposal(catalog, tuple(trials))
+    return tuple(trials)
 
 
 def _candidate(

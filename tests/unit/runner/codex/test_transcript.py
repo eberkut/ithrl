@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Mapping
 
 import pytest
 
@@ -40,7 +41,7 @@ def _summary(**changes: object) -> dict[str, object]:
     }
 
 
-def _records(records: list[dict[str, object]]) -> bytes:
+def _records(records: Iterable[Mapping[str, object]]) -> bytes:
     return "".join(json.dumps(record) + "\n" for record in records).encode()
 
 

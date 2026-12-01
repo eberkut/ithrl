@@ -106,7 +106,7 @@ def _resolve(
 
 
 def _rendered(configuration: CodexProviderConfiguration) -> dict[str, object]:
-    return tomllib.loads(configuration.rendered_config.decode("utf-8"))
+    return cast(dict[str, object], tomllib.loads(configuration.rendered_config.decode("utf-8")))
 
 
 def _rendered_providers(configuration: CodexProviderConfiguration) -> dict[str, object]:
