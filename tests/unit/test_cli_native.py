@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -114,6 +115,140 @@ def test_native_selection_refuses_incompatible_source_and_runner_inputs(
 def test_native_limits_reject_unknown_harness() -> None:
     with pytest.raises(ValueError, match="unsupported native harness"):
         native.native_resource_limits("unknown", max_provider_calls=1)
+
+
+@pytest.mark.parametrize("missing", ["provider", "model_requested"])
+def test_changed_codex_identity_requires_complete_source_identity_before_detection(
+    native_case: tuple[CaseWorkspace, CaseEvidence, Path],
+    mocked_runtime: tuple[Mock, Mock],
+    missing: str,
+) -> None:
+    workspace, original_evidence, original = native_case
+    evidence = CaseEvidence(
+        manifest=original_evidence.manifest.model_copy(update={missing: None}),
+        request=None,
+        context=original_evidence.context,
+        default_experiment=original_evidence.default_experiment,
+        source_artifacts=original_evidence.source_artifacts,
+        decision=original_evidence.decision,
+    )
+    with pytest.raises(native.NativeSelectionError) as caught:
+        native.native_selection(
+            workspace,
+            evidence,
+            original_workspace=original,
+            calibration=PHASE,
+            model="different-model" if missing == "provider" else None,
+            provider="other" if missing == "model_requested" else None,
+        )
+    assert caught.value.code == (
+        "provider-unavailable" if missing == "provider" else "model-unavailable"
+    )
+    mocked_runtime[0].assert_not_called()
+
+
+@pytest.mark.parametrize("harness", ["codex", "copilot"])
+def test_native_runner_builders_refuse_unsupported_targets_before_runtime_lookup(
+    native_case: tuple[CaseWorkspace, CaseEvidence, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    harness: str,
+) -> None:
+    lookup = Mock(side_effect=AssertionError("runtime lookup before target validation"))
+    monkeypatch.setattr(native, "_executable", lookup)
+    options = {
+        "state_parent": tmp_path / "state",
+        "output_root": tmp_path / "output",
+        "sources": (),
+        "workspaces": (),
+    }
+    build = (
+        partial(native._codex_runner, None, native_case[1], "shell-action", **options)
+        if harness == "codex"
+        else partial(native._copilot_runner, None, "unknown", **options)
+    )
+    with pytest.raises(native.NativeSelectionError) as caught:
+        build()
+    assert caught.value.code == "unsupported-target"
+    lookup.assert_not_called()
+
+
+def test_codex_builder_refuses_missing_provider_before_runtime_lookup(
+    native_case: tuple[CaseWorkspace, CaseEvidence, Path],
+    mocked_runtime: tuple[Mock, Mock],
+    tmp_path: Path,
+) -> None:
+    original = native_case[1]
+    evidence = CaseEvidence(
+        manifest=original.manifest.model_copy(update={"provider": None}),
+        request=None,
+        context=original.context,
+        default_experiment=original.default_experiment,
+        source_artifacts=original.source_artifacts,
+        decision=original.decision,
+    )
+    with pytest.raises(native.NativeSelectionError) as caught:
+        native._codex_runner(
+            None,
+            evidence,
+            "final-response",
+            state_parent=tmp_path / "state",
+            output_root=tmp_path / "output",
+            sources=(),
+            workspaces=(),
+        )
+    assert caught.value.code == "provider-unavailable"
+    mocked_runtime[0].assert_not_called()
+
+
+def test_codex_builder_refuses_a_missing_python_runtime_before_detection(
+    native_case: tuple[CaseWorkspace, CaseEvidence, Path],
+    mocked_runtime: tuple[Mock, Mock],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(native, "sys", SimpleNamespace(executable=""))
+    with pytest.raises(native.NativeSelectionError) as caught:
+        native._codex_runner(
+            None,
+            native_case[1],
+            "final-response",
+            state_parent=tmp_path / "state",
+            output_root=tmp_path / "output",
+            sources=(),
+            workspaces=(),
+        )
+    assert caught.value.code == "runtime-unavailable"
+    mocked_runtime[0].assert_not_called()
+
+
+@pytest.mark.parametrize("error_type", [OSError, ValueError])
+def test_private_storage_failure_is_content_safe_and_never_probes(
+    native_case: tuple[CaseWorkspace, CaseEvidence, Path],
+    mocked_runtime: tuple[Mock, Mock],
+    monkeypatch: pytest.MonkeyPatch,
+    error_type: type[Exception],
+) -> None:
+    workspace, evidence, original = native_case
+    monkeypatch.setattr(
+        native, "private_data_root", Mock(side_effect=error_type("PRIVATE-STORAGE"))
+    )
+    with pytest.raises(native.NativeSelectionError) as caught:
+        native.native_selection(workspace, evidence, original_workspace=original, calibration=PHASE)
+    assert caught.value.code == "storage-unavailable"
+    assert "PRIVATE-STORAGE" not in str(caught.value)
+    mocked_runtime[0].assert_not_called()
+
+
+def test_executable_lookup_returns_the_discovered_absolute_path(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "fixture-runtime"
+    lookup = Mock(return_value=str(path))
+    monkeypatch.setattr(native.shutil, "which", lookup)
+    assert _EXECUTABLE("fixture-runtime") == path
+    lookup.assert_called_once_with("fixture-runtime")
 
 
 @pytest.mark.parametrize("kind", ["file", "parent-traversal", "symlink"])

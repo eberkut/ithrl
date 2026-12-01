@@ -141,7 +141,9 @@ def test_authoritative_resolvers_reject_corrupt_rows(
         resolve()
 
 
-@pytest.mark.parametrize("query", ["get", "get_many", "attempt_counts", "record_attempt"])
+@pytest.mark.parametrize(
+    "query", ["get", "get_many", "get_attempt", "attempt_counts", "record_attempt"]
+)
 def test_sqlite_failure_after_schema_validation_preserves_existing_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, query: str
 ) -> None:
@@ -149,9 +151,18 @@ def test_sqlite_failure_after_schema_validation_preserves_existing_evidence(
     observation = _observation(attempt=1)
     store.append(observation)
     initialize = store.initialize
+    read_connection = store._existing_read_connection
     invoke = {
         "get": partial(store.get, observation.observation_id),
         "get_many": partial(store.get_many, (observation.observation_id,)),
+        "get_attempt": partial(
+            store.get_attempt,
+            _identity(),
+            candidate_digest="candidate",
+            role=ObservationRole.SEARCH,
+            arm=ObservationArm.CANDIDATE,
+            attempt=1,
+        ),
         "attempt_counts": partial(
             store.attempt_counts,
             _identity(),
@@ -175,13 +186,26 @@ def test_sqlite_failure_after_schema_validation_preserves_existing_evidence(
         raise sqlite3.OperationalError("injected storage failure")
         yield
 
+    @contextmanager
+    def validated_read_then_fail(
+        *, strict_layout: bool = True
+    ) -> Generator[sqlite3.Connection, None, None]:
+        with read_connection(strict_layout=strict_layout) as connection:
+            # The real read-only connection has validated the schema. Inject the
+            # subsequent query failure without initializing or reopening writable.
+            raise sqlite3.OperationalError("injected storage failure")
+            yield connection
+
     with monkeypatch.context() as patch:
 
         def initialize_then_fail() -> None:
             initialize()
             patch.setattr(store, "_connection", unavailable)
 
-        patch.setattr(store, "initialize", initialize_then_fail)
+        if query in {"get", "get_many", "get_attempt"}:
+            patch.setattr(store, "_existing_read_connection", validated_read_then_fail)
+        else:
+            patch.setattr(store, "initialize", initialize_then_fail)
         with pytest.raises(ObservationStoreError) as caught:
             invoke()
         assert isinstance(caught.value.__cause__, sqlite3.OperationalError)
@@ -674,13 +698,92 @@ def test_store_uses_private_permissions(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission contract")
-def test_store_makes_a_new_parent_private(tmp_path: Path) -> None:
-    store = ObservationStore(tmp_path / "new-private" / "observations.sqlite")
+@pytest.mark.parametrize("mode", [0o700, 0o1777], ids=["private", "shared-sticky"])
+def test_store_makes_a_new_parent_private(tmp_path: Path, mode: int) -> None:
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    parent.chmod(mode)
+    store = ObservationStore(parent / "new-private" / "observations.sqlite")
 
     store.initialize()
 
     assert store.path.parent.stat().st_mode & 0o777 == 0o700
     assert store.path.stat().st_mode & 0o777 == 0o600
+    with store.acquire_sampling_lock():
+        pass
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission contract")
+@pytest.mark.parametrize("mode", [0o770, 0o777])
+def test_new_parent_under_an_unsafe_directory_is_not_created(tmp_path: Path, mode: int) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(mode)
+    store = ObservationStore(shared / "new-private" / "observations.sqlite")
+    with pytest.raises(ObservationStoreError, match="directory is unsafe"):
+        store.initialize()
+    assert list(shared.iterdir()) == []
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission contract")
+@pytest.mark.parametrize("require_new", [False, True])
+@pytest.mark.parametrize("existing_leaf", [False, True])
+def test_new_database_refuses_a_parent_that_appeared_after_preflight(
+    tmp_path: Path, require_new: bool, existing_leaf: bool
+) -> None:
+    from ithrl.path_safety import validate_directory_chain
+
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o1777)
+    parent = shared / "new-private"
+    validate_directory_chain(parent, allow_private_creation=True)
+    parent.mkdir()
+    parent.chmod(0o777)
+    store = ObservationStore(parent / "observations.sqlite")
+    if existing_leaf:
+        store.path.touch(mode=0o644)
+    before = {path.name: (path.stat().st_mode, path.read_bytes()) for path in parent.iterdir()}
+    with pytest.raises(ObservationStoreError, match="directory is unsafe"):
+        store.initialize(require_new=require_new)
+    assert parent.stat().st_mode & 0o777 == 0o777
+    assert {
+        path.name: (path.stat().st_mode, path.read_bytes()) for path in parent.iterdir()
+    } == before
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX permission contract")
+@pytest.mark.parametrize("fault", ["broad-mode", "symlink"])
+def test_new_parent_is_rechecked_before_permissions_or_database_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o1777)
+    untouched = tmp_path / "untouched"
+    untouched.mkdir(mode=0o755)
+    before = untouched.stat().st_mode
+    store = ObservationStore(shared / "new-private" / "observations.sqlite")
+    mkdir = Path.mkdir
+
+    def raced_mkdir(
+        path: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False
+    ) -> None:
+        if path == store.path.parent and fault == "symlink":
+            path.symlink_to(untouched, target_is_directory=True)
+        else:
+            mkdir(path, mode=mode, parents=parents, exist_ok=exist_ok)
+            if path == store.path.parent:
+                path.chmod(0o777)
+
+    monkeypatch.setattr(Path, "mkdir", raced_mkdir)
+    with pytest.raises(ObservationStoreError, match="directory is unsafe"):
+        store.initialize()
+    assert not store.path.exists()
+    assert untouched.stat().st_mode == before
+    assert list(untouched.iterdir()) == []
+    if fault == "broad-mode":
+        assert store.path.parent.stat().st_mode & 0o777 == 0o777
 
 
 @pytest.mark.skipif(os.name != "posix", reason="POSIX permission contract")
@@ -724,7 +827,7 @@ def test_store_refuses_hard_link_before_changing_its_inode(tmp_path: Path, opera
             store.initialize()
     else:
         with (
-            pytest.raises(ObservationStoreError, match="exactly one link"),
+            pytest.raises(ObservationStoreError, match="single-link regular files"),
             store.acquire_sampling_lock(),
         ):
             pytest.fail("hard-linked database was locked")
@@ -902,7 +1005,7 @@ def test_sampling_store_lock_refuses_unsafe_mode(tmp_path: Path) -> None:
     lock_path.chmod(0o644)
 
     with (
-        pytest.raises(ObservationStoreError, match="sampling lock file is unsafe"),
+        pytest.raises(ObservationStoreError, match="private user-owned files"),
         store.acquire_sampling_lock(),
     ):
         pytest.fail("unsafe sampling lock was accepted")
@@ -917,7 +1020,7 @@ def test_sampling_store_lock_refuses_symbolic_link(tmp_path: Path) -> None:
     lock_path.symlink_to(target)
 
     with (
-        pytest.raises(ObservationStoreError, match="symbolic link"),
+        pytest.raises(ObservationStoreError, match="single-link regular files"),
         store.acquire_sampling_lock(),
     ):
         pytest.fail("linked sampling lock was accepted")
@@ -940,9 +1043,8 @@ def test_sampling_store_lock_refuses_hard_link_without_truncating_evidence(
     lock_path = store.path.with_name(f"{store.path.name}.sampling.lock")
     lock_path.hardlink_to(target)
 
-    refusal = "exactly one link" if target_kind == "database" else "sampling lock file is unsafe"
     with (
-        pytest.raises(ObservationStoreError, match=refusal),
+        pytest.raises(ObservationStoreError, match="single-link regular files"),
         store.acquire_sampling_lock(),
     ):
         pytest.fail("hard-linked sampling lock was accepted")
@@ -951,3 +1053,51 @@ def test_sampling_store_lock_refuses_hard_link_without_truncating_evidence(
     assert lock_path.read_bytes() == original
     lock_path.unlink()
     assert store.get(observation.observation_id) == observation
+
+
+@pytest.mark.parametrize("operation", ["get", "get_many", "get_attempt"])
+@pytest.mark.parametrize("interleave", ["initialize", "private-journal"])
+def test_reference_queries_keep_valid_rows_after_benign_post_transaction_activity(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    interleave: str,
+) -> None:
+    store = ObservationStore(tmp_path / "observations.sqlite3")
+    observation = _observation(attempt=1)
+    store.append(observation)
+    before = store.path.read_bytes()
+    metadata = store.path.lstat()
+    identity = (metadata.st_dev, metadata.st_ino)
+    read_layout = store._rollback_read_layout
+    reads = 0
+
+    def post_read_layout() -> dict[Path, tuple[int, ...]]:
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            if interleave == "initialize":
+                store.initialize()
+            else:
+                store.path.with_name(store.path.name + "-journal").touch(mode=0o600)
+        return read_layout()
+
+    monkeypatch.setattr(store, "_rollback_read_layout", post_read_layout)
+    invoke = {
+        "get": partial(store.get, observation.observation_id),
+        "get_many": partial(store.get_many, (observation.observation_id,)),
+        "get_attempt": partial(
+            store.get_attempt,
+            _identity(),
+            candidate_digest="candidate",
+            role=ObservationRole.SEARCH,
+            arm=ObservationArm.CANDIDATE,
+            attempt=1,
+        ),
+    }[operation]
+    result = invoke()
+    assert result == ((observation,) if operation == "get_many" else observation)
+    assert reads == 2
+    assert store.path.read_bytes() == before
+    metadata = store.path.lstat()
+    assert (metadata.st_dev, metadata.st_ino) == identity

@@ -13,7 +13,7 @@ from ithrl.adapters.contracts import ParsingLimits, SourceFacts
 from ithrl.adapters.copilot import PARSER
 from ithrl.adapters.copilot import context as copilot_context
 from ithrl.adapters.copilot.context import compile_context
-from ithrl.adapters.copilot.decisions import _shell_actions, enumerate_decisions
+from ithrl.adapters.copilot.decisions import _completed_turns, _shell_actions, enumerate_decisions
 from ithrl.adapters.errors import AdapterError, AdapterErrorCode
 from ithrl.behavior import FinalResponseTarget, ShellActionTarget
 from ithrl.context import JsonValue, content_digest
@@ -109,6 +109,55 @@ def test_incomplete_trailing_turn_is_not_enumerated() -> None:
     records = _fixture_records()[:23]
 
     assert enumerate_decisions(_session(records)) == ()
+
+
+def test_copilot_enumeration_refuses_a_foreign_harness() -> None:
+    session = _session()
+    session.metadata = session.metadata.model_copy(
+        update={"format": session.metadata.format.model_copy(update={"harness": "codex"})}
+    )
+    with pytest.raises(ValueError, match="not a GitHub Copilot CLI session"):
+        enumerate_decisions(session)
+
+
+def test_completed_decisions_obey_the_count_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    records = _fixture_records()
+    extra = copy.deepcopy(records[24])
+    extra["id"] = "fixture-extra-record"
+    extra["data"]["messageId"] = "fixture-extra-message"
+    records.insert(25, extra)
+    session = _session(records)
+    assert len(enumerate_decisions(session)) == 2
+    monkeypatch.setattr("ithrl.adapters.copilot.decisions.MAX_DECISIONS", 1)
+    with pytest.raises(AdapterError) as caught:
+        enumerate_decisions(session)
+    assert caught.value.code == AdapterErrorCode.TOO_MANY_DECISIONS
+
+
+@pytest.mark.parametrize("value", [None, "", "x" * 1025])
+def test_incomplete_native_identities_do_not_supply_a_decision(value: str | None) -> None:
+    records = _fixture_records()
+    records[24]["data"]["messageId"] = value
+    assert enumerate_decisions(_session(records)) == ()
+
+
+def test_oversized_turn_identity_does_not_supply_a_decision() -> None:
+    records = _fixture_records()
+    turn_id = records[18]["data"]["turnId"]
+    for record in records:
+        if record.get("data", {}).get("turnId") == turn_id:
+            record["data"]["turnId"] = "x" * 1025
+    assert enumerate_decisions(_session(records)) == ()
+
+
+def test_shell_discovery_skips_non_object_requests_without_losing_valid_actions() -> None:
+    actions = _shell_actions([None, {"name": "bash", "arguments": {"command": "pwd"}}])
+    assert [(action.tool_name, action.command) for action in actions] == [("bash", "pwd")]
+
+
+def test_turn_interval_scan_ignores_unmatched_end_records() -> None:
+    end = _fixture_records()[25]
+    assert _completed_turns((end,)) == ()
 
 
 def test_message_after_completed_turn_is_not_enumerated() -> None:

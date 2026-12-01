@@ -148,6 +148,8 @@ def test_workspace_round_trip_and_defensive_request_copy(tmp_path: Path) -> None
     assert evidence.request == _request()
     assert evidence.materialize({"B"})["input"] == [_request()["input"][0]]
     assert evidence.default_experiment == EXPERIMENT
+    assert evidence.editable_tool_output_text() == ()
+    assert evidence.tool_output_text_fields() == ()
     assert len(evidence.digest) == 64
     assert (workspace.root / ".gitignore").read_text() == "*\n!.gitignore\n"
 

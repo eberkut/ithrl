@@ -408,12 +408,14 @@ class SampledFamilyCollectionPlan(_ImmutableContract):
 
     kind: Literal["family-collection"] = "family-collection"
     family_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-    slot: Annotated[str, Field(pattern=r"^(?:discovery|member-[12])$")]
+    slot: Annotated[str, Field(pattern=r"^(?:discovery|member-[12]|cells-[12])$")]
     mode: Literal["discovery", "member"]
     calibration: FamilySamplingPairTargets
     search: SamplingPairTargets
     confirmation: SamplingPairTargets
     background: TextMutation = Field(default_factory=TextMutation)
+    reference: ContextSelection | None = Field(default=None, repr=False)
+    cell_pair: tuple[Literal["11", "10", "01", "00"], Literal["11", "10", "01", "00"]] | None = None
     eligibility_policy: Literal["independent-safe-preaccept-only"] = (
         "independent-safe-preaccept-only"
     )
@@ -423,6 +425,18 @@ class SampledFamilyCollectionPlan(_ImmutableContract):
     def validate_family_policy(self) -> SampledFamilyCollectionPlan:
         if (self.mode == "discovery") != (self.slot == "discovery"):
             raise ValueError("family collection slot differs from its run mode")
+        if self.slot.startswith("cells-"):
+            expected_pair = ("11", "10") if self.slot == "cells-1" else ("01", "00")
+            if self.reference is None or self.cell_pair != expected_pair:
+                raise ValueError(
+                    "interaction collection requires its canonical reference and cell pair"
+                )
+            if self.reference.mutation != self.background:
+                raise ValueError("interaction reference must preserve its frozen background")
+        elif self.reference is not None or self.cell_pair is not None:
+            raise ValueError(
+                "alternative collection cannot declare interaction cells or a reference"
+            )
         expected_candidate = 0 if self.mode == "discovery" else 3
         if (
             self.calibration.original.required_valid != 3

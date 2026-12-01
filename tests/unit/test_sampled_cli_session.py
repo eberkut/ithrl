@@ -34,8 +34,13 @@ from ithrl.experiment import (
     SamplingArmTarget,
 )
 from ithrl.observations import (
+    Observation,
+    ObservationArm,
     ObservationIdentity,
+    ObservationOutcome,
+    ObservationRole,
     ObservationStore,
+    SamplingAttempt,
     SamplingBlockEvidence,
     SamplingBlockPlan,
     SamplingBudgetAllowance,
@@ -49,6 +54,7 @@ from ithrl.run_state import (
     SampledRunStateFile,
     SamplingBudgetApproval,
 )
+from ithrl.runner import AttemptEvidence, ProviderAcceptanceState, RunAccounting
 from ithrl.sampled_run_metadata import SampledRunMetadata
 from ithrl.synthetic import extract_inference
 
@@ -318,7 +324,7 @@ def test_historical_result_points_to_current_live_authority(bundle: Bundle) -> N
 
 
 @pytest.mark.parametrize(
-    "change", [None, "selection-time", "missing-confirmation", "plan", "not-selected"]
+    "change", [None, "selection-time", "missing-confirmation", "plan", "not-selected", "references"]
 )
 def test_result_binds_durable_selection_and_unstarted_confirmation(
     bundle: Bundle, change: str | None
@@ -370,6 +376,36 @@ def test_result_binds_durable_selection_and_unstarted_confirmation(
         )
     elif change == "missing-confirmation":
         changed = bundle.result.model_copy(update={"confirmation": None})
+    elif change == "references":
+        arm = plan.schedule[0]
+        observed = SamplingAttempt(
+            schedule_position=0,
+            observation=Observation(
+                **plan.original_identity.model_dump(),
+                observation_id="unreferenced-confirmation",
+                candidate_digest=plan.candidate_digest,
+                role=ObservationRole.CONFIRMATION,
+                arm=ObservationArm(arm),
+                attempt=1,
+                recorded_at=plan.frozen_at + timedelta(microseconds=1),
+                outcome=ObservationOutcome.MATCH,
+                attempt_evidence=AttemptEvidence(
+                    attempt_id="attempt-" + "f" * 32,
+                    attempt_digest="f" * 64,
+                    termination_reason="completed",
+                    provider_acceptance_state=ProviderAcceptanceState.NOT_STARTED,
+                    effective_policy_digest="c" * 64,
+                    accounting=RunAccounting(),
+                ),
+            ),
+        )
+        changed = bundle.result.model_copy(
+            update={
+                "confirmation": SampledConfirmation.from_evidence(
+                    SamplingBlockEvidence(plan=plan, attempts=(observed,))
+                )
+            }
+        )
     else:
         changed_plan = plan.model_copy(update={"frozen_at": plan.frozen_at + timedelta(seconds=1)})
         changed = bundle.result.model_copy(
@@ -464,6 +500,64 @@ def test_publication_rejects_mismatched_state_without_creating_results(bundle: B
     with pytest.raises(SampledCliSessionError):
         _publish(bundle)
     assert not (bundle.workspace.root / "results").exists()
+
+
+@pytest.mark.parametrize("mismatch", ["source-case", "store", "evidence", "calibration"])
+def test_publication_refuses_valid_but_unassociated_inputs_without_creating_results(
+    bundle: Bundle, tmp_path: Path, mismatch: str
+) -> None:
+    if mismatch == "source-case":
+        bundle.session = bundle.session.model_copy(update={"source_case": tmp_path / "other-case"})
+        expected = "publication session does not match the source case"
+    else:
+        expected = "publication evidence does not match the exact run"
+        if mismatch == "store":
+            bundle.store = ObservationStore(tmp_path / "other.sqlite")
+        elif mismatch == "calibration":
+            bundle.result = SampledReductionEvidence.model_validate_json(
+                bundle.result.model_copy(
+                    update={"calibration_observation_ids": ("foreign",)}
+                ).model_dump_json()
+            )
+        else:
+            bundle.evidence = CaseEvidence(
+                manifest=bundle.evidence.manifest.model_copy(update={"adapter_version": "other"}),
+                request=bundle.evidence.request,
+                context=bundle.evidence.context,
+                default_experiment=bundle.evidence.default_experiment,
+            )
+    with pytest.raises(SampledCliSessionError) as caught:
+        _publish(bundle)
+    assert str(caught.value.__cause__) == expected
+    assert not (bundle.workspace.root / "results").exists()
+
+
+def test_private_session_read_refuses_a_link_acquired_after_reading(
+    bundle: Bundle, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    path = bundle.session.run_directory / "cli-session.json"
+    before = path.read_bytes()
+    read = sessions.read_safe_text
+    alias = tmp_path / "late-link"
+
+    def linked_after_read(source: Path, *, max_bytes: int, label: str) -> str:
+        assert source == path
+        text = read(source, max_bytes=max_bytes, label=label)
+        os.link(path, alias)
+        return text
+
+    monkeypatch.setattr(sessions, "read_safe_text", linked_after_read)
+    with pytest.raises(SampledCliSessionError, match="acquired an unsafe link"):
+        sessions._read_private(path, max_bytes=len(before))
+    assert path.read_bytes() == alias.read_bytes() == before
+
+
+def test_directory_sync_is_a_noop_on_non_posix_platforms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Replace this module's OS interface, leaving pathlib's platform unchanged.
+    monkeypatch.setattr(sessions, "os", SimpleNamespace(name="nt"))
+    sessions._sync_directory(tmp_path)
 
 
 def test_session_save_refuses_another_run_directory(bundle: Bundle, tmp_path: Path) -> None:

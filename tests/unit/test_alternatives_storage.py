@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -431,6 +432,86 @@ def test_parent_load_binds_location_store_and_implementation(
         with pytest.raises(AlternativesError, match="implementation-changed"):
             parent.load(store)
         assert parent.load(store, require_current_implementation=False) == changed
+
+
+@pytest.mark.parametrize("source", ["measurement.py", "behavior.py"])
+def test_parent_fingerprint_includes_measurement_and_target_evaluation(
+    family: Family, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    import ithrl
+
+    state, store = family
+    parent = AlternativesStateFile.create(state)
+    changed = Path(ithrl.__file__).parent / source
+    read = Path.read_bytes
+
+    def replacement(path: Path) -> bytes:
+        data = read(path)
+        return data + b"\n# changed implementation\n" if path == changed else data
+
+    monkeypatch.setattr(Path, "read_bytes", replacement)
+    with parent.acquire_lock():
+        with pytest.raises(AlternativesError, match="implementation-changed"):
+            parent.load(store)
+        assert parent.load(store, require_current_implementation=False) == state
+
+
+@pytest.mark.parametrize("corruption", ["duplicate-schema", "wrong-schema", "missing-file"])
+def test_parent_load_refuses_invalid_private_metadata_without_repairing_it(
+    family: Family, corruption: str
+) -> None:
+    state, store = family
+    parent = AlternativesStateFile.create(state)
+    if corruption == "missing-file":
+        parent.path.unlink()
+        before = None
+    else:
+        source = parent.path.read_text()
+        if corruption == "duplicate-schema":
+            source = source.replace(
+                '"schema_version": 1', '"schema_version": 2, "schema_version": 1', 1
+            )
+        else:
+            payload = json.loads(source)
+            payload["schema_version"] = True
+            source = json.dumps(payload)
+        parent.path.write_text(source)
+        before = parent.path.read_bytes()
+    with parent.acquire_lock(), pytest.raises(AlternativesError, match="alternative-state-invalid"):
+        parent.load(store)
+    assert (parent.path.read_bytes() if parent.path.exists() else None) == before
+
+
+def test_parent_load_never_recreates_a_missing_bound_observation_store(family: Family) -> None:
+    state, store = family
+    parent = AlternativesStateFile.create(state)
+    store.path.unlink()
+    before = parent.path.read_bytes()
+    with (
+        parent.acquire_lock(),
+        pytest.raises(AlternativesError, match="alternative-observation-store-unavailable"),
+    ):
+        parent.load(store)
+    assert not store.path.exists()
+    assert parent.path.read_bytes() == before
+
+
+def test_parent_cannot_be_written_under_a_different_canonical_path(
+    family: Family, tmp_path: Path
+) -> None:
+    state, _ = family
+    parent = AlternativesStateFile.create(state)
+    foreign = tmp_path / "foreign"
+    foreign.mkdir(mode=0o700)
+    selected = AlternativesStateFile(foreign / "alternatives-state.json")
+    before = parent.path.read_bytes()
+    with (
+        selected.acquire_lock(),
+        pytest.raises(AlternativesError, match="alternative-state-location-mismatch"),
+    ):
+        selected.write(state)
+    assert not selected.path.exists()
+    assert parent.path.read_bytes() == before
 
 
 def test_foreign_child_intent_cannot_create_a_run(family: Family) -> None:

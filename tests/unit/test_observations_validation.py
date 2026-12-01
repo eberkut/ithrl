@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 from contextlib import closing
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -373,3 +374,297 @@ def test_bound_recovery_of_healthy_store_is_read_only_noop(tmp_path: Path) -> No
     store.recover_existing(expected_identity=file_identity(store.path.lstat()))
 
     assert _layout(tmp_path) == before
+
+
+def _reference_read(store: ObservationStore, operation: str) -> object:
+    from ithrl.observations import ObservationArm, ObservationIdentity, ObservationRole
+
+    if operation == "get":
+        return store.get("missing-reference")
+    if operation == "get_many":
+        return store.get_many(())
+    if operation == "get_attempt":
+        return store.get_attempt(
+            ObservationIdentity(
+                case_digest="case",
+                experiment_digest="experiment",
+                runner_fingerprint="runner",
+                execution_plan_digest="plan",
+                target_digest="target",
+                algorithm_digest="algorithm",
+            ),
+            candidate_digest="candidate",
+            role=ObservationRole.CALIBRATION,
+            arm=ObservationArm.BASELINE,
+            attempt=1,
+        )
+    with store.acquire_sampling_lock(recover=False):
+        return None
+
+
+@pytest.mark.parametrize("operation", ["get", "get_many", "get_attempt", "sampling_lock"])
+def test_authoritative_reads_refuse_hot_journal_without_recovery_or_permission_repair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    store, _ = _hot_store(tmp_path)
+    # Keep the existing private lock in the snapshot too; acquiring it may not
+    # modify the database or journal and grants no rollback-recovery authority.
+    store.path.with_name(store.path.name + ".sampling.lock").touch(mode=0o600)
+    before = _layout(tmp_path)
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("reference reads must not initialize, recover or chmod")
+
+    monkeypatch.setattr(store, "initialize", forbidden)
+    monkeypatch.setattr(store, "recover_existing", forbidden)
+    monkeypatch.setattr(Path, "chmod", forbidden)
+    with pytest.raises(ObservationStoreError):
+        _reference_read(store, operation)
+    assert _layout(tmp_path) == before
+
+
+@pytest.mark.parametrize("operation", ["get", "get_many", "get_attempt"])
+def test_authoritative_reference_reads_use_one_read_only_transaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    store = ObservationStore(tmp_path / "observations.sqlite3")
+    store.initialize()
+    before = _layout(tmp_path)
+    connect = sqlite3.connect
+    opened: list[tuple[str, bool]] = []
+    statements: list[str] = []
+
+    def traced(database: str, **kwargs: Any):
+        connection = connect(database, **kwargs)
+        if database != ":memory:":
+            opened.append((database, kwargs.get("uri", False)))
+            connection.set_trace_callback(statements.append)
+        return connection
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("reference resolution must not initialize or chmod")
+
+    monkeypatch.setattr(observations.sqlite3, "connect", traced)
+    monkeypatch.setattr(store, "initialize", forbidden)
+    monkeypatch.setattr(Path, "chmod", forbidden)
+    result = _reference_read(store, operation)
+    assert result == (() if operation == "get_many" else None)
+    assert opened == [(store.path.absolute().as_uri() + "?mode=ro", True)]
+    assert statements.count("BEGIN") == 1
+    assert all(sql.lstrip().startswith(("BEGIN", "SELECT", "PRAGMA")) for sql in statements)
+    assert _layout(tmp_path) == before
+
+
+@pytest.mark.parametrize("operation", ["get", "get_many", "get_attempt", "sampling_lock"])
+def test_missing_reference_store_is_never_created(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
+) -> None:
+    store = ObservationStore(tmp_path / "absent" / "observations.sqlite3")
+    before = _layout(tmp_path)
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("missing reference storage must not initialize or open SQLite")
+
+    monkeypatch.setattr(store, "initialize", forbidden)
+    monkeypatch.setattr(sqlite3, "connect", forbidden)
+    with pytest.raises(ObservationStoreError):
+        _reference_read(store, operation)
+    assert _layout(tmp_path) == before
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX private-mode contract")
+@pytest.mark.parametrize("operation", ["get", "get_many", "get_attempt", "sampling_lock"])
+@pytest.mark.parametrize("leaf", ["", ".sampling.lock"])
+def test_reference_reads_refuse_public_leaves_before_sqlite_or_lock_mutation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str, leaf: str
+) -> None:
+    store = ObservationStore(tmp_path / "observations.sqlite3")
+    store.initialize()
+    path = store.path.with_name(store.path.name + leaf)
+    if leaf:
+        path.write_bytes(b"PRIVATE_LOCK_CONTENT")
+    path.chmod(0o644)
+    before = _layout(tmp_path)
+
+    def forbidden(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("unsafe storage must be refused before SQLite opens")
+
+    monkeypatch.setattr(sqlite3, "connect", forbidden)
+    with pytest.raises(ObservationStoreError):
+        _reference_read(store, operation)
+    assert _layout(tmp_path) == before
+
+
+def test_sampling_lock_owns_store_before_read_only_schema_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from filelock import Timeout
+
+    from ithrl.path_safety import private_file_lock
+
+    store = ObservationStore(tmp_path / "observations.sqlite3")
+    store.initialize()
+    competitor = private_file_lock(store.path.with_name(store.path.name + ".sampling.lock"))
+    validate = store.validate_existing
+    validated: list[bool] = []
+
+    def validate_while_owned(*, strict_layout: bool = True) -> None:
+        with pytest.raises(Timeout):
+            competitor.acquire()
+        validated.append(True)
+        validate(strict_layout=strict_layout)
+
+    monkeypatch.setattr(store, "validate_existing", validate_while_owned)
+    with store.acquire_sampling_lock(recover=False):
+        assert validated == [True]
+    with competitor:
+        assert competitor.is_locked
+
+
+def test_legacy_sampling_lock_recovers_hot_journal_only_while_owned(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from filelock import Timeout
+
+    from ithrl.path_safety import private_file_lock
+
+    store, identity = _hot_store(tmp_path)
+    journal = store.path.with_name(store.path.name + "-journal")
+    competitor = private_file_lock(store.path.with_name(store.path.name + ".sampling.lock"))
+    initialize = store.initialize
+    initialized: list[bool] = []
+
+    def initialize_while_owned() -> None:
+        with pytest.raises(Timeout):
+            competitor.acquire()
+        assert journal.exists()
+        initialized.append(True)
+        initialize()
+
+    monkeypatch.setattr(store, "initialize", initialize_while_owned)
+    with store.acquire_sampling_lock():
+        assert initialized == [True]
+        assert not journal.exists()
+        assert file_identity(store.path.lstat()) == identity
+    with competitor:
+        assert competitor.is_locked
+    with closing(sqlite3.connect(store.path.absolute().as_uri() + "?mode=ro", uri=True)) as reader:
+        assert reader.execute(
+            "SELECT COUNT(*) FROM ithrl_metadata WHERE key LIKE 'fixture-%' AND value = ?",
+            ("A" * 2048,),
+        ).fetchone() == (200,)
+
+
+@pytest.mark.parametrize("operation", ["validate", "snapshot"])
+@pytest.mark.parametrize("interleave", ["initialize", "private-journal"])
+@pytest.mark.skipif(os.name != "posix", reason="POSIX chmod updates the strict physical snapshot")
+def test_strict_exports_reject_benign_physical_changes_after_the_transaction(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    interleave: str,
+) -> None:
+    store = ObservationStore(tmp_path / "observations.sqlite3")
+    store.initialize()
+    before = store.path.read_bytes()
+    read_layout = store._rollback_read_layout
+    reads = 0
+
+    def post_read_layout() -> dict[Path, tuple[int, ...]]:
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            if interleave == "initialize":
+                store.initialize()
+            else:
+                store.path.with_name(store.path.name + "-journal").touch(mode=0o600)
+        return read_layout()
+
+    monkeypatch.setattr(store, "_rollback_read_layout", post_read_layout)
+    read = (
+        store.validate_existing
+        if operation == "validate"
+        else partial(store.read_snapshot, case_digest="case", experiment_digest="experiment")
+    )
+    with pytest.raises(ObservationStoreError, match="changed during read"):
+        read()
+    assert reads == 2
+    assert store.path.read_bytes() == before
+
+
+@pytest.mark.parametrize("operation", ["get", "get_many", "get_attempt"])
+@pytest.mark.parametrize("fault", ["replaced", "public", "wal-header", "public-journal", "missing"])
+def test_reference_queries_recheck_identity_and_safety_after_the_transaction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str, fault: str
+) -> None:
+    if os.name != "posix" and fault in {"public", "public-journal"}:
+        pytest.skip("POSIX private-mode contract")
+    store = ObservationStore(tmp_path / "observations.sqlite3")
+    store.initialize()
+    replacement = ObservationStore(tmp_path / "replacement.sqlite3")
+    if fault == "replaced":
+        replacement.initialize()
+    read_layout = store._rollback_read_layout
+    reads = 0
+
+    def post_read_layout() -> dict[Path, tuple[int, ...]]:
+        nonlocal reads
+        reads += 1
+        if reads == 2:
+            if fault == "replaced":
+                replacement.path.replace(store.path)
+            elif fault == "public":
+                store.path.chmod(0o644)
+            elif fault == "wal-header":
+                data = bytearray(store.path.read_bytes())
+                data[18:20] = b"\x02\x02"
+                store.path.write_bytes(data)
+            elif fault == "public-journal":
+                journal = store.path.with_name(store.path.name + "-journal")
+                journal.touch(mode=0o644)
+                journal.chmod(0o644)
+            else:
+                store.path.unlink()
+        return read_layout()
+
+    monkeypatch.setattr(store, "_rollback_read_layout", post_read_layout)
+    with pytest.raises(ObservationStoreError):
+        _reference_read(store, operation)
+    assert reads == 2
+
+
+@pytest.mark.parametrize("fault", ["moved-database", "unsafe-parent"])
+def test_sampling_lock_normalizes_prelock_metadata_races_without_creating_a_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
+) -> None:
+    if os.name != "posix" and fault == "unsafe-parent":
+        pytest.skip("POSIX controlling-directory contract")
+    store = ObservationStore(tmp_path / "observations.sqlite3")
+    store.initialize()
+    before = store.path.read_bytes()
+    mode = stat.S_IMODE(store.path.stat().st_mode)
+    parent_mode = stat.S_IMODE(tmp_path.stat().st_mode)
+    moved = tmp_path / "moved.sqlite3"
+    read_layout = store._existing_read_layout
+
+    def unavailable_layout() -> dict[Path, tuple[int, ...]]:
+        if fault == "moved-database":
+            store.path.rename(moved)
+        else:
+            tmp_path.chmod(0o777)
+        return read_layout()
+
+    monkeypatch.setattr(store, "_existing_read_layout", unavailable_layout)
+    try:
+        with (
+            pytest.raises(ObservationStoreError, match="unavailable or unsafe") as caught,
+            store.acquire_sampling_lock(recover=False),
+        ):
+            pytest.fail("unavailable storage was locked")
+    finally:
+        tmp_path.chmod(parent_mode)
+    assert str(tmp_path) not in str(caught.value)
+    protected = moved if fault == "moved-database" else store.path
+    assert protected.read_bytes() == before
+    assert stat.S_IMODE(protected.stat().st_mode) == mode
+    assert not store.path.with_name(store.path.name + ".sampling.lock").exists()

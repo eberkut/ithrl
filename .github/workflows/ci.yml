@@ -207,7 +207,10 @@ jobs:
             uv run --locked --group audit pip-audit --strict --disable-pip --require-hashes -r /dev/stdin
 
       - name: Run tests
-        run: uv run pytest --ignore=tests/packaging
+        # Keep coverage options local to this invocation, away from nested pytest runs.
+        run: |
+          uv run pytest --ignore=tests/packaging --durations=20 \
+            ${{ matrix.python-version != '3.14' && '--no-cov' || '' }}
 
   python-tests:
     name: Python tests

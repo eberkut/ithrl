@@ -1240,6 +1240,26 @@ def test_operator_acknowledgement_precedes_persistence(operator_case: OperatorCa
     _assert_no_dispatch(operator_case)
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX controlling-directory contract")
+@pytest.mark.parametrize("mode", [0o1777, 0o770], ids=["shared-sticky", "group-writable"])
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_shared_store_directory_refuses_before_creating_database_or_run(
+    operator_case: OperatorCase, tmp_path: Path, mode: int, dry_run: bool
+) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(mode)
+    operator_case.store_path = shared / "observations.sqlite"
+    options = ("--dry-run",) if dry_run else ()
+    result = _invoke(operator_case.command(*options))
+    assert result.exit_code == ExitCode.USAGE, result.output
+    report = _json(result)
+    assert report["error_code"] == "sampled-preflight-invalid"
+    assert report["provider_call_accounting"] == "not-started"
+    assert list(shared.iterdir()) == []
+    _assert_no_dispatch(operator_case)
+
+
 @pytest.mark.skipif(os.name != "posix", reason="POSIX private-file mode contract")
 def test_public_experiment_file_refuses_without_dispatch(operator_case: OperatorCase) -> None:
     operator_case.experiment_path.chmod(0o644)
@@ -1261,9 +1281,22 @@ def test_unmeasurable_calibration_does_not_start_search(operator_case: OperatorC
     operator_case.assert_sources_unchanged()
 
 
+@pytest.mark.parametrize("shared_parent", [False, True])
 def test_full_plan_calibration_only_preserves_existing_workflow(
-    operator_case: OperatorCase,
+    operator_case: OperatorCase, tmp_path: Path, shared_parent: bool
 ) -> None:
+    if shared_parent:
+        if os.name != "posix":
+            pytest.skip("POSIX sticky-directory contract")
+        parent = tmp_path / "shared"
+        parent.mkdir()
+        parent.chmod(0o1777)
+        operator_case.store_path = parent / "new-private" / "observations.sqlite"
+        preflight = _invoke(operator_case.command("--dry-run"))
+        assert preflight.exit_code == ExitCode.SUCCESS, preflight.output
+        assert _json(preflight)["status"] == "ready"
+        assert not operator_case.store_path.parent.exists()
+        _assert_no_dispatch(operator_case)
     args = operator_case.command("--calibrate-only")
     for flag in ("--max-wall-time", "--max-candidates"):
         index = args.index(flag)
@@ -1277,6 +1310,9 @@ def test_full_plan_calibration_only_preserves_existing_workflow(
     assert "Calibration: original 1/1 valid (1 attempts)" in result.stderr
     assert [a.phase for a in operator_case.runner.calls] == ["calibration"]
     assert not (operator_case.workspace.root / ".runs").exists()
+    if shared_parent:
+        assert operator_case.store_path.parent.stat().st_mode & 0o777 == 0o700
+        ObservationStore(operator_case.store_path).validate_existing()
     operator_case.assert_sources_unchanged()
 
 

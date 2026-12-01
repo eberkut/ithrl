@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
@@ -47,6 +46,11 @@ from ithrl.experiment import (
     SamplingArmTarget,
     SamplingPairTargets,
 )
+from ithrl.families.collection import (
+    candidate_materialization,
+    collect_family_block,
+    make_confirmation_plan,
+)
 from ithrl.observations import (
     ObservationStore,
     SamplingBlockEvidence,
@@ -54,14 +58,11 @@ from ithrl.observations import (
     sampling_schedule,
 )
 from ithrl.run_state import SampledFinalSelection, SampledRunState, SampledRunStateFile
-from ithrl.runner import Candidate, PreparedAttempt, prepare_candidate
+from ithrl.runner import Candidate, prepare_candidate
 from ithrl.runner.contracts import (
-    CandidateAdmission,
     CandidateInvalidError,
-    CandidateMaterialization,
 )
-from ithrl.runner.model_identity import FixedModelRunner
-from ithrl.sampling import SamplingCollectionResult, collect_sampling_block
+from ithrl.sampling import SamplingCollectionResult
 from ithrl.statistics import BinomialSample, require_exact_numerics
 from ithrl.workflow import PreparedExperiment
 
@@ -73,25 +74,7 @@ def _now() -> datetime:
 def _materialization(
     evidence: CaseEvidence, prepared: PreparedExperiment, candidate: Candidate
 ) -> str:
-    attempt = PreparedAttempt(
-        evidence=evidence,
-        candidate=candidate,
-        target=prepared.experiment.target,
-        execution_plan=prepared.execution_plan,
-        safety_policy=prepared.safety_policy,
-        resource_limits=prepared.resource_limits,
-        phase="discovery",
-        arm="candidate",
-    )
-    if not evidence.has_request:
-        if not isinstance(prepared.runner, CandidateMaterialization):
-            raise AlternativesError("materialization-identity-unavailable")
-        return prepared.runner.candidate_materialization_digest(attempt)
-    if isinstance(prepared.runner, CandidateAdmission):
-        prepared.runner.validate_candidate(attempt)
-    return content_digest(
-        evidence.materialize(candidate.removed_context_ids, mutation=candidate.mutation)
-    )
+    return candidate_materialization(evidence, prepared, candidate, error=AlternativesError)
 
 
 def prepare_alternatives(
@@ -253,7 +236,7 @@ class _Campaign:
         block_id: str,
     ) -> SamplingBlockPlan:
         file = self.child(child)
-        with file.acquire_lock(self.store):
+        with file.acquire_lock(self.store, recover_store=False):
             run = file.load(self.store)
             existing = next((b.plan for b in run.blocks if b.plan.block_id == block_id), None)
         if existing is not None:
@@ -292,75 +275,30 @@ class _Campaign:
         self, child: FamilyChild, candidate: Candidate, plan: SamplingBlockPlan
     ) -> SamplingCollectionResult:
         file = self.child(child)
-        with file.acquire_lock(self.store):
-            run = file.load(self.store)
-            archived = next(
-                (
-                    progress
-                    for progress in run.blocks
-                    if progress.plan == plan and progress.archived
-                ),
-                None,
-            )
-            if archived is not None:
-                self.authority.validate(
-                    state_file=file, store=self.store, plan=plan, now=self.clock()
-                )
-                block = next(block for block in file.evidence(self.store) if block.plan == plan)
-                if not block.complete or not block.eligible:
-                    raise AlternativesError("alternatives-archived-block-incomplete")
-                if (
-                    block.attempts[-1].observation.recorded_at - self.state.started_at
-                ).total_seconds() > self.state.profile.configuration.limits.max_wall_time_seconds:
-                    raise AlternativesError("alternatives-completion-outside-budget")
-                return SamplingCollectionResult(
-                    block, file.usage(self.store, now=self.clock()), None
-                )
-        prepared = replace(
-            self.prepared,
-            identity=plan.original_identity,
-            runner=FixedModelRunner(self.prepared.runner),
-        )
-        # Cache siblings outside the collector's store lock; only the currently owned child
-        # changes while the parent is held. Progress snapshots never recursively lock SQLite.
-        cache: dict[str, tuple[SampledRunState, tuple[SamplingBlockEvidence, ...]]] = {}
-        for intent in (self.state.discovery, *self.state.members):
-            sibling = self.file.child_file(self.state, intent)
-            if sibling.path.exists():
-                with sibling.acquire_lock(self.store):
-                    current, _, blocks = sibling._read_validated(self.store)
-                    cache[intent.run_id] = (current, blocks)
-
-        def progress(_block: SamplingBlockEvidence) -> None:
-            current, _, blocks = file._read_validated(self.store)
-            cache[child.run_id] = (current, blocks)
-            self.publish(
-                tuple(value[0] for value in cache.values()),
-                tuple(block for value in cache.values() for block in value[1]),
-            )
-
-        result = await collect_sampling_block(
+        result = await collect_family_block(
             evidence=self.evidence,
-            original=prepared,
-            candidate=prepared,
-            removed_context_ids=candidate.removed_context_ids,
+            prepared=self.prepared,
+            candidate=candidate,
             plan=plan,
             state_file=file,
+            family_files=tuple(
+                self.file.child_file(self.state, intent)
+                for intent in (self.state.discovery, *self.state.members)
+            ),
             store=self.store,
+            authority=self.authority,
+            started_at=self.state.started_at,
+            max_wall_time_seconds=self.state.profile.configuration.limits.max_wall_time_seconds,
             clock=self.clock,
-            mutation=candidate.mutation,
-            family_authority=self.authority,
-            on_progress=progress,
+            error=AlternativesError,
+            prefix="alternatives",
+            on_progress=self.publish,
         )
-        if result.complete:
-            with file.acquire_lock(self.store):
-                run = file.load(self.store)
-                if not run.blocks[-1].archived:
-                    file.archive_block(self.store)
-        elif result.stop_reason is not None:
+        if not result.complete and result.stop_reason is not None:
             # Core reasons are controlled codes; never persist arbitrary exception text.
             self.update(refusal=collection_refusal(result.stop_reason))
-        self.snapshot()
+        if not result.already_archived:
+            self.snapshot()
         return result
 
     async def calibration(self, child: FamilyChild) -> bool:
@@ -522,7 +460,7 @@ class _Campaign:
             )
         selected_at = self.clock()
         discovery = self.child(self.state.discovery)
-        with discovery.acquire_lock(self.store):
+        with discovery.acquire_lock(self.store, recover_store=False):
             blocks = discovery.evidence(self.store)
         if any(
             attempt.observation.recorded_at > selected_at
@@ -550,7 +488,7 @@ class _Campaign:
         plans: list[SamplingBlockPlan] = []
         for member in self.state.members:
             file = self.child(member)
-            with file.acquire_lock(self.store):
+            with file.acquire_lock(self.store, recover_store=False):
                 run, _, blocks = file._read_validated(self.store)
             if (
                 len(blocks) != 1
@@ -562,24 +500,15 @@ class _Campaign:
             if any(attempt.observation.recorded_at > opened for attempt in blocks[0].attempts):
                 raise AlternativesError("alternative-clock-precedes-progress")
             calibration.extend(blocks)
-            digest = content_digest({"run_id": member.run_id, "role": "confirmation"})
-            seed = int(digest[:16], 16)
-            config = self.state.profile.configuration
             plans.append(
-                SamplingBlockPlan(
-                    block_id="confirmation-" + digest,
-                    role="confirmation",
+                make_confirmation_plan(
+                    run_id=member.run_id,
                     procedure=member.procedure,
-                    original_identity=run.original_identity,
-                    candidate_identity=run.original_identity,
-                    original_candidate_digest=self.state.profile.original.digest,
+                    identity=run.original_identity,
+                    reference_candidate_digest=self.state.profile.original.digest,
                     candidate_digest=member.candidate.digest,
-                    frozen_at=opened,
                     selected_at=self.state.selected_at,
-                    schedule_seed=seed,
-                    schedule=sampling_schedule(
-                        config.original_samples, config.candidate_samples, seed
-                    ),
+                    frozen_at=opened,
                     provider_calls_per_attempt=self.cost.provider_calls,
                 )
             )
@@ -602,7 +531,7 @@ class _Campaign:
         # Complete that publication idempotently before allowing the first final dispatch.
         for member, plan in zip(self.state.members, self.state.confirmation_plans, strict=True):
             file = self.child(member)
-            with file.acquire_lock(self.store):
+            with file.acquire_lock(self.store, recover_store=False):
                 run = file.load(self.store)
                 expected = SampledFinalSelection(
                     checkpoint_digest=self.state.selection_digest,
@@ -647,9 +576,9 @@ async def run_alternatives(
         # Revalidate the complete durable history before an invocation can authorize
         # another dispatch. The same model validates published offline evidence.
         campaign.snapshot().validate_for_case(evidence)
-        if action == "confirm" and campaign.state.phase == "review":
-            campaign.open_confirmation()
         try:
+            if action == "confirm" and campaign.state.phase == "review":
+                campaign.open_confirmation()
             if campaign.state.phase in {"initial-calibration", "discovery", "calibration"}:
                 await campaign.discover()
             elif campaign.state.phase == "confirmation":
@@ -689,7 +618,7 @@ def _snapshot_owned(
     for child in (state.discovery, *state.members):
         file = state_file.child_file(state, child)
         if file.path.exists():
-            with file.acquire_lock(store):
+            with file.acquire_lock(store, recover_store=False):
                 current, _, resolved = file._read_validated(store)
                 runs.append(current)
                 blocks.extend(resolved)

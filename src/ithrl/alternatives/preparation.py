@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import os
-import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,16 +13,12 @@ from ithrl.alternatives.contracts import (
 )
 from ithrl.alternatives.inference import validate_preservation_parameters
 from ithrl.case import CaseEvidence
-from ithrl.case.filesystem import (
-    file_signature,
-    lstat_regular_file,
-    read_safe_text,
-    reject_symlink_components,
-)
+from ithrl.case.filesystem import read_safe_bytes
 from ithrl.execution import ResolvedExecutionPlan, resolve_execution_plan
 from ithrl.execution.budget import SamplingAttemptCost, sampling_attempt_cost
 from ithrl.experiment import AnyExperimentDefinition, SampledExperimentDefinition
 from ithrl.extraction import validate_experiment_target, validate_extracted_case
+from ithrl.families.storage import read_private_input as read_family_input
 from ithrl.results.validation import loads_json
 from ithrl.runner import prepare_candidate
 from ithrl.workflow import OraclePrerequisiteError, validate_oracle_prerequisites
@@ -72,20 +66,13 @@ def recorded_alternatives_cost(profile: AlternativesProfile) -> PreparedAlternat
 def read_private_input(path: Path) -> str:
     """Capture one bounded, single-link private file without exposing its contents."""
 
-    try:
-        reject_symlink_components(path.absolute())
-        before = lstat_regular_file(path, label="alternative input")
-        if before.st_nlink != 1 or (os.name == "posix" and stat.S_IMODE(before.st_mode) != 0o600):
-            raise AlternativesError("alternatives-input-unsafe")
-        source = read_safe_text(path, max_bytes=MAX_ALTERNATIVES_BYTES, label="alternative input")
-        after = lstat_regular_file(path, label="alternative input")
-        if file_signature(before) != file_signature(after):
-            raise AlternativesError("alternatives-input-changed")
-        return source
-    except AlternativesError:
-        raise
-    except (OSError, ValueError):
-        raise AlternativesError("alternatives-input-invalid") from None
+    return read_family_input(
+        path,
+        max_bytes=MAX_ALTERNATIVES_BYTES,
+        error=AlternativesError,
+        prefix="alternatives",
+        read_bytes=read_safe_bytes,
+    )
 
 
 def checked_json(source: str) -> str:

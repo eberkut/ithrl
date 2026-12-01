@@ -10,10 +10,12 @@ The
 defines public support. `extract` captures a decision. Reduction uses `prepare shrink` to generate
 its configuration and `shrink` to run it; `fuzz` tests mutations and `compare` tests a declared
 effect between two source-bound contexts. `prepare compare` authors an ablation pair offline from
-recorded facts. `inspect` reads saved results, source-bound fields or recorded compaction evidence
+recorded facts. Alternative and interaction workflows prepare and collect bounded families.
+`inspect` reads saved results, source-bound fields or recorded compaction evidence
 without starting a runner or opening an observation store. Execution procedures belong in
-[native runs](native-runs.md), [comparison](comparison.md) and
-[alternative contexts](alternatives.md); qualification evidence belongs in
+[native runs](native-runs.md), [comparison](comparison.md),
+[alternative contexts](alternatives.md) and [declared interactions](interactions.md);
+qualification evidence belongs in
 [measurements](measurements.md) and the [comparison study](research/comparative-debugging.md);
 [results](results.md) explains report interpretation.
 
@@ -92,7 +94,7 @@ full-plan hash alone would leave the disclosed subset unverifiable.
 
 `sampled_run_metadata.py` persists required `execution_metadata`, including per-attempt resource
 limits, and verifies its digest against the original observation identity. Reduction, fuzzing and
-comparison snapshots retain no full execution plan; alternative profiles retain it privately.
+comparison snapshots retain no full execution plan; family profiles retain it privately.
 `results/inspection.py` validates this binding offline;
 `inspection.py` reports the metadata and bounded coverage of recorded effective-policy digests.
 Declared policy and recorded attempt evidence remain separate, with interpretation in
@@ -269,8 +271,8 @@ policy separately from context edits. Source evidence and fixed input remain int
 
 The comparison procedure binds both selections, repair or degradation direction, calibration gates,
 fixed confirmation counts, freshness and eligibility policy. Administrative ceilings remain
-separate. The shared collector materializes its reference arm from the explicit selection only for
-this procedure; reduction and fuzzing retain their full-original baseline.
+separate. The shared collector materializes its reference arm from the explicit selection;
+reduction and fuzzing retain their full-original baseline.
 
 Two-arm calibration checks the declared contrast before durable selection. Confirmation uses fresh
 observations and the existing exact change bounds: repair orders candidate minus reference;
@@ -286,6 +288,26 @@ or starting a runner. Supplying the case additionally re-derives source partitio
 [ADR 0006](decisions/0006-explicit-context-comparison.md) records the decision; the
 [comparison guide](comparison.md) owns configuration and recovery procedures.
 
+### Shared family collection
+
+`families/` supplies private parent and child persistence, durable creation intents, aggregate
+admission, pacing, final plans and offline evidence validation for alternatives and interactions.
+Each workflow owns its selection, calibration and statistical rules. The shared two-arm sampler
+remains in `sampling.py`; collection alone establishes no verdict.
+
+A family owns one elapsed clock and one complete-family confirmation clock. Waiting for review
+consumes the elapsed budget; creating another child or resuming renews neither clock. Parent
+authority reserves all mandatory remaining work before dispatch and rechecks admission after
+pacing. Lock ordering is parent, child, then observation store. Committed child intents survive
+interrupted creation; exact reservations reconcile recorded observations without replay. Directory
+entries are synced before dispatch so the ledgers remain reachable after a crash.
+
+Each selected member or interaction child retains one calibration block and one final block.
+Interaction children bind an explicit reference selection and cell-to-arm mapping; alternative
+members keep their unedited original reference. Offline validation checks observation ownership,
+collection order and preserved snapshot history. Parent manifests and child observations remain
+distinct; a result snapshot cannot replace dispatch state.
+
 ### Alternative context families
 
 `alternatives/` owns bounded whole-record discovery, selection of up to two structurally
@@ -295,11 +317,8 @@ including discovery, and does not seed a reduced starting partition.
 
 The parent commits creation intents for one discovery child and each selected member. Each child
 has an exact family-bound collection procedure and retains authoritative observations, dispatch
-reservations and conservative charges in the existing sampled state and store. The parent owns
-the single global clock, budget, pacing and confirmation gate; shared collection asks that parent
-authority before dispatch. Child collection establishes no reduction or comparison verdict.
-Parent directory entries are synced before dispatch so the family and child ledgers remain
-reachable after a crash.
+reservations and conservative charges in the existing sampled state and store. The shared family
+mechanisms enforce the alternative parent's global budget, pacing and confirmation authority.
 
 Discovery calibrates the original, performs at most eight three-per-arm exploratory screens and
 counts pure refusals against its structural proposal ceiling. It freezes the selected contexts
@@ -323,6 +342,34 @@ partitions would otherwise conceal. This identity proves neither native delivery
 qualification. The [alternative guide](alternatives.md) distinguishes provider-free validation
 from unqualified native execution; the [design study](research/alternatives-and-interactions.md)
 owns the method and cost rationale.
+
+### Declared two-component interactions
+
+`interactions/` binds complete declared whole-record groups A and B to four contexts from one
+immutable source: `11` retains both, `10` retains A, `01` retains B and `00` retains neither.
+All cells preserve one common background, including common omissions and an optional supported
+paragraph removal. Binding refuses overlapping groups, protected or fixed-input changes,
+undeclared dependency-closure changes and collapsed cells. Runtime admission verifies distinct
+harness-owned materializations before collection; their hashes alone do not prove native delivery.
+
+The interaction parent commits two collection-only children with cell pairs `(11,10)` and `(01,00)`.
+Calibration requires three eligible observations in each cell without rate ordering or a match
+minimum; zero matches can be valid. Components, direction, threshold, error allocation and fixed
+targets are frozen before calibration. After review, `ithrl interaction confirm` commits both
+final plans before dispatch. Reaching or inspecting `review` does not open confirmation; resume
+cannot open that gate, change the cell mapping or repeat completed confirmation.
+
+`interactions/inference.py` bounds the prespecified direction of `J=p11-p10-p01+p00` using four
+one-sided exact Clopper–Pearson endpoints, each allocated `alpha/4`. A strict lower bound above
+the frozen threshold confirms that direction on the probability scale. Interaction results release
+no estimate, bound or verdict until every cell has complete, archived, eligible confirmation.
+An unresolved result establishes neither no interaction nor its opposite. The contrast alone
+establishes no historical cause, individual necessity or logical mechanism.
+
+The [interaction guide](interactions.md) owns preparation, calibration review, confirmation, resume
+and private offline inspection. The [accepted study](research/alternatives-and-interactions.md)
+owns statistical assumptions and sensitivity. Native usefulness and actual delivery remain subject
+to the separate [integrated qualification gate](https://github.com/eberkut/ithrl/issues/103).
 
 ## Source-bound tool output text
 
@@ -492,7 +539,7 @@ Python module names are not public API commitments.
 | `sampling.py`, `run_state.py` | Shared frozen-block collection, private run state, reservations, reconciliation and accounting |
 | `sampled_run_metadata.py` | Frozen sampled-run metadata and execution-plan identity binding |
 | `reduce/contracts.py`, `reduce/engine.py`, `reduce/search.py` | Deterministic and exploratory sampled reduction, checkpoints and final sweep coverage |
-| `statistics.py` | Independent-arm preservation interval and confirmation classification |
+| `statistics.py` | Shared fixed-sample intervals and exact-binomial bounds |
 | `fuzz/contracts.py`, `fuzz/generation.py`, `fuzz/deterministic.py`, `fuzz/simplify.py`, `fuzz/sampling.py`, `fuzz/statistics.py` | Internal bounded mutation, discovery, simplification and change-confirmation components |
 | `cli/fuzz.py`, `cli/fuzz_run.py`, `cli/fuzz_output.py`, `cli/fuzz_session.py` | Fuzz preflight, consent, composition, content-safe reports and private resume/results |
 | `fuzz/configuration.py` | Private operator policy and command limits, bound to an immutable original |
@@ -503,6 +550,10 @@ Python module names are not public API commitments.
 | `alternatives/contracts.py`, `alternatives/preparation.py`, `alternatives/search.py`, `alternatives/inference.py` | Frozen alternative profiles, pure source binding, bounded structural discovery and exact family-adjusted preservation |
 | `alternatives/storage.py`, `alternatives/authority.py`, `alternatives/engine.py`, `alternatives/results.py` | Parent authority, durable child intents, shared budget/pacing, staged collection and offline family evidence |
 | `cli/alternatives.py` | Offline alternative preparation, explicit discovery/review/confirmation, resume and content-safe inspection |
+| `families/contracts.py`, `families/storage.py`, `families/authority.py`, `families/collection.py`, `families/results.py` | Shared family persistence, child intents, aggregate admission/pacing, final plans and offline evidence integrity |
+| `interactions/contracts.py`, `interactions/preparation.py`, `interactions/inference.py` | Declared component/cell identities, common-background binding, prospective costs and exact directional interaction |
+| `interactions/storage.py`, `interactions/authority.py`, `interactions/engine.py`, `interactions/results.py` | Interaction parent authority, neutral calibration, reviewed final collection, recovery and offline evidence |
+| `cli/interactions.py`, `cli/family_runtime.py` | Interaction preparation and staged commands; shared family runtime/profile and private-store checks |
 | `workflow.py`, `results/` | Application phase composition and validated result models, summaries and snapshots |
 | `inspection.py`, `results/inspection.py`, `cli/inspect.py` | Offline result/case binding, retained-context interpretation, source section catalogs and CLI presentation |
 | `reacquisition.py`, `adapters/reacquisition.py`, `adapters/codex/reacquisition.py`, `adapters/copilot/reacquisition.py` | Passive compaction projections, exact adjacent-epoch matching and bounded reports |

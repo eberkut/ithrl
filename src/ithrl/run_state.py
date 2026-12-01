@@ -753,7 +753,7 @@ class SampledRunStateFile:
         root = runs_root / state.run_id
         root.mkdir(mode=0o700, exist_ok=False)
         state_file = cls(root / "sampled-state.json")
-        with state_file.acquire_lock(store):
+        with state_file.acquire_lock(store, recover_store=family_collection is None):
             state_file._validate_authority(state, store)
             state_file._write(state)
         return state_file
@@ -764,7 +764,9 @@ class SampledRunStateFile:
         return cls(source / "sampled-state.json" if source.is_dir() else source)
 
     @contextmanager
-    def acquire_lock(self, store: ObservationStore) -> Generator[None]:
+    def acquire_lock(
+        self, store: ObservationStore, *, recover_store: bool = True
+    ) -> Generator[None]:
         """Own this run and sampled store from reconciliation through durable publication."""
 
         if self._owner is not None:
@@ -782,7 +784,7 @@ class SampledRunStateFile:
         except Timeout as error:
             raise RunStateBusyError("another process owns sampled run progress") from error
         try:
-            with store.acquire_sampling_lock():
+            with store.acquire_sampling_lock(recover=recover_store):
                 self._owner = (os.getpid(), threading.get_ident())
                 self._store_path = store.path.absolute()
                 try:

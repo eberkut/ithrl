@@ -311,14 +311,14 @@ def test_private_input_changed_during_capture_is_refused(
 
     path = tmp_path / "input.json"
     atomic_write(path, "{}")
-    read = preparation.read_safe_text
+    read = preparation.read_safe_bytes
 
-    def changed(*args: Any, **kwargs: Any) -> str:
+    def changed(*args: Any, **kwargs: Any) -> bytes:
         source = read(*args, **kwargs)
         path.write_text('{"changed":true}')
         return source
 
-    monkeypatch.setattr(preparation, "read_safe_text", changed)
+    monkeypatch.setattr(preparation, "read_safe_bytes", changed)
     with pytest.raises(AlternativesError, match="alternatives-input-changed"):
         read_private_input(path)
     assert path.read_text() == '{"changed":true}'
@@ -370,3 +370,37 @@ def test_changed_experiment_cannot_reuse_recorded_execution_facts(profile: Input
             execution_plan=bound.execution_plan,
             configuration=bound.configuration,
         )
+
+
+def test_fully_frozen_request_has_no_alternative_discovery_catalog(profile: Inputs) -> None:
+    from ithrl.context import ContextGraph, ContextNode
+
+    workspace, evidence, bound = profile
+    frozen = CaseEvidence(
+        manifest=evidence.manifest,
+        request=evidence.request,
+        context=ContextGraph(
+            nodes=tuple(
+                ContextNode.model_validate({**node.model_dump(), "mutable": False})
+                for node in evidence.context.nodes
+            )
+        ),
+        default_experiment=evidence.default_experiment,
+        source_artifacts=evidence.source_artifacts,
+    )
+    prepared = prepare_experiment(
+        frozen, experiment=bound.experiment, resource_limits=ResourceLimits(max_wall_time_seconds=1)
+    )
+    before = evidence.request
+    with pytest.raises(AlternativesError, match="alternatives-no-editable-context"):
+        bind_alternatives_profile(
+            frozen,
+            case_path=workspace.root,
+            original_workspace=None,
+            experiment=bound.experiment,
+            execution_plan=prepared.execution_plan,
+            configuration=bound.configuration,
+        )
+    assert frozen.request == before
+    assert all(not node.mutable for node in frozen.context.nodes)
+    assert workspace.load().digest == evidence.digest

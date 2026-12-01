@@ -4,9 +4,11 @@ This study supplies the design and cost proposal for
 [#62](https://github.com/eberkut/ithrl/issues/62). Its executable
 [research package](https://github.com/eberkut/ithrl/tree/main/research/explanations)
 checks constructed inputs, inference, logical recovery and prospective budgets without native
-probes or provider requests. It implements neither the alternative workflow in
-[#99](https://github.com/eberkut/ithrl/issues/99) nor interaction inference in
-[#100](https://github.com/eberkut/ithrl/issues/100).
+probes or provider requests. It records the accepted methods and historical cost proposals;
+the [alternative](../alternatives.md) and [interaction](../interactions.md) guides describe the
+implemented provider-free workflows. The research package is separate from their runtime
+implementations and supplies no native qualification. Implementation recommendations below retain
+the study's original scope; use the guides for current commands.
 
 The two proposals share source binding and family lifecycle requirements, but answer different
 questions. Alternative contexts test preservation relative to an immutable original. Interaction

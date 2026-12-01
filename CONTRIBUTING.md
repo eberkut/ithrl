@@ -50,7 +50,7 @@ uv run ruff format --check .
 uv run rumdl fmt --check .
 uv run rumdl check .
 uv run pyrefly check
-uv run pytest --ignore=tests/packaging
+uv run pytest --ignore=tests/packaging --durations=20
 uv run radon cc src/ithrl --min B --show-complexity --total-average
 uv run radon mi src/ithrl --min B --show
 uv build --sdist --wheel --no-sources
@@ -61,13 +61,17 @@ Non-packaging tests and the synthetic example need no provider credentials or ex
 access. Native-runner tests need Linux, Bubblewrap and OpenSSL; their HTTPS fixture runs locally.
 Packaging checks may download build and runtime dependencies. Radon reports are review signals.
 
-CI runs tests, dependency audits and installed-package checks on Python 3.12–3.14. It builds one
-wheel/sdist pair; every Python version tests that wheel and rebuilds and installs a wheel from the
-sdist outside the checkout. Version output must match artifact metadata. To test a local wheel as
-an isolated tool, pass its path to `uv tool install` or `pipx install`.
+CI runs tests, dependency audits and installed-package checks on Python 3.12–3.14. It collects
+branch coverage and enforces the configured threshold on Python 3.14. Python 3.12 and 3.13 run the
+full suite with `--no-cov` to avoid slower branch tracing.
+
+CI builds one wheel/sdist pair; every Python version tests that wheel and rebuilds and installs a
+wheel from the sdist outside the checkout. Version output must match artifact metadata. To test a
+local wheel as an isolated tool, pass its path to `uv tool install` or `pipx install`.
 
 For local matrix runs, set `UV_PYTHON` on every command. Use separate environments, test caches and
-coverage files for parallel runs; otherwise run versions sequentially.
+coverage files for parallel runs; otherwise run versions sequentially. Pass `--no-cov` directly to
+pytest for compatibility runs without coverage.
 
 Install the local hooks with `uv run pre-commit install`; run them on the whole repository with
 `uv run pre-commit run --all-files`. Ruff and rumdl format files in place. CI checks formatting

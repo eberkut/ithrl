@@ -11,9 +11,11 @@ import tarfile
 import tomllib
 import zipfile
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.parser import BytesParser
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 import pytest
 
@@ -71,7 +73,9 @@ RUNTIME_MODULES = frozenset(
         PurePosixPath("ithrl/cli/fuzz_output.py"),
         PurePosixPath("ithrl/cli/fuzz_session.py"),
         PurePosixPath("ithrl/cli/extract.py"),
+        PurePosixPath("ithrl/cli/family_runtime.py"),
         PurePosixPath("ithrl/cli/inspect.py"),
+        PurePosixPath("ithrl/cli/interactions.py"),
         PurePosixPath("ithrl/cli/cost.py"),
         PurePosixPath("ithrl/cli/native.py"),
         PurePosixPath("ithrl/cli/output.py"),
@@ -97,6 +101,12 @@ RUNTIME_MODULES = frozenset(
         PurePosixPath("ithrl/execution/contracts.py"),
         PurePosixPath("ithrl/execution/preflight.py"),
         PurePosixPath("ithrl/experiment.py"),
+        PurePosixPath("ithrl/families/__init__.py"),
+        PurePosixPath("ithrl/families/authority.py"),
+        PurePosixPath("ithrl/families/collection.py"),
+        PurePosixPath("ithrl/families/contracts.py"),
+        PurePosixPath("ithrl/families/results.py"),
+        PurePosixPath("ithrl/families/storage.py"),
         PurePosixPath("ithrl/extraction.py"),
         PurePosixPath("ithrl/grading/__init__.py"),
         PurePosixPath("ithrl/grading/bundle.py"),
@@ -116,6 +126,14 @@ RUNTIME_MODULES = frozenset(
         PurePosixPath("ithrl/fuzz/statistics.py"),
         PurePosixPath("ithrl/measurement.py"),
         PurePosixPath("ithrl/inspection.py"),
+        PurePosixPath("ithrl/interactions/__init__.py"),
+        PurePosixPath("ithrl/interactions/authority.py"),
+        PurePosixPath("ithrl/interactions/contracts.py"),
+        PurePosixPath("ithrl/interactions/engine.py"),
+        PurePosixPath("ithrl/interactions/inference.py"),
+        PurePosixPath("ithrl/interactions/preparation.py"),
+        PurePosixPath("ithrl/interactions/results.py"),
+        PurePosixPath("ithrl/interactions/storage.py"),
         PurePosixPath("ithrl/mutation.py"),
         PurePosixPath("ithrl/observations.py"),
         PurePosixPath("ithrl/path_safety.py"),
@@ -204,6 +222,7 @@ PUBLIC_DOCS = frozenset(
         "fuzzing.md",
         "comparison.md",
         "alternatives.md",
+        "interactions.md",
         "results.md",
         "cli.md",
         "troubleshooting.md",
@@ -437,6 +456,27 @@ def _assert_installed_workflow(wheel: Path, tmp_path: Path, expected_version: st
     assert "Test how agent context affects a model decision" in help_result.stdout
     version_result = _run(str(executable), "--version", cwd=runtime, env=child_environment)
     assert version_result.stdout == f"ithrl {expected_version}\n"
+    for arguments, option, choices in (
+        (("inspect", "interaction", "result.json"), "--cell", ("11", "10", "01", "00")),
+        (("prepare", "interaction", "case"), "--direction", ("positive", "negative")),
+    ):
+        private = "PRIVATE-REJECTED-CHOICE"
+        invalid = _run(
+            str(executable),
+            *arguments,
+            option,
+            private,
+            "--format",
+            "json",
+            cwd=runtime,
+            env=child_environment,
+            expected_exits=(2,),
+        )
+        report = json.loads(invalid.stdout)
+        assert report["error_code"] == "invalid-command-line"
+        assert option in report["message"]
+        assert all(choice in report["message"] for choice in choices)
+        assert private not in invalid.stdout + invalid.stderr
     skill_result = _run(
         str(python),
         "-I",
@@ -1156,19 +1196,30 @@ attempt_timeout_seconds = 1
     _assert_installed_tool_output_text(python, executable, runtime, child_environment)
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
-@pytest.mark.parametrize(("origin", "extra"), [("wheel", "alternatives"), ("sdist", "all")])
-def test_installed_alternatives_discovers_reviews_confirms_and_inspects(
-    distributions: tuple[Path, Path], tmp_path: Path, origin: str, extra: str
-) -> None:
-    """Exercise both artifact paths and numerical extras with two complete fake runs."""
+@dataclass(frozen=True)
+class _InstalledFamily:
+    python: Path
+    executable: Path
+    runtime: Path
+    environment: dict[str, str]
+    case: Path
+    original: Path
+    profile: Path
+    sources: dict[Path, bytes]
+    profile_bytes: bytes
+
+
+def _installed_family_fixture(
+    distributions: tuple[Path, Path], tmp_path: Path, *, origin: str, extra: str, workflow: str
+) -> _InstalledFamily:
+    """Install one artifact and acquire recorded fake execution facts without collecting."""
 
     wheel, sdist = distributions
     expected_version = _wheel_version(wheel)
     if origin == "sdist":
         wheel = _rebuild_wheel(sdist, tmp_path)
         assert _wheel_version(wheel) == expected_version
-    environment = tmp_path / "alternatives-environment"
+    environment = tmp_path / (workflow + "-environment")
     _run("uv", "venv", "--python", sys.executable, str(environment), cwd=tmp_path)
     python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
     executable = environment / ("Scripts/ithrl.exe" if os.name == "nt" else "bin/ithrl")
@@ -1275,6 +1326,33 @@ attempt_timeout_seconds = 1
     assert not tuple(runtime.glob("unused-acquisition.sqlite*"))
     sources = {path: path.read_bytes() for path in case.rglob("*") if path.is_file()}
     profile_bytes = profile.read_bytes()
+    return _InstalledFamily(
+        python,
+        executable,
+        runtime,
+        child_environment,
+        case,
+        original,
+        profile,
+        sources,
+        profile_bytes,
+    )
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
+@pytest.mark.parametrize(("origin", "extra"), [("wheel", "alternatives"), ("sdist", "all")])
+def test_installed_alternatives_discovers_reviews_confirms_and_inspects(
+    distributions: tuple[Path, Path], tmp_path: Path, origin: str, extra: str
+) -> None:
+    """Exercise both artifact paths and numerical extras with two complete fake runs."""
+
+    installed = _installed_family_fixture(
+        distributions, tmp_path, origin=origin, extra=extra, workflow="alternatives"
+    )
+    python, executable, runtime = installed.python, installed.executable, installed.runtime
+    child_environment = installed.environment
+    case, original, profile = installed.case, installed.original, installed.profile
+    sources, profile_bytes = installed.sources, installed.profile_bytes
     plan = runtime / "alternatives-plan"
     prepared = json.loads(
         _run(
@@ -1469,6 +1547,172 @@ attempt_timeout_seconds = 1
     assert all(path.read_bytes() == content for path, content in sources.items())
     assert not tuple(original.iterdir())
     assert (plan / "profile.json").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
+@pytest.mark.parametrize(("origin", "extra"), [("wheel", "interaction"), ("sdist", "all")])
+def test_installed_interaction_calibrates_reviews_confirms_and_inspects(
+    distributions: tuple[Path, Path], tmp_path: Path, origin: str, extra: str
+) -> None:
+    """Both installed artifacts collect one complete declared four-cell fake family."""
+
+    installed = _installed_family_fixture(
+        distributions, tmp_path, origin=origin, extra=extra, workflow="interaction"
+    )
+    case, runtime = installed.case, installed.runtime
+    plan, store = runtime / "interaction-plan", runtime / "interaction-observations.sqlite"
+
+    def command(*arguments: str, expected_exits: tuple[int, ...] = (0,)) -> dict[str, Any]:
+        result = _run(
+            str(installed.executable),
+            *arguments,
+            "--format",
+            "json",
+            cwd=runtime,
+            env=installed.environment,
+            expected_exits=expected_exits,
+        )
+        for private_content in ("required_markers", "exec_command", "Return a command decision"):
+            assert private_content not in result.stdout
+            assert private_content not in result.stderr
+        return json.loads(result.stdout)
+
+    prepared = command(
+        "prepare",
+        "interaction",
+        str(case),
+        "--profile",
+        str(installed.profile),
+        "--output",
+        str(plan),
+        "--component-a",
+        "ctx-4c4e9663bfd5daae",  # A at /input/0.
+        "--component-b",
+        "ctx-8a6964db1606f4e7",  # C at /input/2.
+        "--direction",
+        "positive",
+        "--threshold",
+        "0.1",
+        "--alpha",
+        "0.05",
+        "--samples",
+        "20",
+        "--seed",
+        "1",
+        "--freshness",
+        "86400",
+        "--max-provider-calls",
+        "0",
+        "--max-wall-time",
+        "10000",
+    )
+    assert prepared["coordinates"] == "retained-components-a-b"
+    assert prepared["component_sizes"] == {"a": 1, "b": 1}
+    assert prepared["maximum_attempts"] == 92
+    assert prepared["provider_calls"] == prepared["actions_executed"] == 0
+    assert len({cell["candidate_digest"] for cell in prepared["cells"]}) == 4
+    dry = command(
+        "interaction", "calibrate", str(plan), "--dry-run", "--observation-store", str(store)
+    )
+    assert dry == prepared
+    assert not tuple(runtime.glob("interaction-observations.sqlite*"))
+    assert not (case / ".runs").exists()
+    refused = command(
+        "interaction",
+        "calibrate",
+        str(plan),
+        "--observation-store",
+        str(installed.original / "forbidden.sqlite"),
+        expected_exits=(2,),
+    )
+    assert refused["status"] == "refused"
+    assert not tuple(installed.original.iterdir())
+    assert not (case / ".runs").exists()
+    review = command("interaction", "calibrate", str(plan), "--observation-store", str(store))
+    assert review["phase"] == "review"
+    assert review["confirmed"] is review["estimate"] is None
+    assert [cell["cell"] for cell in review["cells"]] == ["11", "10", "01", "00"]
+    assert [cell["counts"]["calibration"]["valid"] for cell in review["cells"]] == [3] * 4
+    assert [cell["counts"]["calibration"]["matches"] for cell in review["cells"]] == [3, 0, 0, 0]
+    assert all("confirmation" not in cell["counts"] for cell in review["cells"])
+    assert _observation_count(store) == 12
+    run = case / ".runs" / review["run_id"]
+    snapshot = case / "results" / (review["run_id"] + ".json")
+    assert command("inspect", "interaction", str(run)) == review
+    resumed = command("interaction", "resume", str(run))
+    assert resumed["phase"] == "review"
+    assert resumed["cells"] == review["cells"]
+    assert resumed["confirmed"] is None
+    assert _observation_count(store) == 12
+    complete = command("interaction", "confirm", str(run))
+    assert complete["phase"] == "complete"
+    assert complete["confirmed"] is True
+    assert complete["estimate"] == 1
+    assert complete["directional_lower_bound"] > complete["threshold"] == 0.1
+    assert complete["tail_error"] == complete["alpha"] / 4
+    assert [cell["counts"]["confirmation"]["valid"] for cell in complete["cells"]] == [20] * 4
+    assert [cell["counts"]["confirmation"]["matches"] for cell in complete["cells"]] == [
+        20,
+        0,
+        0,
+        0,
+    ]
+    assert [cell["candidate_digest"] for cell in complete["cells"]] == [
+        cell["candidate_digest"] for cell in prepared["cells"]
+    ]
+    assert len({cell["materialization_digest"] for cell in complete["cells"]}) == 4
+    assert all(
+        complete["usage"][name] == 0
+        for name in (
+            "actual_provider_calls",
+            "charged_provider_calls",
+            "possible_provider_calls",
+            "pending_provider_calls",
+            "unknown_provider_attempts",
+            "known_tokens",
+            "unknown_token_attempts",
+        )
+    )
+    assert complete["pending_dispatches"] == 0
+    assert _observation_count(store) == 92
+    saved = snapshot.read_bytes()
+    assert command("interaction", "resume", str(run)) == complete
+    assert _observation_count(store) == 92
+    assert snapshot.read_bytes() == saved
+    for database in runtime.glob("interaction-observations.sqlite*"):
+        database.unlink()
+    offline = command("inspect", "interaction", str(snapshot), "--cell", "00")
+    assert offline["cells"] == complete["cells"][-1:]
+    assert offline["confirmed"] is True
+    assert offline["estimate"] == complete["estimate"]
+    validated = _run(
+        str(installed.python),
+        "-I",
+        "-c",
+        "import sqlite3, sys\n"
+        "from pathlib import Path\n"
+        "from ithrl.interactions.results import load_interaction_result\n"
+        "from ithrl.case import CaseWorkspace\n"
+        "from ithrl.observations import ObservationStore\n"
+        "def forbidden(*args, **kwargs):\n"
+        "    raise AssertionError('offline inspection opened an observation database')\n"
+        "sqlite3.connect = ObservationStore.__init__ = forbidden\n"
+        "result = load_interaction_result(Path(sys.argv[1]), CaseWorkspace(Path(sys.argv[2])).load())\n"
+        "assert result.confirmation().confirmed\n"
+        "assert tuple(child.procedure.cell_pair for child in result.state.members) == "
+        "(('11', '10'), ('01', '00'))\n",
+        str(snapshot),
+        str(case),
+        cwd=runtime,
+        env=installed.environment,
+    )
+    assert validated.stdout == ""
+    assert not tuple(runtime.glob("interaction-observations.sqlite*"))
+    assert installed.profile.read_bytes() == installed.profile_bytes
+    assert all(path.read_bytes() == content for path, content in installed.sources.items())
+    assert not tuple(installed.original.iterdir())
+    assert (plan / "profile.json").stat().st_mode & 0o777 == 0o600
+    assert snapshot.stat().st_mode & 0o777 == 0o600
 
 
 def _observation_count(store: Path) -> int:

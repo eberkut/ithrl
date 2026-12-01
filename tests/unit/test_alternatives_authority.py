@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -23,16 +24,23 @@ from ithrl.alternatives.contracts import (
 from ithrl.alternatives.preparation import bind_alternatives_profile
 from ithrl.alternatives.search import CandidateSelection, DiscoveryProposal
 from ithrl.alternatives.storage import AlternativesStateFile, replace_state
+from ithrl.case import CaseWorkspace
 from ithrl.case.filesystem import file_identity
 from ithrl.context import content_digest
 from ithrl.execution import CapabilityProfile
 from ithrl.execution.budget import SamplingAttemptCost, sampling_attempt_cost
 from ithrl.experiment import SampledFamilyCollectionPlan
-from ithrl.observations import ObservationIdentity, SamplingBlockPlan, sampling_schedule
+from ithrl.observations import (
+    ObservationIdentity,
+    ObservationStore,
+    SamplingBlockPlan,
+    sampling_schedule,
+)
 from ithrl.run_state import SampledFinalSelection, SampledRunStateFile
 from ithrl.runner import Candidate, prepare_candidate
 from ithrl.sampling import collect_sampling_block
-from native_support.comparison import ComparisonFixture, CountingRunner, _fixture
+from ithrl.synthetic import extract_inference
+from native_support.comparison import FIXTURE, ComparisonFixture, CountingRunner, _fixture
 
 
 class CountedFixtureRunner(CountingRunner):
@@ -641,3 +649,256 @@ def test_member_holdout_requires_archived_complete_earlier_member(tmp_path: Path
             fixture, files[1], authority, state.confirmation_plans[1], state.members[1]
         ).complete
     assert len(fixture.runner.attempts) == 16
+
+
+def _protected_source(fixture: ComparisonFixture) -> dict[Path, bytes]:
+    root = fixture.state.path.parents[2]
+    return {
+        path: path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file() and not {".runs", "results"}.intersection(path.relative_to(root).parts)
+    }
+
+
+@pytest.mark.parametrize("boundary", ["construct", "admit"])
+def test_mismatched_attempt_cost_never_authorizes_discovery(tmp_path: Path, boundary: str) -> None:
+    fixture, parent, state, cost, _ = _family(tmp_path)
+    before = _protected_source(fixture)
+    wrong = SamplingAttemptCost(provider_calls=0, runner_seconds=cost.runner_seconds + 1)
+    with parent.acquire_lock():
+        file = parent.ensure_child(state, state.discovery, fixture.store, cost=cost)
+        if boundary == "construct":
+            with pytest.raises(AlternativesError, match="alternative-attempt-cost-mismatch"):
+                FamilyAuthority(parent, fixture.store, cost=wrong)
+        else:
+            authority = FamilyAuthority(parent, fixture.store, cost=cost)
+            plan = _plan(state, state.discovery, "calibration", now=datetime.now(UTC))
+            with (
+                file.acquire_lock(fixture.store),
+                pytest.raises(AlternativesError, match="alternative-attempt-cost-mismatch"),
+            ):
+                authority.admit(
+                    state_file=file,
+                    store=fixture.store,
+                    plan=plan,
+                    now=datetime.now(UTC),
+                    remaining_attempts=3,
+                    attempt_cost=wrong,
+                )
+    assert fixture.runner.attempts == []
+    assert _protected_source(fixture) == before
+
+
+@pytest.mark.parametrize(
+    "refusal", ["foreign-store", "foreign-child", "missing-child", "invalid-child"]
+)
+def test_discovery_authority_refuses_foreign_or_unavailable_child_inputs(
+    tmp_path: Path, refusal: str
+) -> None:
+    fixture, parent, state, cost, _ = _family(tmp_path)
+    before = _protected_source(fixture)
+    with parent.acquire_lock():
+        file = parent.ensure_child(state, state.discovery, fixture.store, cost=cost)
+        authority = FamilyAuthority(parent, fixture.store, cost=cost)
+        plan = _plan(state, state.discovery, "calibration", now=datetime.now(UTC))
+        store = fixture.store
+        if refusal == "foreign-store":
+            store = ObservationStore(tmp_path / "other.sqlite")
+            store.initialize()
+        elif refusal == "foreign-child":
+            file = fixture.state
+        code = {
+            "foreign-store": "alternative-observation-store-mismatch",
+            "foreign-child": "alternative-foreign-child",
+            "missing-child": "alternative-child-intent-mismatch",
+            "invalid-child": "alternative-child-evidence-invalid",
+        }[refusal]
+        with file.acquire_lock(store):
+            if refusal == "missing-child":
+                file.path.unlink()
+            elif refusal == "invalid-child":
+                file.path.write_text("{")
+            with pytest.raises(AlternativesError, match=code):
+                authority.validate(state_file=file, store=store, plan=plan, now=datetime.now(UTC))
+    assert fixture.runner.attempts == []
+    assert _protected_source(fixture) == before
+
+
+@pytest.mark.parametrize("clock", ["naive", "before-start", "before-plan"])
+def test_discovery_authority_refuses_clock_rollback(tmp_path: Path, clock: str) -> None:
+    fixture, parent, state, cost, _ = _family(tmp_path)
+    before = _protected_source(fixture)
+    with parent.acquire_lock():
+        file = parent.ensure_child(state, state.discovery, fixture.store, cost=cost)
+        authority = FamilyAuthority(parent, fixture.store, cost=cost)
+        plan = _plan(state, state.discovery, "calibration", now=datetime.now(UTC))
+        if clock == "naive":
+            now = datetime.now(UTC).replace(tzinfo=None)
+        elif clock == "before-start":
+            now = state.started_at - timedelta(microseconds=1)
+        else:
+            now = plan.frozen_at - timedelta(microseconds=1)
+        with (
+            file.acquire_lock(fixture.store),
+            pytest.raises(AlternativesError, match="alternative-clock"),
+        ):
+            authority.validate(state_file=file, store=fixture.store, plan=plan, now=now)
+    assert fixture.runner.attempts == []
+    assert _protected_source(fixture) == before
+
+
+@pytest.mark.parametrize("change", ["identity", "frozen-plan", "discovery-phase"])
+def test_discovery_cannot_rebind_a_frozen_plan_or_skip_calibration(
+    tmp_path: Path, change: str
+) -> None:
+    fixture, parent, state, cost, _ = _family(tmp_path)
+    before = _protected_source(fixture)
+    with parent.acquire_lock():
+        file = parent.ensure_child(state, state.discovery, fixture.store, cost=cost)
+        authority = FamilyAuthority(parent, fixture.store, cost=cost)
+        plan = _plan(state, state.discovery, "calibration", now=datetime.now(UTC))
+        with file.acquire_lock(fixture.store):
+            if change == "identity":
+                plan = plan.model_copy(update={"original_candidate_digest": "f" * 64})
+                code = "alternative-plan-binding-mismatch"
+            elif change == "frozen-plan":
+                file.admit_block(fixture.store, plan)
+                plan = plan.model_copy(
+                    update={"frozen_at": plan.frozen_at + timedelta(microseconds=1)}
+                )
+                code = "alternative-frozen-plan-changed"
+            else:
+                plan = _plan(state, state.discovery, "discovery", now=datetime.now(UTC))
+                code = "alternative-discovery-phase-mismatch"
+            plan = SamplingBlockPlan.model_validate_json(plan.model_dump_json())
+            with pytest.raises(AlternativesError, match=code):
+                authority.validate(
+                    state_file=file,
+                    store=fixture.store,
+                    plan=plan,
+                    now=max(datetime.now(UTC), plan.frozen_at),
+                )
+    assert fixture.runner.attempts == []
+    assert _protected_source(fixture) == before
+
+
+def test_child_procedure_cannot_replace_the_parent_freshness_policy(tmp_path: Path) -> None:
+    fixture, parent, state, cost, _ = _family(tmp_path)
+    before = _protected_source(fixture)
+    procedure = state.discovery.procedure.model_copy(
+        update={"freshness_seconds": state.profile.configuration.freshness_seconds - 1}
+    )
+    child = state.discovery.model_copy(update={"procedure": procedure})
+    state = replace_state(state, discovery=child)
+    with parent.acquire_lock():
+        parent.write(state)
+        file = parent.ensure_child(state, child, fixture.store, cost=cost)
+        authority = FamilyAuthority(parent, fixture.store, cost=cost)
+        plan = _plan(state, child, "calibration", now=datetime.now(UTC))
+        with (
+            file.acquire_lock(fixture.store),
+            pytest.raises(AlternativesError, match="alternative-child-intent-mismatch"),
+        ):
+            authority.validate(
+                state_file=file, store=fixture.store, plan=plan, now=datetime.now(UTC)
+            )
+    assert fixture.runner.attempts == []
+    assert _protected_source(fixture) == before
+
+
+@pytest.mark.parametrize("when", ["before-selection", "after-review"])
+def test_member_calibration_never_changes_its_selection_boundary(tmp_path: Path, when: str) -> None:
+    fixture, parent, state, cost, child = _family(tmp_path)
+    before = _protected_source(fixture)
+    with parent.acquire_lock():
+        state = _selected_state(state, child)
+        if when == "after-review":
+            state = replace_state(state, phase="review")
+        parent.write(state)
+        file = parent.ensure_child(state, state.members[0], fixture.store, cost=cost)
+        authority = FamilyAuthority(parent, fixture.store, cost=cost)
+        assert state.selected_at is not None
+        now = (
+            state.selected_at - timedelta(microseconds=1)
+            if when == "before-selection"
+            else datetime.now(UTC)
+        )
+        plan = _plan(state, state.members[0], "calibration", now=now)
+        code = "alternative-calibration-" + (
+            "precedes-selection" if when == "before-selection" else "phase-mismatch"
+        )
+        with file.acquire_lock(fixture.store), pytest.raises(AlternativesError, match=code):
+            authority.validate(
+                state_file=file, store=fixture.store, plan=plan, now=datetime.now(UTC)
+            )
+    assert fixture.runner.attempts == []
+    assert _protected_source(fixture) == before
+
+
+def test_source_replacement_cannot_reuse_an_old_family_profile(tmp_path: Path) -> None:
+    fixture, parent, state, cost, _ = _family(tmp_path)
+    trace = json.loads(FIXTURE.read_text())
+    trace["inferences"][0]["request"]["input"][1]["content"] = "Different valid source context."
+    path = tmp_path / "different-trace.json"
+    path.write_text(json.dumps(trace))
+    replacement = extract_inference(
+        path, inference_call_id="synthetic-ac-001", case_path=tmp_path / "replacement"
+    )
+    for source in replacement.root.rglob("*"):
+        if source.is_file():
+            destination = state.profile.case_path / source.relative_to(replacement.root)
+            destination.parent.mkdir(exist_ok=True)
+            destination.write_bytes(source.read_bytes())
+            destination.chmod(source.stat().st_mode & 0o777)
+    # The replacement is internally consistent; only its binding to the old family is stale.
+    assert CaseWorkspace.open(state.profile.case_path).load().digest != fixture.evidence.digest
+    before = _protected_source(fixture)
+    with (
+        parent.acquire_lock(),
+        pytest.raises(AlternativesError, match="alternative-source-changed"),
+    ):
+        FamilyAuthority(parent, fixture.store, cost=cost)
+    assert fixture.runner.attempts == []
+    assert _protected_source(fixture) == before
+
+
+def test_final_plan_does_not_open_confirmation_from_selected_calibration(tmp_path: Path) -> None:
+    fixture, parent, state, cost, child = _family(tmp_path)
+    before = _protected_source(fixture)
+    with parent.acquire_lock():
+        state = _selected_state(state, child)
+        parent.write(state)
+        file = parent.ensure_child(state, state.members[0], fixture.store, cost=cost)
+        authority = FamilyAuthority(parent, fixture.store, cost=cost)
+        plan = _plan(state, state.members[0], "confirmation", now=datetime.now(UTC))
+        with (
+            file.acquire_lock(fixture.store),
+            pytest.raises(AlternativesError, match="alternative-confirmation-phase-mismatch"),
+        ):
+            authority.validate(
+                state_file=file, store=fixture.store, plan=plan, now=datetime.now(UTC)
+            )
+    assert fixture.runner.attempts == []
+    assert _protected_source(fixture) == before
+
+
+def test_reviewed_member_must_keep_the_exact_frozen_final_plan(tmp_path: Path) -> None:
+    fixture, parent, state, cost, child = _family(tmp_path)
+    before = _protected_source(fixture)
+    with parent.acquire_lock():
+        state, authority, files = _selected_family(fixture, parent, state, cost, child, members=1)
+        plan = state.confirmation_plans[0]
+        changed = SamplingBlockPlan.model_validate_json(
+            plan.model_copy(
+                update={"frozen_at": plan.frozen_at + timedelta(microseconds=1)}
+            ).model_dump_json()
+        )
+        with (
+            files[0].acquire_lock(fixture.store),
+            pytest.raises(AlternativesError, match="alternative-confirmation-plan-mismatch"),
+        ):
+            authority.validate(
+                state_file=files[0], store=fixture.store, plan=changed, now=datetime.now(UTC)
+            )
+    assert len(fixture.runner.attempts) == 6
+    assert _protected_source(fixture) == before

@@ -104,8 +104,9 @@ the [worked comparisons](docs/research/comparative-debugging.md) record their co
 
 The [v0.6.0 milestone](https://github.com/eberkut/ithrl/milestone/5) groups ablation,
 bounded alternative reproducers and two-component interaction investigations, optional confirmed
-single-removal minimality, and portable case/result archives. These are planned capabilities;
-the supported-inputs table remains the current public claim.
+single-removal minimality, and portable case/result archives. The supported-inputs table remains
+the current public claim; provider-free [alternative](docs/alternatives.md) and
+[interaction](docs/interactions.md) workflows require separate native qualification.
 
 | Workstream | Design | Implementation |
 | --- | --- | --- |
@@ -115,9 +116,9 @@ the supported-inputs table remains the current public claim.
 | Optional confirmed single-removal minimality | [#63](https://github.com/eberkut/ithrl/issues/63) | [Complete-neighborhood confirmation](https://github.com/eberkut/ithrl/issues/101) |
 | Portable archives and deliberate privacy review | [#18](https://github.com/eberkut/ithrl/issues/18) | [Export, import and offline inspection](https://github.com/eberkut/ithrl/issues/102) |
 
-Reviewed designs and cost proposals gate implementation. Interaction and minimality need early
-statistical and cost decisions; a limiting result requires an explicit scope decision and does not
-qualify a capability. [Native qualification](https://github.com/eberkut/ithrl/issues/103)
+Reviewed designs and cost proposals gate implementation and qualification. A limiting result
+requires an explicit scope decision and does not qualify a capability.
+[Native qualification](https://github.com/eberkut/ithrl/issues/103)
 owns useful ordinary Codex/Copilot investigations through the normal CLI and installed artifacts.
 Archives record external-state requirements and omitted evidence; portability does not imply replay.
 Additional harnesses and baseline sharing remain outside v0.6.0. Provider execution and publication

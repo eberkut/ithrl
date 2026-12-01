@@ -17,7 +17,8 @@ from rich.console import Console
 from rich.text import Text
 from typer._click import ClickException
 from typer._click.core import Exit
-from typer.core import TyperGroup
+from typer._click.exceptions import BadParameter
+from typer.core import TyperGroup, TyperOption
 
 from ithrl.experiment import SamplingEligibilityPolicy
 from ithrl.observations import Observation, ObservationOutcome
@@ -125,7 +126,15 @@ class CommandOutput(_OutputEnvelope):
 class ErrorOutput(_OutputEnvelope):
     kind: Literal["deterministic"] = "deterministic"
     command: Literal[
-        "ithrl", "extract", "shrink", "fuzz", "inspect", "prepare", "cost", "alternatives"
+        "ithrl",
+        "extract",
+        "shrink",
+        "fuzz",
+        "inspect",
+        "prepare",
+        "cost",
+        "alternatives",
+        "interaction",
     ]
     status: Literal["error"] = "error"
     exit_code: int
@@ -366,7 +375,15 @@ class JsonAwareGroup(TyperGroup):
             )
         except ClickException as error:
             command: Literal[
-                "ithrl", "extract", "shrink", "fuzz", "inspect", "prepare", "cost", "alternatives"
+                "ithrl",
+                "extract",
+                "shrink",
+                "fuzz",
+                "inspect",
+                "prepare",
+                "cost",
+                "alternatives",
+                "interaction",
             ] = "ithrl"
             context = getattr(error, "ctx", None)
             subcommand = context.find_root().invoked_subcommand if context is not None else None
@@ -384,11 +401,13 @@ class JsonAwareGroup(TyperGroup):
                 command = "cost"
             elif subcommand == "alternatives":
                 command = "alternatives"
+            elif subcommand == "interaction":
+                command = "interaction"
             report = ErrorOutput(
                 command=command,
                 exit_code=error.exit_code,
                 error_code="invalid-command-line",
-                message=str(error),
+                message=_safe_usage_message(error),
             )
             typer.echo(json.dumps(report.model_dump(mode="json"), sort_keys=True))
             if standalone_mode:
@@ -397,6 +416,19 @@ class JsonAwareGroup(TyperGroup):
         if standalone_mode and isinstance(result, int) and result != 0:
             raise SystemExit(result)
         return result
+
+
+def _safe_usage_message(error: ClickException) -> str:
+    """Use declared option help without repeating a rejected private value."""
+
+    if isinstance(error, BadParameter) and isinstance(error.param, TyperOption):
+        names = "/".join(error.param.opts)
+        if error.ctx is not None:
+            record = error.param.get_help_record(error.ctx)
+            if record is not None:
+                names = record[0]
+        return f"Invalid value for {names}. See --help for constraints."
+    return str(error)
 
 
 def _requests_json(arguments: Sequence[str]) -> bool:
@@ -410,7 +442,9 @@ def _requests_json(arguments: Sequence[str]) -> bool:
 
 
 def command_boundary(
-    command: Literal["extract", "shrink", "inspect", "prepare", "cost", "alternatives"],
+    command: Literal[
+        "extract", "shrink", "inspect", "prepare", "cost", "alternatives", "interaction"
+    ],
 ) -> Callable[[Callable[..., None]], Callable[..., None]]:
     """Convert uncaught command failures to the public error format."""
 
@@ -820,7 +854,9 @@ def fail(
     message: str,
     code: ExitCode,
     output_format: OutputFormat,
-    command: Literal["extract", "shrink", "inspect", "prepare", "cost", "alternatives"],
+    command: Literal[
+        "extract", "shrink", "inspect", "prepare", "cost", "alternatives", "interaction"
+    ],
     error_code: str,
 ) -> Never:
     if output_format is OutputFormat.JSON:

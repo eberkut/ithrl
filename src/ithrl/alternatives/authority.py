@@ -2,35 +2,36 @@
 
 from __future__ import annotations
 
-import os
-from dataclasses import dataclass
 from datetime import datetime
+from typing import cast
 
 from ithrl.alternatives.contracts import AlternativesError, AlternativesState, FamilyChild
 from ithrl.alternatives.storage import (
     AlternativesStateFile,
     initial_child_state,
     read_private_json,
-    validate_child_intent,
 )
 from ithrl.case import CaseWorkspace
 from ithrl.context import content_digest
 from ithrl.execution.budget import SamplingAttemptCost, sampling_attempt_cost
+from ithrl.families.authority import (
+    FamilyRun,
+    family_capacity,
+    family_pacing_delay,
+    final_selections_refusal,
+    previous_members_refusal,
+    read_family_runs,
+    remaining_attempts,
+)
+from ithrl.families.collection import make_confirmation_plan
 from ithrl.observations import (
     ObservationStore,
-    SamplingBlockEvidence,
     SamplingBlockPlan,
-    sampling_schedule,
 )
-from ithrl.run_state import SampledFinalSelection, SampledRunState, SampledRunStateFile
+from ithrl.run_state import SampledRunStateFile
 from ithrl.runner import prepare_candidate
 
-
-@dataclass(frozen=True)
-class _ChildEvidence:
-    child: FamilyChild
-    state: SampledRunState
-    blocks: tuple[SamplingBlockEvidence, ...]
+type _ChildEvidence = FamilyRun[FamilyChild]
 
 
 class FamilyAuthority:
@@ -69,18 +70,19 @@ class FamilyAuthority:
         return self.state_file.load(store)
 
     def _runs(self, state: AlternativesState) -> tuple[_ChildEvidence, ...]:
-        runs: list[_ChildEvidence] = []
         config = state.profile.configuration
-        for child in (state.discovery, *state.members):
-            file = self.state_file.child_file(state, child)
-            if not os.path.lexists(file.path):
-                continue  # A committed creation intent still reserves all of its work.
-            try:
-                run = SampledRunState.model_validate_json(read_private_json(file.path))
-                _, blocks = SampledRunStateFile._validate_authority(run, self.store)
-            except ValueError:
-                raise AlternativesError("alternative-child-evidence-invalid") from None
-            validate_child_intent(run, initial_child_state(state, child, cost=self.cost))
+        runs = read_family_runs(
+            (state.discovery, *state.members),
+            child_file=lambda child: self.state_file.child_file(state, child),
+            expected_state=lambda child: initial_child_state(state, child, cost=self.cost),
+            store=self.store,
+            read_json=read_private_json,
+            error=AlternativesError,
+            runner_seconds=self.cost.runner_seconds,
+            prefix="alternative",
+        )
+        for current in runs:
+            child = current.child
             if (
                 child.procedure.background != config.background
                 or child.procedure.freshness_seconds != config.freshness_seconds
@@ -95,8 +97,7 @@ class FamilyAuthority:
                 )
             ):
                 raise AlternativesError("alternative-child-intent-mismatch")
-            runs.append(_ChildEvidence(child, run, blocks))
-        return tuple(runs)
+        return runs
 
     def validate(
         self,
@@ -211,8 +212,6 @@ class FamilyAuthority:
             raise AlternativesError("alternative-confirmation-phase-mismatch")
         calibration = []
         for member, final in zip(state.members, state.confirmation_plans, strict=True):
-            holdout = content_digest({"run_id": member.run_id, "role": "confirmation"})
-            seed = int(holdout[:16], 16)
             run = next((run for run in runs if run.child == member), None)
             if (
                 run is None
@@ -229,23 +228,18 @@ class FamilyAuthority:
                     attempt.observation.recorded_at > final.frozen_at
                     for attempt in run.blocks[0].attempts
                 )
-                or final.role != "confirmation"
-                or final.procedure != member.procedure
-                or final.block_id != "confirmation-" + holdout
-                or final.schedule_seed != seed
-                or final.schedule
-                != sampling_schedule(
-                    member.procedure.confirmation.original.max_attempts,
-                    member.procedure.confirmation.candidate.max_attempts,
-                    seed,
+                or state.confirmation_opened_at is None
+                or final
+                != make_confirmation_plan(
+                    run_id=member.run_id,
+                    procedure=member.procedure,
+                    identity=run.state.original_identity,
+                    reference_candidate_digest=state.profile.original.digest,
+                    candidate_digest=member.candidate.digest,
+                    selected_at=state.selected_at,
+                    frozen_at=state.confirmation_opened_at,
+                    provider_calls_per_attempt=run.state.provider_calls_per_attempt,
                 )
-                or final.original_identity != run.state.original_identity
-                or final.candidate_identity != run.state.original_identity
-                or final.original_candidate_digest != state.profile.original.digest
-                or final.candidate_digest != member.candidate.digest
-                or final.provider_calls_per_attempt != run.state.provider_calls_per_attempt
-                or final.selected_at != state.selected_at
-                or final.frozen_at != state.confirmation_opened_at
             ):
                 raise AlternativesError("alternative-confirmation-manifest-invalid")
             if member == child and final != plan:
@@ -260,33 +254,15 @@ class FamilyAuthority:
 
     @staticmethod
     def _delay(state: AlternativesState, runs: tuple[_ChildEvidence, ...], now: datetime) -> float:
-        latest = max(
-            (
-                attempt.observation.recorded_at
-                for run in runs
-                for block in run.blocks
-                for attempt in block.attempts
-            ),
-            default=None,
-        )
-        if latest is None:
-            return 0.0
-        if now < latest:
-            raise AlternativesError("alternative-clock-precedes-progress")
-        return max(
-            0.0,
-            state.profile.configuration.limits.inter_attempt_delay_seconds
-            - (now - latest).total_seconds(),
+        return family_pacing_delay(
+            runs,
+            now=now,
+            delay=state.profile.configuration.limits.inter_attempt_delay_seconds,
+            error=AlternativesError,
+            prefix="alternative",
         )
 
-    @staticmethod
-    def _remaining(run: _ChildEvidence | None, role: str, total: int) -> int:
-        if run is None:
-            return total
-        spent = sum(len(block.attempts) for block in run.blocks if block.plan.role == role)
-        if run.state.pending is not None and run.state.blocks[-1].plan.role == role:
-            spent += 1
-        return max(0, total - spent)
+    _remaining = staticmethod(remaining_attempts)
 
     def _capacity(
         self,
@@ -296,8 +272,8 @@ class FamilyAuthority:
         now: datetime,
         current_remaining: int,
     ) -> str | None:
-        if now.tzinfo is None or now.utcoffset() is None or now < state.started_at:
-            raise AlternativesError("alternative-clock-invalid")
+        """Compute capacity after bound-child validation establishes phase and clock."""
+
         config = state.profile.configuration
         holdout = config.original_samples + config.candidate_samples
         if state.phase in {"initial-calibration", "discovery"}:
@@ -307,42 +283,28 @@ class FamilyAuthority:
                 reserve += self._remaining(discovery, "calibration", 3)
             else:
                 reserve += current_remaining
-        elif state.phase in {"calibration", "review", "confirmation"}:
+        else:
             reserve = 0
             for child in state.members:
                 run = next((run for run in runs if run.child == child), None)
                 reserve += self._remaining(run, "calibration", 6)
                 reserve += self._remaining(run, "confirmation", holdout)
-        else:
-            return "alternative-family-terminal"
-        usage = [SampledRunStateFile._usage(run.state, (), run.blocks, now=now) for run in runs]
-        calls = sum(item.charged_provider_calls for item in usage)
-        pending = sum(item.pending_runner_seconds for item in usage)
-        if calls + reserve * self.cost.provider_calls > config.limits.max_provider_calls:
-            return "alternative-provider-call-budget"
-        pauses = 0.0
-        if reserve:
-            delay = config.limits.inter_attempt_delay_seconds
-            # A pending attempt has no completion time yet. Every later attempt
-            # still needs a complete pause after that unresolved completion.
-            pauses = (
-                reserve * delay
-                if any(run.state.pending is not None for run in runs)
-                else self._delay(state, runs, now) + (reserve - 1) * delay
-            )
-        duration = pending + reserve * self.cost.runner_seconds + pauses
-        if (
-            now - state.started_at
-        ).total_seconds() + duration > config.limits.max_wall_time_seconds:
-            return "alternative-wall-time-budget"
-        if state.phase == "confirmation":
-            if state.confirmation_opened_at is None:
-                raise AlternativesError("alternative-confirmation-manifest-invalid")
-            if (
-                now - state.confirmation_opened_at
-            ).total_seconds() + duration >= config.freshness_seconds:
-                return "alternative-confirmation-freshness"
-        return None
+        return family_capacity(
+            runs,
+            now=now,
+            started_at=state.started_at,
+            confirmation_opened_at=(
+                state.confirmation_opened_at if state.phase == "confirmation" else None
+            ),
+            freshness_seconds=config.freshness_seconds,
+            max_provider_calls=config.limits.max_provider_calls,
+            max_wall_time_seconds=config.limits.max_wall_time_seconds,
+            cost=self.cost,
+            reserve=reserve,
+            inter_attempt_delay_seconds=config.limits.inter_attempt_delay_seconds,
+            error=AlternativesError,
+            prefix="alternative",
+        )
 
     def admit(
         self,
@@ -370,36 +332,24 @@ class FamilyAuthority:
             None,
         )
         if member_index is not None:
-            for member in state.members[:member_index]:
-                earlier = next((run for run in runs if run.child == member), None)
-                if earlier is None:
-                    return "alternative-earlier-member-incomplete"
-                index = next(
-                    (
-                        index
-                        for index, block in enumerate(earlier.blocks)
-                        if block.plan.role == plan.role
-                    ),
-                    None,
-                )
-                if index is None or not (
-                    earlier.blocks[index].complete
-                    and earlier.blocks[index].eligible
-                    and earlier.state.blocks[index].archived
-                ):
-                    return "alternative-earlier-member-incomplete"
+            refusal = previous_members_refusal(
+                state.members,
+                runs,
+                member_index=member_index,
+                role=plan.role,
+                prefix="alternative",
+            )
+            if refusal is not None:
+                return refusal
         if plan.role == "confirmation":
-            if state.selected_at is None:
-                raise AlternativesError("alternative-selection-missing")
-            for run in runs:
-                if run.child.slot == "discovery":
-                    continue
-                final = state.confirmation_plans[state.members.index(run.child)]
-                expected = SampledFinalSelection(
-                    checkpoint_digest=state.selection_digest,
-                    selected_at=state.selected_at,
-                    plan=final,
-                )
-                if run.state.selection != expected:
-                    return "alternative-confirmation-not-ready"
+            refusal = final_selections_refusal(
+                state.members,
+                runs,
+                state.confirmation_plans,
+                selection_digest=state.selection_digest,
+                selected_at=cast(datetime, state.selected_at),
+                prefix="alternative",
+            )
+            if refusal is not None:
+                return refusal
         return self._capacity(state, runs, now=now, current_remaining=remaining_attempts)

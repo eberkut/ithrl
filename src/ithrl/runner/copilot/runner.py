@@ -297,11 +297,6 @@ class CopilotRunner:
                 RunnerErrorCode.CONTRACT,
                 "Copilot runner target differs from the resolved execution plan",
             )
-        if attempt.safety_policy.provider_transport != "allowed":
-            raise RunnerError(
-                RunnerErrorCode.SAFETY,
-                "Copilot provider transport is not allowed by the resolved policy",
-            )
 
 
 def _paths_overlap(left: Path, right: Path) -> bool:

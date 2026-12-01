@@ -47,7 +47,7 @@ ithrl = "ithrl.cli:app"
 
 [project.optional-dependencies]
 all = [
-    "ithrl[alternatives,compare,fuzz]",
+    "ithrl[alternatives,compare,fuzz,interaction]",
 ]
 alternatives = [
     "scipy>=1.18",
@@ -56,6 +56,9 @@ compare = [
     "scipy>=1.18",
 ]
 fuzz = [
+    "scipy>=1.18",
+]
+interaction = [
     "scipy>=1.18",
 ]
 
@@ -133,6 +136,7 @@ include = [
   "/docs/fuzzing.md",
   "/docs/comparison.md",
   "/docs/alternatives.md",
+  "/docs/interactions.md",
   "/docs/results.md",
   "/docs/index.md",
   "/docs/cli.md",

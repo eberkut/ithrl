@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import threading
 from dataclasses import asdict, dataclass, field
-from typing import TYPE_CHECKING, BinaryIO, TextIO, cast
+from typing import TYPE_CHECKING, BinaryIO, Never, TextIO, cast
 
 if TYPE_CHECKING or __package__:
     from ithrl.runner.codex.protocol_contracts import (
@@ -248,9 +248,7 @@ def _run_session(
         thread.get("serviceTier")
     )
 
-    history = request["history"]
-    if not isinstance(history, list):
-        raise CodexProtocolError("invalid-worker-request", "Codex worker request is invalid")
+    history = cast(list[object], request["history"])
     if history:
         transport.request(
             "thread/inject_items",
@@ -298,7 +296,6 @@ def _handle_server_message(
         )
     if "id" in message:
         _handle_server_request(transport, message, method, state)
-        return
     params = _require_object(message.get("params"), "notification")
     _validate_notification(method, params, state)
 
@@ -308,7 +305,7 @@ def _handle_server_request(
     message: dict[str, object],
     method: str,
     state: _SessionState,
-) -> None:
+) -> Never:
     request_id = message.get("id")
     if not isinstance(request_id, (int, str)) or isinstance(request_id, bool):
         raise CodexProtocolError("invalid-request", "Codex app-server sent an invalid request")
@@ -625,8 +622,6 @@ def _require_passive_item_type(item_type: str) -> None:
 
 
 def _completed_outcome(state: _SessionState) -> ProtocolOutcome:
-    if not state.turn_completed:
-        raise CodexProtocolError("missing-completion", "Codex turn has no terminal completion")
     final = [text for phase, text in state.final_messages.values() if phase == "final_answer"]
     if not final:
         final = [text for phase, text in state.final_messages.values() if phase is None]

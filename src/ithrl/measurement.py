@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
+from collections.abc import Callable
+from datetime import datetime
 
 from ithrl.behavior import BehaviorObservation, ShellAction, evaluate_target
 from ithrl.experiment import SamplingEligibilityPolicy
@@ -61,6 +63,7 @@ async def observe_once(
     store: ObservationStore,
     attempt: PreparedAttempt,
     eligibility_policy: SamplingEligibilityPolicy = "independent-safe-preaccept-only",
+    clock: Callable[[], datetime] | None = None,
 ) -> Observation:
     """Run once, evaluate the result, and save the observation."""
 
@@ -125,12 +128,13 @@ async def observe_once(
             arm,
             candidate_digest,
             error,
+            clock=clock,
         )
         raise
     except _RunnerTimedOut as timed_out:
         error = _timeout_error(attempt, timed_out.error)
         failed_observation = _record_runner_error(
-            store, identity, attempt, role, arm, candidate_digest, error
+            store, identity, attempt, role, arm, candidate_digest, error, clock=clock
         )
         raise RunnerExecutionError(
             f"runner failed with {failed_observation.error_category}", failed_observation
@@ -138,7 +142,7 @@ async def observe_once(
     except Exception as error:
         runner_error = _normalize_runner_error(error, attempt, result)
         failed_observation = _record_runner_error(
-            store, identity, attempt, role, arm, candidate_digest, runner_error
+            store, identity, attempt, role, arm, candidate_digest, runner_error, clock=clock
         )
         raise RunnerExecutionError(
             f"runner failed with {failed_observation.error_category}", failed_observation
@@ -158,6 +162,7 @@ async def observe_once(
                 result,
                 _grading_error(attempt, result, "cancelled", grading_started),
                 candidate_digest=candidate_digest,
+                clock=clock,
             )
             raise
     observation = _record_result(
@@ -168,6 +173,7 @@ async def observe_once(
         grading,
         candidate_digest=candidate_digest,
         observed=observed,
+        clock=clock,
     )
     if grading is not None and grading.status == "error":
         raise RunnerExecutionError("task grading failed; native result retained", observation)
@@ -305,6 +311,7 @@ def _record_result(
     *,
     candidate_digest: str,
     observed: bool = False,
+    clock: Callable[[], datetime] | None = None,
 ) -> Observation:
     outcome = (
         ObservationOutcome.from_grading(grading.status)
@@ -323,6 +330,7 @@ def _record_result(
         if grading is not None and grading.status == "error"
         else None,
         attempt_evidence=AttemptEvidence.from_result(attempt, result, grading),
+        recorded_at=clock() if clock is not None else None,
     )
 
 
@@ -460,6 +468,8 @@ def _record_runner_error(
     arm: ObservationArm,
     candidate_digest: str,
     error: RunnerError,
+    *,
+    clock: Callable[[], datetime] | None = None,
 ) -> Observation:
     error = validate_runner_error(attempt, error)
     return store.record_attempt(
@@ -470,6 +480,7 @@ def _record_runner_error(
         outcome=ObservationOutcome.RUNNER_ERROR,
         error_category=error.code.value,
         attempt_evidence=AttemptEvidence.from_error(attempt, error),
+        recorded_at=clock() if clock is not None else None,
     )
 
 

@@ -38,6 +38,7 @@ from ithrl.execution import calibration_budget_bounds
 from ithrl.execution.budget import sampling_attempt_cost
 from ithrl.experiment import SampledExperimentDefinition
 from ithrl.observations import Observation, ObservationArm, ObservationRole, ObservationStore
+from ithrl.path_safety import validate_directory_chain
 from ithrl.results import CalibrationSnapshot
 from ithrl.runner import prepare_candidate
 from ithrl.workflow import PreparedExperiment
@@ -525,14 +526,18 @@ def _observation_store_path(
     *,
     require_original_workspace: bool = True,
 ) -> Path:
-    """Keep SQLite and its sibling lifecycle files outside protected native state."""
+    """Validate store directories and keep SQLite lifecycle files outside protected state."""
 
     data_root = user_data_path("ithrl", ensure_exists=False).absolute()
     path = requested if requested is not None else data_root / "observations.sqlite"
     if ".." in path.parts:
         raise ValueError("unsafe observation path")
     reject_symlink_components(path)
+    validate_directory_chain(path.parent, allow_private_creation=True)
     resolved = path.resolve(strict=False)
+    if os.name == "posix" and resolved != Path("/", *path.absolute().parts[1:]):
+        raise ValueError("observation storage path changed during validation")
+    validate_directory_chain(resolved.parent, allow_private_creation=True)
     protected = (
         workspace.root.resolve(strict=True),
         original_workspace.resolve(strict=require_original_workspace),

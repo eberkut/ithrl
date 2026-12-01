@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import gc
+import weakref
 from pathlib import Path
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 
 import ithrl.execution as execution_module
 from ithrl.behavior import ShellActionTarget
@@ -335,6 +337,111 @@ def test_inspection_metadata_binds_private_plan_and_readable_declarations(tmp_pa
     )
     assert changed.digest != plan.digest
     assert metadata.model_copy(update={"reconstruction_method": "altered-v1"}).digest != plan.digest
+    copied = plan.model_copy(
+        update={
+            "capability": plan.capability.model_copy(
+                update={"supported_targets": list(plan.capability.supported_targets)}
+            )
+        }
+    )
+    with pytest.warns(UserWarning, match="PydanticSerializationUnexpectedValue"):
+        assert copied.digest == plan.digest
+
+
+@pytest.mark.parametrize(
+    ("contract", "changes"),
+    [
+        (CapabilityProfile.deterministic_fake(), {"runner_version": "2"}),
+        (
+            SafetyPolicy(
+                provider_transport="allowed",
+                allowed_provider="fixture",
+                allowed_endpoint="https://example.invalid/first",
+            ),
+            {"allowed_endpoint": "https://example.invalid/second"},
+        ),
+        (ResourceLimits(), {"max_wall_time_seconds": 31}),
+    ],
+)
+def test_execution_identities_follow_values_across_hydration_and_copy(
+    contract: CapabilityProfile | SafetyPolicy | ResourceLimits, changes: dict[str, Any]
+) -> None:
+    original = contract.digest
+    hydrated = type(contract).model_validate_json(contract.model_dump_json())
+    assert hydrated.digest == original
+    changed = hydrated.model_copy(update=changes)
+    assert changed.digest == content_digest(changed.model_dump(mode="json"))
+    assert changed.digest != original
+    assert contract.digest == original
+
+
+def test_execution_identity_distinguishes_unvalidated_equal_python_values() -> None:
+    limits = ResourceLimits(max_provider_calls=1)
+    original = limits.digest
+    changed = limits.model_copy(update={"max_provider_calls": 1.0})
+    assert changed == limits
+    assert hash(changed) == hash(limits)
+    with pytest.warns(UserWarning, match="PydanticSerializationUnexpectedValue"):
+        assert changed.digest != original
+
+
+def test_mutable_execution_subtype_digests_follow_its_current_values(tmp_path: Path) -> None:
+    from ithrl.workflow import prepare_experiment
+
+    class ExtendedLimits(ResourceLimits):
+        annotations: dict[str, int]
+
+    limits = ExtendedLimits(annotations={"fixture": 1})
+    plan = prepare_experiment(_evidence(tmp_path), resource_limits=limits).execution_plan
+    original = limits.digest
+    assert original == content_digest(limits.model_dump(mode="json"))
+    assert plan.inspection_metadata.plan_content_digest == content_digest(
+        plan.model_dump(mode="json")
+    )
+    limits.annotations["fixture"] = 2
+    assert limits.digest == content_digest(limits.model_dump(mode="json"))
+    assert limits.digest != original
+
+
+def test_large_execution_identities_do_not_enter_the_retained_working_set(tmp_path: Path) -> None:
+    from ithrl.execution.contracts import _cached_contract_digest, _inspection_metadata
+    from ithrl.workflow import prepare_experiment
+
+    capability = CapabilityProfile.model_validate(
+        {
+            **CapabilityProfile.deterministic_fake().model_dump(),
+            "deviations": tuple(f"{index}:" + "x" * 500 for index in range(100)),
+        }
+    )
+    plan = prepare_experiment(_evidence(tmp_path)).execution_plan.model_copy(
+        update={"capability": capability}
+    )
+    digest_cache = _cached_contract_digest.cache_info()
+    assert capability.digest == content_digest(capability.model_dump(mode="json"))
+    assert _cached_contract_digest.cache_info() == digest_cache
+    metadata_cache = _inspection_metadata.cache_info()
+    assert plan.inspection_metadata.plan_content_digest == content_digest(
+        plan.model_dump(mode="json")
+    )
+    assert _inspection_metadata.cache_info() == metadata_cache
+
+
+def test_execution_caches_do_not_retain_hidden_subtype_data(tmp_path: Path) -> None:
+    from ithrl.workflow import prepare_experiment
+
+    class ExtendedLimits(ResourceLimits):
+        private_payload: str = Field(exclude=True, repr=False)
+
+    def compute() -> weakref.ReferenceType[ExtendedLimits]:
+        limits = ExtendedLimits(private_payload="PRIVATE" * 10_000)
+        plan = prepare_experiment(_evidence(tmp_path), resource_limits=limits).execution_plan
+        assert "PRIVATE" not in plan.model_dump_json()
+        assert plan.digest == plan.inspection_metadata.digest
+        return weakref.ref(limits)
+
+    reference = compute()
+    gc.collect()
+    assert reference() is None
 
 
 def test_policy_declarations_do_not_retain_private_destination() -> None:

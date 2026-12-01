@@ -31,6 +31,8 @@ from ithrl.cli.cost import cost as cost_command
 from ithrl.cli.extract import ExtractionSelectionError, create_case_report
 from ithrl.cli.fuzz import fuzz as fuzz_command
 from ithrl.cli.inspect import app as inspect_app
+from ithrl.cli.interactions import app as interaction_app
+from ithrl.cli.interactions import prepare_interaction as prepare_interaction_command
 from ithrl.cli.output import (
     CommandOutput,
     ExitCode,
@@ -90,7 +92,9 @@ app.command()(compare_command)
 app.command()(cost_command)
 preparation_app.command("compare")(prepare_compare_command)
 preparation_app.command("alternatives")(prepare_alternatives_command)
+preparation_app.command("interaction")(prepare_interaction_command)
 app.add_typer(alternatives_app, name="alternatives")
+app.add_typer(interaction_app, name="interaction")
 app.add_typer(inspect_app, name="inspect")
 app.add_typer(preparation_app, name="prepare")
 

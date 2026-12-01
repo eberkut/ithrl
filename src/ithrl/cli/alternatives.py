@@ -9,7 +9,7 @@ import os
 import re
 import tomllib
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Never
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Never, cast
 
 import typer
 from pydantic import ValidationError
@@ -32,6 +32,11 @@ from ithrl.case.filesystem import reject_symlink_components
 from ithrl.cli.comparison_output import safe_display_identifier
 from ithrl.cli.comparison_preparation import _publish_bundle, _verified_workspace
 from ithrl.cli.comparison_session import ComparisonProfile
+from ithrl.cli.family_runtime import (
+    family_store_path,
+    prepare_family_runtime,
+    validated_family_store,
+)
 from ithrl.cli.output import (
     ExitCode,
     JsonAwareGroup,
@@ -41,13 +46,12 @@ from ithrl.cli.output import (
     fail,
     print_plain,
 )
-from ithrl.cli.paths import observation_storage_paths, reserved_native_paths
+from ithrl.cli.paths import reserved_native_paths
 from ithrl.comparison.results import validate_comparison_source
 from ithrl.context import content_digest
 from ithrl.experiment import NativeRunnerConfig, parse_experiment_toml
 from ithrl.mutation import ContextSelection
 from ithrl.observations import ObservationStoreRecoveryRequiredError
-from ithrl.path_safety import validate_directory_chain
 from ithrl.preparation import NativePreparationReceipt, PreparationError
 
 if TYPE_CHECKING:
@@ -283,10 +287,8 @@ def prepare_alternatives(
             exact_experiment, plan = source.experiment, source.execution_plan
             original_workspace = source.original_workspace
         else:
-            if preflight is None or experiment is None:
-                raise AlternativesError("alternatives-execution-input-required")
-            receipt = NativePreparationReceipt.from_json(capture(preflight))
-            exact_experiment = parse_experiment_toml(capture(experiment))
+            receipt = NativePreparationReceipt.from_json(capture(cast(Path, preflight)))
+            exact_experiment = parse_experiment_toml(capture(cast(Path, experiment)))
             if (
                 content_digest(exact_experiment.oracle.model_dump(mode="json"))
                 != receipt.oracle_digest
@@ -360,80 +362,27 @@ def prepare_alternatives(
 def _prepare_runtime(
     profile: AlternativesProfile, *, acknowledged: bool
 ) -> tuple[CaseEvidence, PreparedExperiment]:
-    from ithrl.cli.native import native_selection
-    from ithrl.workflow import prepare_experiment
-
-    workspace = CaseWorkspace.open(profile.case_path)
-    evidence = workspace.load()
-    validate_alternatives_profile(evidence, profile)
-    arguments: dict[str, Any] = {}
-    if isinstance(profile.experiment.runner, NativeRunnerConfig):
-        if not acknowledged:
-            raise AlternativesError("alternatives-execution-acknowledgment-required")
-        selected = native_selection(
-            workspace,
-            evidence,
-            original_workspace=profile.original_workspace,
-            experiment=profile.experiment,
-            max_provider_calls_per_attempt=profile.execution_plan.resource_limits.max_provider_calls,
-            attempt_timeout_seconds=profile.configuration.limits.attempt_timeout_seconds,
-            max_input_tokens=profile.execution_plan.resource_limits.max_input_tokens,
-        )
-        if selected.experiment != profile.experiment:
-            raise AlternativesError("alternatives-current-profile-mismatch")
-        arguments = {
-            "registry": selected.registry,
-            "safety_policy": selected.safety_policy,
-            "resource_limits": selected.resource_limits,
-        }
-    else:
-        arguments = {
-            "safety_policy": profile.execution_plan.safety_policy,
-            "resource_limits": profile.execution_plan.resource_limits,
-        }
-    prepared = prepare_experiment(
-        evidence, experiment=profile.experiment, require_observed_match=False, **arguments
+    return prepare_family_runtime(
+        profile,
+        acknowledged=acknowledged,
+        validate_profile=validate_alternatives_profile,
+        error=AlternativesError,
+        prefix="alternatives",
     )
-    if prepared.execution_plan != profile.execution_plan:
-        raise AlternativesError("alternatives-current-profile-mismatch")
-    return evidence, prepared
 
 
 def _store_path(
     profile: AlternativesProfile, requested: Path | None, *, protected: tuple[Path, ...] = ()
 ) -> Path:
-    """Validate SQLite and every lifecycle sibling before opening any database."""
-    from ithrl.cli.sampled import _observation_store_path
-
-    path = _observation_store_path(
-        CaseWorkspace.open(profile.case_path),
-        profile.original_workspace or profile.case_path,
-        requested,
-        require_original_workspace=False,
+    return family_store_path(
+        profile, requested, protected=protected, error=AlternativesError, prefix="alternatives"
     )
-    validate_directory_chain(path.parent)
-    for entry in observation_storage_paths(path):
-        if any(
-            entry == root.absolute()
-            or root.absolute() in entry.parents
-            or entry in root.absolute().parents
-            for root in protected
-        ):
-            raise AlternativesError("alternatives-observation-store-overlap")
-    return path
 
 
 def _validated_store(path: Path, *, require_existing: bool) -> ObservationStore:
-    """Refuse missing continuation stores and validate existing inputs without writes."""
-    from ithrl.observations import ObservationStore
-
-    existing = os.path.lexists(path)
-    if not existing and require_existing:
-        raise AlternativesError("alternatives-observation-store-missing")
-    store = ObservationStore(path)
-    if existing:
-        store.validate_existing()
-    return store
+    return validated_family_store(
+        path, require_existing=require_existing, error=AlternativesError, prefix="alternatives"
+    )
 
 
 def _result_exit_code(report: dict[str, Any]) -> ExitCode:
@@ -544,8 +493,33 @@ def _execute(
             result = snapshot_alternatives(state_file, store)
         except Exception:
             _recovery_refusal(state_file, output_format, exit_code=exit_code)
+    try:
+        report = alternatives_report(result)
+    except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:
+        if error_code is None:
+            exit_code = (
+                ExitCode.CANCELLED
+                if isinstance(error, (KeyboardInterrupt, asyncio.CancelledError))
+                else ExitCode.INTERNAL
+            )
+            error_code = "alternatives-report-unavailable"
+        try:
+            from ithrl.families.results import family_usage
+
+            report = {
+                "schema_version": 1,
+                "kind": "alternatives-error",
+                "run_id": result.state.run_id,
+                "phase": result.state.phase,
+                "provider_call_accounting": "durable",
+                "usage": family_usage(result.runs, result.blocks, now=result.recorded_at),
+                "pending_dispatches": sum(run.pending is not None for run in result.runs),
+                "message": "Execution evidence was saved; result interpretation is unavailable. Inspect the private run before further execution.",
+            }
+        except Exception:
+            _recovery_refusal(state_file, output_format, exit_code=exit_code)
     _finish(
-        alternatives_report(result),
+        report,
         output_format,
         exit_code=exit_code if error_code is not None else None,
         error_code=error_code,
@@ -806,8 +780,6 @@ def inspect_alternatives(
         if directory and run != saved.state.profile.case_path / ".runs" / saved.state.run_id:
             raise AlternativesError("alternatives-canonical-run-required")
         _render(alternatives_report(saved, member=member), output_format)
-    except typer.Exit:
-        raise
     except ImportError:
         fail(
             "Alternative inspection requires ithrl[alternatives].",
