@@ -35,7 +35,7 @@ def family(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> tuple[ComparisonFixture, InteractionEvidence, InteractionEvidence]:
     fixture, _, state = campaign(
-        tmp_path_factory.mktemp("interaction-results"), samples=20, freshness_seconds=500
+        tmp_path_factory.mktemp("interaction-results"), samples=13, freshness_seconds=500
     )
     review = run(fixture, state)
     complete = run(fixture, state, "confirm")
@@ -122,7 +122,7 @@ def test_real_family_round_trip_is_private_and_offline(
     assert tuple(cell["cell"] for cell in report["cells"]) == ("11", "10", "01", "00")
     assert {
         cell["cell"]: cell["counts"]["confirmation"]["matches"] for cell in report["cells"]
-    } == {"11": 20, "10": 0, "01": 0, "00": 0}
+    } == {"11": 13, "10": 0, "01": 0, "00": 0}
     assert {cell["cell"]: cell["counts"]["calibration"]["matches"] for cell in report["cells"]} == {
         "11": 3,
         "10": 0,

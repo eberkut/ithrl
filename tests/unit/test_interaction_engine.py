@@ -199,7 +199,8 @@ def test_calibration_accepts_three_eligible_observations_per_cell_regardless_of_
 def test_reviewed_complete_fresh_family_confirms_the_prespecified_direction(
     tmp_path: Path, pattern: Literal["joint", "redundancy"], estimate: float
 ) -> None:
-    fixture, profile, state = campaign(tmp_path, pattern=pattern, samples=20)
+    # Thirteen per cell confirms this deterministic contrast at the fixed 0.1 threshold.
+    fixture, profile, state = campaign(tmp_path, pattern=pattern, samples=13)
     assert run(fixture, state).state.phase == "review"
     before = len(fixture.runner.attempts)
     resumed = run(fixture, InteractionStateFile.open(state.path.parent), "resume")
@@ -211,16 +212,16 @@ def test_reviewed_complete_fresh_family_confirms_the_prespecified_direction(
     assert completed.confirmation().confirmed is True
     assert completed.confirmation().estimate == estimate
     # Analytic all/zero-success Clopper-Pearson endpoints, independent of SciPy.
-    assert completed.confirmation().lower_bound == pytest.approx(3 * (0.05 / 4) ** (1 / 20) - 2)
-    assert len(fixture.runner.attempts) == 92
-    assert len({attempt.attempt_id for attempt in fixture.runner.attempts}) == 92
-    assert sum(attempt.phase == "confirmation" for attempt in fixture.runner.attempts) == 80
+    assert completed.confirmation().lower_bound == pytest.approx(3 * (0.05 / 4) ** (1 / 13) - 2)
+    assert len(fixture.runner.attempts) == 64
+    assert len({attempt.attempt_id for attempt in fixture.runner.attempts}) == 64
+    assert sum(attempt.phase == "confirmation" for attempt in fixture.runner.attempts) == 52
     finals = [block for block in completed.blocks if block.plan.role == "confirmation"]
     assert tuple(
         counts.valid
         for block in finals
         for counts in (block.original_counts, block.candidate_counts)
-    ) == (20, 20, 20, 20)
+    ) == (13, 13, 13, 13)
     final_ids = {item.observation.observation_id for block in finals for item in block.attempts}
     calibration_ids = {
         item.observation.observation_id
