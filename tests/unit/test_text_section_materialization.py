@@ -366,6 +366,15 @@ def test_all_sections_removed_keeps_empty_text_field_and_other_blocks(tmp_path: 
     assert actual == expected
 
 
+def test_section_removal_refuses_a_removed_parent_without_changing_evidence(tmp_path: Path) -> None:
+    evidence = _evidence(tmp_path)
+    edit = _edit(evidence)
+    before = evidence.request, evidence.digest
+    with pytest.raises(MutationError, match="whole-record dependency closure"):
+        evidence.materialize((edit.context_id,), mutation=TextMutation(edits=(edit,)))
+    assert (evidence.request, evidence.digest) == before
+
+
 @pytest.mark.parametrize("descendant", [False, True])
 @pytest.mark.parametrize("dependent", [False, True])
 def test_combined_removal_protects_fixed_input_despite_permissive_graph_flags(

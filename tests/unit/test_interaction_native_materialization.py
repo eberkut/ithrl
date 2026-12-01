@@ -284,7 +284,11 @@ def test_native_four_cell_materialization_changes_only_declared_components(
     attempts = _attempts(prepared, profile, evidence)
     admission = prepare_interaction(evidence, prepared, profile)
     assert admission.budget.maximum_attempts == 40
-    assert len({runner.candidate_materialization_digest(attempt) for attempt in attempts}) == 4
+    expected_digests = tuple(
+        runner.candidate_materialization_digest(attempt) for attempt in attempts
+    )
+    assert admission.materialization_digests == expected_digests
+    assert len(set(expected_digests)) == 4
     for attempt in attempts:
         runner.validate_candidate(attempt)
         assert attempt.execution_plan == prepared.execution_plan

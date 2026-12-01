@@ -16,6 +16,7 @@ from ithrl.families.collection import make_confirmation_plan
 from ithrl.families.contracts import Contract
 from ithrl.families.results import (
     family_block_eligible,
+    family_usage,
     validate_collection_order,
     validate_family_extension,
     validate_family_observations,
@@ -31,7 +32,7 @@ from ithrl.interactions.contracts import (
 from ithrl.interactions.inference import InteractionConfirmation, confirm_interaction
 from ithrl.interactions.storage import initial_child_state
 from ithrl.observations import SamplingBlockEvidence
-from ithrl.run_state import SampledFinalSelection, SampledRunState, SampledRunStateFile
+from ithrl.run_state import SampledFinalSelection, SampledRunState
 from ithrl.statistics import BinomialSample
 
 
@@ -51,7 +52,10 @@ class InteractionEvidence(Contract):
     def aware_time(cls, value: datetime) -> datetime:
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError("interaction evidence time requires an offset")
-        return value.astimezone(UTC)
+        try:
+            return value.astimezone(UTC)
+        except OverflowError:
+            raise ValueError("interaction evidence time cannot be represented in UTC") from None
 
     @model_validator(mode="after")
     def validate_evidence(self) -> InteractionEvidence:
@@ -119,8 +123,6 @@ class InteractionEvidence(Contract):
                     )
                     if plan.block_id != "calibration-" + child.slot or plan.schedule_seed != seed:
                         raise ValueError("interaction calibration differs from its fixed schedule")
-                elif plan not in state.confirmation_plans:
-                    raise ValueError("interaction confirmation lacks a frozen parent plan")
                 block = block_map[plan.block_id]
                 previous_time = (
                     block.attempts[-1].observation.recorded_at if block.attempts else plan.frozen_at
@@ -190,7 +192,11 @@ class InteractionEvidence(Contract):
         )
 
     def validate_for_case(self, evidence: CaseEvidence) -> None:
-        """Re-derive all four contexts and fixed background without a runner or SQLite."""
+        """Validate source binding and re-derive exact-request hashes without execution.
+
+        Native materialization hashes remain recorded values; offline source validation
+        cannot establish what an unqualified native runner would deliver.
+        """
         from ithrl.interactions.preparation import validate_interaction_profile
 
         validate_interaction_profile(evidence, self.state.profile)
@@ -260,31 +266,7 @@ def interaction_report(
         raise ValueError("cell must identify 11, 10, 01 or 00")
     state, config = evidence.state, evidence.state.profile.configuration
     verdict = evidence.confirmation()
-    usage = [
-        SampledRunStateFile._usage(
-            run,
-            (),
-            tuple(
-                block for block in evidence.blocks if block.plan.procedure == run.family_collection
-            ),
-            now=evidence.recorded_at,
-        )
-        for run in evidence.runs
-    ]
-    totals = {
-        key: sum(getattr(item, key) for item in usage)
-        for key in (
-            "actual_provider_calls",
-            "possible_provider_calls",
-            "pending_provider_calls",
-            "charged_provider_calls",
-            "known_tokens",
-            "unknown_token_attempts",
-            "unknown_provider_attempts",
-            "pending_runner_seconds",
-            "unknown_runner_attempts",
-        )
-    }
+    totals = family_usage(evidence.runs, evidence.blocks, now=evidence.recorded_at)
     cells = []
     for index, name in enumerate(CELL_NAMES):
         if cell is not None and name != cell:
@@ -303,6 +285,9 @@ def interaction_report(
                 "materialization_digest": child.reference_materialization_digest
                 if index % 2 == 0
                 else child.materialization_digest,
+                "materialization_digest_status": "recorded-unverified"
+                if state.profile.execution_plan.candidate_materialization == "source-backed"
+                else "recorded",
                 "retained_count": len(candidate.retained_context_ids),
                 "removed_count": len(candidate.removed_context_ids),
                 "counts": counts,
@@ -316,6 +301,8 @@ def interaction_report(
         "refusal": state.refusal,
         "estimand": "J=p11-p10-p01+p00",
         "scale": "probability",
+        "common_omissions": len(config.common_removed_context_ids),
+        "background_edit": "paragraph-removal" if config.background.edits else "none",
         "direction": config.direction,
         "threshold": config.threshold,
         "alpha": config.alpha,

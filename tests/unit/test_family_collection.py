@@ -55,6 +55,53 @@ def _procedure(
     )
 
 
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("absent-arm", "absent family arm"),
+        ("slot", "slot differs from its run mode"),
+        ("background-binding", "preserve its frozen background"),
+        ("calibration", "fixed three-observation arms"),
+        ("search", "three observations in each arm"),
+        ("confirmation", "no replacement attempts"),
+        ("background-kind", "one frozen paragraph removal"),
+    ],
+)
+def test_family_policy_refuses_incoherent_collection_targets(change: str, message: str) -> None:
+    from ithrl.mutation import TextAppend, TextMutation
+
+    payload = _procedure().model_dump()
+    append = TextMutation(
+        edits=(
+            TextAppend(
+                context_id="prior",
+                content_index=0,
+                original_text_digest="a" * 64,
+                text="extra",
+            ),
+        )
+    )
+    if change == "absent-arm":
+        payload["calibration"]["candidate"]["max_attempts"] = 1
+    elif change == "slot":
+        payload["slot"] = "member-1"
+    elif change == "background-binding":
+        payload.update(
+            mode="member",
+            slot="cells-1",
+            cell_pair=("11", "10"),
+            reference=ContextSelection(mutation=append).model_dump(),
+        )
+    elif change == "background-kind":
+        payload["background"] = append.model_dump()
+    elif change == "confirmation":
+        payload["confirmation"]["original"]["max_attempts"] = 2
+    else:
+        payload[change]["original"] = {"required_valid": 2, "max_attempts": 2}
+    with pytest.raises(ValueError, match=message):
+        SampledFamilyCollectionPlan.model_validate(payload)
+
+
 class ParentAuthority:
     """A trusted test parent checks its owned child before admitting any work."""
 

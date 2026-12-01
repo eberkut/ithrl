@@ -247,7 +247,8 @@ class _Campaign:
         )
         if not result.complete and result.stop_reason is not None:
             self.update(refusal=collection_refusal(result.stop_reason))
-        self.snapshot()
+        if not result.already_archived:
+            self.snapshot()
         return result
 
     async def calibrate(self) -> None:

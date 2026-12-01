@@ -33,13 +33,14 @@ from ithrl.families.collection import make_confirmation_plan
 from ithrl.families.results import (
     block_matches_model,
     family_block_eligible,
+    family_usage,
     validate_collection_order,
     validate_family_extension,
     validate_family_observations,
     write_family_snapshot,
 )
 from ithrl.observations import ObservationIdentity, SamplingBlockEvidence
-from ithrl.run_state import SampledRunState, SampledRunStateFile, SamplingBlockProgress
+from ithrl.run_state import SampledRunState, SamplingBlockProgress
 from ithrl.runner import Candidate, prepare_candidate
 from ithrl.statistics import BinomialSample
 from ithrl.text_sections import TextSectionRemoval
@@ -606,22 +607,8 @@ def alternatives_report(
         type(member) is not int or not 1 <= member <= len(evidence.state.members)
     ):
         raise ValueError("member must identify a selected slot")
-    totals = {
-        "actual_provider_calls": 0,
-        "possible_provider_calls": 0,
-        "pending_provider_calls": 0,
-        "charged_provider_calls": 0,
-        "known_tokens": 0,
-        "unknown_token_attempts": 0,
-        "unknown_provider_attempts": 0,
-    }
+    totals = family_usage(evidence.runs, evidence.blocks, now=evidence.recorded_at)
     block_map = {block.plan.block_id: block for block in evidence.blocks}
-    for run in evidence.runs:
-        usage = SampledRunStateFile._usage(
-            run, (), tuple(block_map[p.plan.block_id] for p in run.blocks), now=evidence.recorded_at
-        )
-        for key in totals:
-            totals[key] += getattr(usage, key)
     members = []
     for index, child in enumerate(evidence.state.members, 1):
         if member is not None and index != member:

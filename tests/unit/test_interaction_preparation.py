@@ -284,7 +284,13 @@ def test_profile_json_is_strict_before_typed_parsing(
         else source[:-1] + ',"unknown":' + "[" * 130 + "0" + "]" * 130 + "}"
     )
     destination = tmp_path / "profile.json"
-    atomic_write(destination, source)
+    from ithrl.interactions.storage import read_private_json
+
+    atomic_write(destination, profile[2].model_dump_json())
+    assert json.loads(read_private_json(destination)) == profile[2].model_dump(mode="json")
+    destination.write_text(source)
+    with pytest.raises(ValueError, match="family-input-invalid"):
+        read_private_json(destination)
     with pytest.raises(InteractionError, match="interaction-profile-invalid"):
         load_interaction_profile(destination)
 

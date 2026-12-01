@@ -6,10 +6,12 @@ import stat
 import time
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 import ithrl.runner.copilot.runner as copilot_runner_module
+from ithrl.behavior import ShellActionTarget
 from ithrl.case import CaseEvidence, CaseWorkspace
 from ithrl.context import content_digest
 from ithrl.execution import (
@@ -34,7 +36,7 @@ from ithrl.runner.copilot import (
     CopilotRuntime,
     DetectedCopilotCapability,
 )
-from ithrl.runner.copilot.isolation import program_digest
+from ithrl.runner.copilot.isolation import CopilotIsolationError, program_digest
 from ithrl.runner.copilot.materialize import (
     CopilotMaterializationError,
     CopilotMaterializationErrorCode,
@@ -47,6 +49,7 @@ from ithrl.runner.copilot.policy import (
 from ithrl.runner.copilot.protocol import CopilotProtocolOutcome
 from ithrl.runner.evidence import AttemptEvidence
 from ithrl.runner.runtime import ProtectedPath, RuntimeReport
+from ithrl.runner.runtime.contracts import ProcessExecution
 from native_support.copilot import (
     _FAKE_COPILOT,
     _FAKE_COPILOT_WORKER,
@@ -231,6 +234,107 @@ def test_missing_requested_model_is_refused_before_dispatch(tmp_path: Path) -> N
     with pytest.raises(RunnerError) as refused:
         asyncio.run(runner.run(attempt))
     assert refused.value.code is RunnerErrorCode.CONTRACT
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("failure", ["materialization", "isolation", "missing-output"])
+def test_runner_classifies_preparation_and_missing_output_without_native_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    source, workspace, evidence = _case(tmp_path, "final-response")
+    runner, marker = _runner(tmp_path, source, workspace, target="final-response")
+    attempt = _attempt(evidence, runner)
+    report = RuntimeReport(
+        elapsed_milliseconds=0,
+        native_output_bytes=0,
+        disposable_state_bytes=0,
+        residual_disposable_state_bytes=0,
+        disposable_state_entries=0,
+        residual_disposable_state_entries=0,
+        process_outcome="exited",
+        forced_termination=False,
+        stdout_stop_matched=False,
+        cleanup_outcome="verified",
+        source_store_effect="unchanged",
+        original_workspace_effect="unchanged",
+    )
+    execute = AsyncMock(
+        return_value=ProcessExecution(returncode=0, native_output=None, report=report)
+    )
+    monkeypatch.setattr(copilot_runner_module, "run_isolated_process", execute)
+    if failure == "materialization":
+        monkeypatch.setattr(
+            copilot_runner_module,
+            "materialize_copilot_attempt",
+            Mock(
+                side_effect=CopilotMaterializationError(
+                    CopilotMaterializationErrorCode.UNSUPPORTED_CONTEXT, "fixture refusal"
+                )
+            ),
+        )
+    elif failure == "isolation":
+        execute.side_effect = CopilotIsolationError("fixture isolation refusal")
+    with pytest.raises(RunnerError) as caught:
+        asyncio.run(runner.run(attempt))
+    error = caught.value
+    assert error.code is (
+        RunnerErrorCode.CONTRACT if failure == "missing-output" else RunnerErrorCode.PREPARATION
+    )
+    assert error.provider_acceptance_state is (
+        ProviderAcceptanceState.UNKNOWN
+        if failure == "missing-output"
+        else ProviderAcceptanceState.NOT_STARTED
+    )
+    if failure == "materialization":
+        execute.assert_not_awaited()
+    else:
+        execute.assert_awaited_once()
+    assert not marker.exists()
+    assert not (tmp_path / "attempts").exists()
+    assert list((tmp_path / "output").iterdir()) == []
+
+
+@pytest.mark.parametrize("mismatch", ["fingerprint", "target"])
+def test_runner_refuses_a_foreign_resolved_plan_before_materialization(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mismatch: str
+) -> None:
+    source, workspace, evidence = _case(tmp_path, "final-response")
+    runner, marker = _runner(tmp_path, source, workspace, target="final-response")
+    original = _attempt(evidence, runner)
+    target = ShellActionTarget(command_equals="pwd") if mismatch == "target" else original.target
+    payload = original.execution_plan.model_dump()
+    payload["target_digest"] = target.digest
+    if mismatch == "fingerprint":
+        payload["runner_fingerprint"] = "foreign-runner"
+    plan = ResolvedExecutionPlan.model_validate(payload)
+    attempt = replace(
+        original, target=target, execution_plan=plan, candidate=prepare_candidate(evidence, plan)
+    )
+    materialize = Mock(side_effect=AssertionError("invalid plan must not materialize"))
+    monkeypatch.setattr(copilot_runner_module, "materialize_copilot_attempt", materialize)
+    with pytest.raises(RunnerError) as caught:
+        asyncio.run(runner.run(attempt))
+    assert caught.value.code is RunnerErrorCode.CONTRACT
+    materialize.assert_not_called()
+    assert not marker.exists()
+
+
+def test_capability_refuses_multiple_supported_targets() -> None:
+    profile = _capability("final-response")
+    values = profile.model_dump()
+    values["supported_targets"] = ("final-response", "shell-action")
+    with pytest.raises(ValueError, match="must select one supported target"):
+        copilot_runner_module._validate_capability(type(profile).model_validate(values))
+
+
+def test_required_provider_transport_is_enforced_by_the_resolved_plan(tmp_path: Path) -> None:
+    source, workspace, evidence = _case(tmp_path, "final-response")
+    runner, marker = _runner(tmp_path, source, workspace, target="final-response")
+    attempt = _attempt(evidence, runner)
+    values = attempt.execution_plan.model_dump()
+    values["safety_policy"] = SafetyPolicy().model_dump()
+    with pytest.raises(ValueError, match="required provider transport is forbidden"):
+        ResolvedExecutionPlan.model_validate(values)
     assert not marker.exists()
 
 

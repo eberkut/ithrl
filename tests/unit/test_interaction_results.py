@@ -8,7 +8,7 @@ import os
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -130,6 +130,9 @@ def test_real_family_round_trip_is_private_and_offline(
         "00": 0,
     }
     assert report["usage"]["charged_provider_calls"] == 0
+    assert report["common_omissions"] == 0
+    assert report["background_edit"] == "none"
+    assert {item["materialization_digest_status"] for item in report["cells"]} == {"recorded"}
     rendered = json.dumps(report)
     assert str(complete.state.profile.case_path) not in rendered
     assert json.dumps(fixture.evidence.request) not in rendered
@@ -151,6 +154,40 @@ def test_source_bound_loading_refuses_different_immutable_evidence(
     path = _saved(tmp_path / "private" / "result.json", family[2])
     with pytest.raises(ValueError, match=r"^cannot load private interaction evidence$"):
         load_interaction_result(path, other)
+
+
+@pytest.mark.parametrize("harness", ["codex", "copilot"])
+def test_source_assisted_inspection_accepts_logical_evidence_without_native_execution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, harness: Literal["codex", "copilot"]
+) -> None:
+    from ithrl.interactions.engine import create_interaction_run, snapshot_interaction
+    from unit.test_interaction_native_materialization import _setup
+
+    runner, prepared, profile, evidence, *_ = _setup(tmp_path, harness)
+    assert not evidence.has_request
+
+    def forbidden(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("source-assisted inspection attempted native execution")
+
+    monkeypatch.setattr(runner, "run", forbidden)
+    store = ObservationStore(tmp_path / "observations.sqlite")
+    store.initialize()
+    parent = create_interaction_run(
+        case_path=profile.case_path,
+        evidence=evidence,
+        prepared=prepared,
+        profile=profile,
+        store=store,
+    )
+    saved = snapshot_interaction(parent, store)
+    payload = saved.model_dump(mode="json")
+    payload["state"]["members"][0]["materialization_digest"] = "f" * 64
+    saved = _validate(payload)
+    saved.validate_for_case(evidence)
+    assert {
+        cell["materialization_digest_status"] for cell in interaction_report(saved)["cells"]
+    } == {"recorded-unverified"}
+    assert saved.confirmation().confirmed is None
 
 
 @pytest.mark.parametrize("cell", ["11", "10", "01", "00"])
@@ -230,6 +267,14 @@ def test_one_decisive_child_cannot_supply_a_partial_family_claim(
         ("review", "review differs from its recorded calibration"),
         ("selection", "child selection lacks frozen parent authority"),
         ("manifest", "final plan differs from its frozen cell pair"),
+        ("naive-time", "time requires an offset"),
+        ("utc-underflow", "cannot be represented in UTC"),
+        ("utc-overflow", "cannot be represented in UTC"),
+        ("missing-child", "requires every calibrated child"),
+        ("last-calibration-unarchived", "progression requires complete eligible calibration"),
+        ("late-calibration", "confirmation precedes its calibration"),
+        ("calibration-schedule", "calibration differs from its fixed schedule"),
+        ("block-intent", "block differs from its cell-pair intent"),
     ],
 )
 def test_offline_loader_rejects_conflicting_authority_and_observation_identities(
@@ -273,6 +318,44 @@ def test_offline_loader_rejects_conflicting_authority_and_observation_identities
         payload["state"]["calibration_review_digest"] = "f" * 64
     elif tamper == "selection":
         payload["runs"][0]["selection"]["checkpoint_digest"] = "f" * 64
+    elif tamper == "naive-time":
+        payload["recorded_at"] = family[2].recorded_at.replace(tzinfo=None).isoformat()
+    elif tamper in {"utc-underflow", "utc-overflow"}:
+        payload["recorded_at"] = (
+            "0001-01-01T00:00:00+01:00"
+            if tamper == "utc-underflow"
+            else "9999-12-31T23:59:59-01:00"
+        )
+    elif tamper == "missing-child":
+        removed = payload["runs"].pop()
+        identities = {progress["plan"]["block_id"] for progress in removed["blocks"]}
+        payload["blocks"] = [
+            b for b in payload["blocks"] if b["plan"]["block_id"] not in identities
+        ]
+    elif tamper == "last-calibration-unarchived":
+        payload = family[1].model_dump(mode="json")
+        payload["runs"][-1]["blocks"][0]["archived"] = False
+    elif tamper == "late-calibration":
+        payload["state"]["phase"] = "confirmation"
+        payload["blocks"] = [b for b in payload["blocks"] if b["plan"]["role"] == "calibration"]
+        for child in payload["runs"]:
+            child["selection"] = None
+            child["blocks"] = [p for p in child["blocks"] if p["plan"]["role"] == "calibration"]
+        opened = family[2].state.confirmation_opened_at
+        assert opened is not None
+        payload["blocks"][-1]["attempts"][-1]["observation"]["recorded_at"] = (
+            opened + timedelta(microseconds=1)
+        ).isoformat()
+    elif tamper in {"calibration-schedule", "block-intent"}:
+        payload = _first_child_payload(family[2])
+        block, progress = payload["blocks"][0], payload["runs"][0]["blocks"][0]
+        block["attempts"] = []
+        progress.update(observations=[], archived=False)
+        if tamper == "calibration-schedule":
+            block["plan"]["block_id"] = "calibration-foreign"
+        else:
+            block["plan"]["candidate_digest"] = "f" * 64
+        progress["plan"] = copy.deepcopy(block["plan"])
     else:
         # The complete manifest must be canonical before any child selects or dispatches.
         payload["state"]["phase"] = "confirmation"
@@ -462,8 +545,15 @@ def test_private_loader_rejects_strict_json_without_echoing_content(
     else:
         source = "[" * 130 + '"private-sentinel"' + "]" * 130
     path = tmp_path / "result.json"
+    from ithrl.interactions.storage import read_private_json
+
+    path.write_text(family[2].model_dump_json())
+    path.chmod(0o600)
+    assert json.loads(read_private_json(path)) == family[2].model_dump(mode="json")
     path.write_text(source)
     path.chmod(0o600)
+    with pytest.raises(ValueError, match="family-input-invalid"):
+        read_private_json(path)
     with pytest.raises(ValueError, match=r"^cannot load private interaction evidence$"):
         load_interaction_result(path)
 

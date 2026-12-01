@@ -191,6 +191,26 @@ def test_invalid_command_line_has_json_envelope(command: list[str]) -> None:
     assert report["error_code"] == "invalid-command-line"
 
 
+@pytest.mark.parametrize(
+    ("command", "option", "choices"),
+    [
+        (["inspect", "interaction", "result.json"], "--cell", ("11", "10", "01", "00")),
+        (["prepare", "interaction", "case"], "--direction", ("positive", "negative")),
+    ],
+)
+def test_json_choice_errors_show_declared_options_without_private_rejected_values(
+    command: list[str], option: str, choices: tuple[str, ...]
+) -> None:
+    private = "/PRIVATE_CASE_PATH/secret-session.json"
+    result = CliRunner().invoke(app, [*command, option, private, "--format", "json"])
+    assert result.exit_code == 2, result.output
+    report = json.loads(result.output)
+    assert report["error_code"] == "invalid-command-line"
+    assert option in report["message"]
+    assert all(choice in report["message"] for choice in choices)
+    assert private not in result.output
+
+
 @pytest.mark.parametrize("which", ["profile", "selection"])
 @pytest.mark.parametrize("corruption", ["duplicate", "nonfinite", "depth"])
 def test_private_json_is_strict_before_typed_parsing(
@@ -204,7 +224,14 @@ def test_private_json_is_strict_before_typed_parsing(
         values.extend(["--selection", str(source)])
     text = source.read_text()
     if corruption == "duplicate":
-        text = text.replace("{", '{"schema_version":2,', 1)
+        text = text.replace(
+            "{",
+            '{"removed_context_ids":["foreign"],'
+            if which == "selection"
+            else '{"schema_version":2,',
+            1,
+        )
+        assert json.loads(text) == json.loads(source.read_text())
     elif corruption == "nonfinite":
         text = text.replace("{", '{"private_marker":NaN,', 1)
     else:
@@ -453,14 +480,17 @@ def test_conflicting_execution_inputs_refuse(inputs: Inputs, tmp_path: Path, opt
 
 @pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
 @pytest.mark.parametrize("as_file", [False, True])
+@pytest.mark.parametrize("double_slash", [False, True])
 def test_dry_run_protects_plan_and_store_sidecars(
-    inputs: Inputs, tmp_path: Path, as_file: bool
+    inputs: Inputs, tmp_path: Path, as_file: bool, double_slash: bool
 ) -> None:
     output = tmp_path / "plan"
     runner = CliRunner()
     result = runner.invoke(app, arguments(inputs, output))
     assert result.exit_code == 0, result.output
     source = output / "profile.json" if as_file else output
+    if double_slash:
+        source = Path("//" + str(source).lstrip("/"))
     before = (output / "profile.json").read_bytes()
     refused = runner.invoke(
         app,
@@ -1026,7 +1056,9 @@ def test_operator_human_preparation_summary_remains_content_safe(
         assert context_id not in result.output
 
 
-@pytest.mark.parametrize("fault", ["unbound-private-name", "missing-profile", "relocated"])
+@pytest.mark.parametrize(
+    "fault", ["unbound-private-name", "missing-profile", "relocated", "noncanonical-store"]
+)
 @pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
 def test_operator_continuation_rejects_unbound_or_misplaced_private_metadata(
     inputs: Inputs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str
@@ -1040,6 +1072,9 @@ def test_operator_continuation_rejects_unbound_or_misplaced_private_metadata(
         destination = tmp_path / "PRIVATE_RUN_NAME" / state_file.path.name
     elif fault == "missing-profile":
         del payload["profile"]
+        destination = state_file.path
+    elif fault == "noncanonical-store":
+        payload["observation_store"] = "//" + payload["observation_store"].lstrip("/")
         destination = state_file.path
     else:
         destination = tmp_path / "relocated" / state_file.path.parent.name / state_file.path.name
@@ -1062,6 +1097,7 @@ def test_operator_continuation_rejects_unbound_or_misplaced_private_metadata(
             "unbound-private-name": "interaction-observation-store-unbound",
             "missing-profile": "interaction-input-invalid",
             "relocated": "interaction-canonical-run-required",
+            "noncanonical-store": "interaction-observation-store-mismatch",
         }[fault]
     )
     if fault == "unbound-private-name":

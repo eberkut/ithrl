@@ -1419,6 +1419,89 @@ def _validate_result(fixture: SearchFixture, outcome: SampledPhaseOutcome) -> No
     )
 
 
+@pytest.mark.parametrize("tamper", ["dependency-closure", "removed-section"])
+def test_direct_result_publication_refuses_schema_valid_but_source_invalid_checkpoint(
+    tmp_path: Path, tamper: str
+) -> None:
+    from ithrl.cli.sampled_session import SampledCliSessionError, save_cli_result, save_cli_session
+    from ithrl.mutation import TextMutation
+    from ithrl.reduce.contracts import section_trial_key
+    from ithrl.sampled_run_metadata import SampledRunMetadata
+    from ithrl.workflow import _sampled_result
+
+    fixture = (
+        _fixture(tmp_path, markers="ABC", protected=frozenset("A"), dependencies={"C": ("ctx-b",)})
+        if tamper == "dependency-closure"
+        else _section_fixture(tmp_path, coarse_limit=8, fine_limit=1)
+    )
+    completed = fixture.run()
+    payload = completed.checkpoint.model_dump(mode="json")
+    if tamper == "dependency-closure":
+        assert payload["removed_context_ids"] == ["ctx-b", "ctx-c"]
+        payload["trials"][0]["effective_removals"] = ["ctx-b"]
+        payload["removed_context_ids"] = ["ctx-b"]
+        message = "retained context does not match a valid removal"
+        replay_message = "sampled trial differs from dependency-valid construction"
+    else:
+        assert "ctx-b" in payload["removed_context_ids"]
+        config = completed.checkpoint.reduction.section_search
+        assert config is not None
+        field = next(field for field in config.fields if field.context_id == "ctx-b")
+        catalog = fixture.evidence.validate_text_sections(field)
+        mutation = TextMutation(edits=(field,))
+        trial = payload["fine_trials"][0]
+        trial.update(
+            field=field.model_dump(mode="json"),
+            base_section_ids=[],
+            requested_section_ids=list(field.section_ids),
+            mutation=mutation.model_dump(mode="json"),
+            removed_utf8_bytes=catalog.original_utf8_bytes,
+            trial_key=section_trial_key(field, trial["phase"], (), field.section_ids),
+        )
+        payload["selected_mutation"] = mutation.model_dump(mode="json")
+        payload["additional_removed_utf8_bytes"] = catalog.original_utf8_bytes
+        message = "selected sections do not belong to retained context"
+        replay_message = "finer trials do not follow the frozen traversal"
+    # Keep genuine frozen observations and all run/case associations. Schema and
+    # SQLite identity checks cannot establish whether these edit metadata are true.
+    checkpoint = SampledReductionCheckpoint.model_validate_json(json.dumps(payload))
+    with fixture.state_file.acquire_lock(fixture.store):
+        state = fixture.state_file.save_checkpoint(fixture.store, checkpoint)
+    workspace = CaseWorkspace.open(fixture.state_file.path.parents[2])
+    original = tmp_path / "original"
+    original.mkdir(mode=0o700)
+    session = SampledRunMetadata(
+        run_id=state.run_id,
+        run_directory=fixture.state_file.path.parent,
+        source_case=workspace.root.absolute(),
+        original_workspace=original.absolute(),
+        observation_store=fixture.store.path.absolute(),
+        experiment=fixture.prepared.experiment,
+        execution_metadata=fixture.prepared.execution_plan.inspection_metadata,
+        original_identity=state.original_identity,
+        started_at=state.started_at,
+    )
+    save_cli_session(session.run_directory, session)
+    result = _sampled_result(state, fixture.store, datetime.now(UTC))
+    before = len(fixture.runner.calls)
+    with pytest.raises(SampledCliSessionError) as caught:
+        save_cli_result(workspace, fixture.evidence, state, fixture.store, result, session, {})
+    assert str(caught.value.__cause__) == message
+    assert not (workspace.root / "results").exists()
+    # The ordinary workflow also refuses these records at its earlier source replay.
+    with pytest.raises(ResumeMismatchError, match=replay_message):
+        asyncio.run(
+            validate_sampled_result(
+                result=result,
+                evidence=fixture.evidence,
+                prepared=fixture.prepared,
+                store=fixture.store,
+                state_file=fixture.state_file,
+            )
+        )
+    assert len(fixture.runner.calls) == before
+
+
 @pytest.mark.parametrize(
     ("samples", "matches", "expected"),
     [(12, 12, "confirmed-preserving"), (8, 0, "loses"), (1, 1, "inconclusive")],

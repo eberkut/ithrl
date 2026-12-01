@@ -495,8 +495,33 @@ def _execute(
             result = snapshot_alternatives(state_file, store)
         except Exception:
             _recovery_refusal(state_file, output_format, exit_code=exit_code)
+    try:
+        report = alternatives_report(result)
+    except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:
+        if error_code is None:
+            exit_code = (
+                ExitCode.CANCELLED
+                if isinstance(error, (KeyboardInterrupt, asyncio.CancelledError))
+                else ExitCode.INTERNAL
+            )
+            error_code = "alternatives-report-unavailable"
+        try:
+            from ithrl.families.results import family_usage
+
+            report = {
+                "schema_version": 1,
+                "kind": "alternatives-error",
+                "run_id": result.state.run_id,
+                "phase": result.state.phase,
+                "provider_call_accounting": "durable",
+                "usage": family_usage(result.runs, result.blocks, now=result.recorded_at),
+                "pending_dispatches": sum(run.pending is not None for run in result.runs),
+                "message": "Execution evidence was saved; result interpretation is unavailable. Inspect the private run before further execution.",
+            }
+        except Exception:
+            _recovery_refusal(state_file, output_format, exit_code=exit_code)
     _finish(
-        alternatives_report(result),
+        report,
         output_format,
         exit_code=exit_code if error_code is not None else None,
         error_code=error_code,

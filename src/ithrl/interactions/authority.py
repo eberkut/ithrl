@@ -236,8 +236,8 @@ class InteractionAuthority:
         *,
         now: datetime,
     ) -> str | None:
-        if state.phase not in {"calibration", "review", "confirmation"}:
-            return "interaction-family-terminal"
+        """Compute capacity after bound-child validation establishes a live phase."""
+
         config = state.profile.configuration
         reserve = 0
         for child in state.members:

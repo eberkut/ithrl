@@ -313,6 +313,8 @@ def alternatives_implementation_digest() -> str:
             shared / name
             for name in (
                 "sampling.py",
+                "measurement.py",
+                "behavior.py",
                 "observations.py",
                 "run_state.py",
                 "statistics.py",

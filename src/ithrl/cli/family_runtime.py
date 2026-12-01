@@ -107,13 +107,9 @@ def family_store_path(
         require_original_workspace=False,
     )
     validate_directory_chain(path.parent)
+    roots = tuple(root.resolve(strict=False) for root in protected)
     for entry in observation_storage_paths(path):
-        if any(
-            entry == root.absolute()
-            or root.absolute() in entry.parents
-            or entry in root.absolute().parents
-            for root in protected
-        ):
+        if any(entry == root or root in entry.parents or entry in root.parents for root in roots):
             raise error(prefix + "-observation-store-overlap")
     return path
 

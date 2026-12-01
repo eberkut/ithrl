@@ -119,6 +119,10 @@ provider-budget defaults for ordinary investigations.
 
     Cell views use fixed labels `11`, `10`, `01` and `00`. Inspection reads the published snapshot
     without a harness or observation database. Filtering a view does not change the family verdict.
+    The report keeps the common-omission count and background edit type in every cell view, without
+    exposing source text or context IDs. Native materialization digests are marked
+    `recorded-unverified`: offline source validation checks the declared selections but does not
+    reconstruct the native inputs. Case-assisted validation can re-derive exact-request digests.
 
 Native calibration, confirmation and active resume require `--acknowledge-model-execution` within
 separately approved limits. A saved profile or a preparation command grants no execution authority.
@@ -244,7 +248,13 @@ Resume preserves the frozen components, background, settings, store and clocks. 
 leaves confirmation unopened; only `confirm` opens that gate. An unresolved dispatch blocks new
 work instead of being redispatched. Completed confirmation is never repeated. Changed source,
 execution or implementation identities require a new experiment, with the old evidence and
-charges retained.
+charges retained. The implementation identity includes measurement normalization and target
+evaluation, so continuation cannot combine observations scored by different implementations.
+
+If execution evidence is saved but result interpretation fails, the command returns the run ID
+and durable charges when they can be resolved. Otherwise accounting is explicitly unknown. Inspect
+the private run before attempting further execution; a reporting failure does not establish that
+no provider request occurred.
 
 Keep the same private database file and any
 [interrupted SQLite rollback journal](https://sqlite.org/lockingv3.html#hot_journals).

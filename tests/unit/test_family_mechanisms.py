@@ -18,8 +18,10 @@ from native_support.interaction import campaign, run
 from unit.test_interaction_native_materialization import _setup
 
 
-def test_parent_owned_collection_without_callback_archives_and_reuses_evidence(
+@pytest.mark.parametrize("archive_in_callback", [False, True])
+def test_parent_owned_collection_archives_and_reuses_evidence(
     tmp_path: Path,
+    archive_in_callback: bool,
 ) -> None:
     fixture, _, parent = campaign(tmp_path)
     with parent.acquire_lock():
@@ -29,6 +31,17 @@ def test_parent_owned_collection_without_callback_archives_and_reuses_evidence(
         child = owner.state.members[0]
         plan = owner.calibration_plan(child)
         file = owner.child(child)
+        published: list[bool] = []
+        archives = 0
+
+        def publish(runs: tuple[SampledRunState, ...], blocks: tuple[Any, ...]) -> None:
+            nonlocal archives
+            assert tuple(run.run_id for run in runs) == (child.run_id,)
+            published.append(bool(blocks) and blocks[-1].complete)
+            if blocks and blocks[-1].complete and not runs[0].blocks[-1].archived:
+                # The callback runs under the collector's existing child/store lock.
+                file.archive_block(fixture.store)
+                archives += 1
 
         def collect(**changes: Any):
             arguments = {
@@ -44,6 +57,7 @@ def test_parent_owned_collection_without_callback_archives_and_reuses_evidence(
                 "max_wall_time_seconds": 1000,
                 "clock": lambda: datetime.now(UTC),
                 "error": ValueError,
+                "on_progress": publish if archive_in_callback else None,
             }
             arguments.update(changes)
             return asyncio.run(collect_family_block(**arguments))
@@ -56,7 +70,14 @@ def test_parent_owned_collection_without_callback_archives_and_reuses_evidence(
         assert len(fixture.runner.attempts) == 6
         with file.acquire_lock(fixture.store, recover_store=False):
             assert file.load(fixture.store).blocks[0].archived
+        assert archives == int(archive_in_callback)
+        if archive_in_callback:
+            assert published[-1] is True
+        else:
+            assert published == []
+        before_replay = published.copy()
         assert collect().evidence == result.evidence
+        assert published == before_replay
         with pytest.raises(ValueError, match="completion-outside-budget"):
             collect(max_wall_time_seconds=0)
         assert len(fixture.runner.attempts) == 6

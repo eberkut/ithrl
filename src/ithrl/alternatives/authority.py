@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import cast
 
 from ithrl.alternatives.contracts import AlternativesError, AlternativesState, FamilyChild
 from ithrl.alternatives.storage import (
@@ -271,8 +272,8 @@ class FamilyAuthority:
         now: datetime,
         current_remaining: int,
     ) -> str | None:
-        if now.tzinfo is None or now.utcoffset() is None or now < state.started_at:
-            raise AlternativesError("alternative-clock-invalid")
+        """Compute capacity after bound-child validation establishes phase and clock."""
+
         config = state.profile.configuration
         holdout = config.original_samples + config.candidate_samples
         if state.phase in {"initial-calibration", "discovery"}:
@@ -282,16 +283,12 @@ class FamilyAuthority:
                 reserve += self._remaining(discovery, "calibration", 3)
             else:
                 reserve += current_remaining
-        elif state.phase in {"calibration", "review", "confirmation"}:
+        else:
             reserve = 0
             for child in state.members:
                 run = next((run for run in runs if run.child == child), None)
                 reserve += self._remaining(run, "calibration", 6)
                 reserve += self._remaining(run, "confirmation", holdout)
-        else:
-            return "alternative-family-terminal"
-        if state.phase == "confirmation" and state.confirmation_opened_at is None:
-            raise AlternativesError("alternative-confirmation-manifest-invalid")
         return family_capacity(
             runs,
             now=now,
@@ -345,14 +342,12 @@ class FamilyAuthority:
             if refusal is not None:
                 return refusal
         if plan.role == "confirmation":
-            if state.selected_at is None:
-                raise AlternativesError("alternative-selection-missing")
             refusal = final_selections_refusal(
                 state.members,
                 runs,
                 state.confirmation_plans,
                 selection_digest=state.selection_digest,
-                selected_at=state.selected_at,
+                selected_at=cast(datetime, state.selected_at),
                 prefix="alternative",
             )
             if refusal is not None:

@@ -56,6 +56,7 @@ class SamplingCollectionResult:
     evidence: SamplingBlockEvidence = field(repr=False)
     usage: SampledRunUsage
     stop_reason: str | None
+    already_archived: bool = False
 
     @property
     def complete(self) -> bool:
@@ -441,6 +442,7 @@ async def _collect_sampling_block_owned(
                 store=store,
                 attempt=attempt,
                 eligibility_policy=plan.procedure.eligibility_policy,
+                clock=clock,
             )
         except RunnerExecutionError as error:
             if error.observation is None:

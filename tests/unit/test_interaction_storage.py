@@ -6,7 +6,7 @@ import json
 import os
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -73,6 +73,53 @@ def test_parent_authority_is_required_for_every_persistence_operation(
         actions[operation]()
     assert parent.path.read_bytes() == before
     assert fixture.runner.attempts == []
+
+
+@pytest.mark.parametrize("field", ["started_at", "confirmation_opened_at"])
+@pytest.mark.parametrize("value", ["0001-01-01T00:00:00+01:00", "9999-12-31T23:59:59-01:00"])
+def test_parent_timestamps_refuse_unrepresentable_utc_values(
+    manifest: Family, field: str, value: str
+) -> None:
+    payload = manifest[3].model_dump(mode="json")
+    payload[field] = value
+    with pytest.raises(ValidationError, match="cannot be represented in UTC"):
+        InteractionState.model_validate_json(json.dumps(payload))
+
+
+@pytest.mark.parametrize("field", ["started_at", "confirmation_opened_at"])
+def test_parent_timestamps_normalize_nonzero_offsets(manifest: Family, field: str) -> None:
+    state = manifest[3]
+    payload = state.model_dump(mode="json")
+    expected = getattr(state, field)
+    assert expected is not None
+    payload[field] = expected.astimezone(timezone(timedelta(hours=2))).isoformat()
+    assert InteractionState.model_validate_json(json.dumps(payload)) == state
+
+
+@pytest.mark.parametrize("source", ["measurement.py", "behavior.py"])
+def test_changed_measurement_or_target_code_blocks_resume_but_not_offline_inspection(
+    manifest: Family, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    import ithrl
+    from ithrl.interactions.results import load_interaction_result
+
+    fixture, profile, parent, _ = manifest
+    changed = Path(ithrl.__file__).parent / source
+    read = Path.read_bytes
+
+    def replacement(path: Path) -> bytes:
+        data = read(path)
+        return data + b"\n# changed implementation\n" if path == changed else data
+
+    monkeypatch.setattr(Path, "read_bytes", replacement)
+    before = len(fixture.runner.attempts)
+    with pytest.raises(InteractionError, match="interaction-implementation-changed"):
+        run(fixture, parent, "resume")
+    saved = load_interaction_result(
+        profile.case_path / "results" / (parent.path.parent.name + ".json"), fixture.evidence
+    )
+    assert saved.state.phase == "confirmation"
+    assert len(fixture.runner.attempts) == before
 
 
 @pytest.mark.parametrize(

@@ -9,7 +9,7 @@ import os
 import re
 import tomllib
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Never
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Never, cast
 
 import typer
 from pydantic import ValidationError
@@ -335,10 +335,8 @@ def prepare_interaction(
             exact_experiment, plan = source.experiment, source.execution_plan
             original_workspace = source.original_workspace
         else:
-            if preflight is None or experiment is None:
-                raise InteractionError("interaction-execution-input-required")
-            receipt = NativePreparationReceipt.from_json(capture(preflight))
-            exact_experiment = parse_experiment_toml(capture(experiment))
+            receipt = NativePreparationReceipt.from_json(capture(cast(Path, preflight)))
+            exact_experiment = parse_experiment_toml(capture(cast(Path, experiment)))
             if (
                 content_digest(exact_experiment.oracle.model_dump(mode="json"))
                 != receipt.oracle_digest
@@ -548,8 +546,33 @@ def _execute(
             result = snapshot_interaction(state_file, store)
         except Exception:
             _recovery_refusal(state_file, output_format, exit_code=exit_code)
+    try:
+        report = interaction_report(result)
+    except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:
+        if error_code is None:
+            exit_code = (
+                ExitCode.CANCELLED
+                if isinstance(error, (KeyboardInterrupt, asyncio.CancelledError))
+                else ExitCode.INTERNAL
+            )
+            error_code = "interaction-report-unavailable"
+        try:
+            from ithrl.families.results import family_usage
+
+            report = {
+                "schema_version": 1,
+                "kind": "interaction-error",
+                "run_id": result.state.run_id,
+                "phase": result.state.phase,
+                "provider_call_accounting": "durable",
+                "usage": family_usage(result.runs, result.blocks, now=result.recorded_at),
+                "pending_dispatches": sum(run.pending is not None for run in result.runs),
+                "message": "Execution evidence was saved; result interpretation is unavailable. Inspect the private run before further execution.",
+            }
+        except Exception:
+            _recovery_refusal(state_file, output_format, exit_code=exit_code)
     _finish(
-        interaction_report(result),
+        report,
         output_format,
         exit_code=exit_code if error_code is not None else None,
         error_code=error_code,
@@ -815,8 +838,6 @@ def inspect_interaction(
         if directory and run != saved.state.profile.case_path / ".runs" / saved.state.run_id:
             raise InteractionError("interaction-canonical-run-required")
         _render(interaction_report(saved, cell=cell), output_format)
-    except typer.Exit:
-        raise
     except ImportError:
         fail(
             "Interaction inspection requires ithrl[interaction].",

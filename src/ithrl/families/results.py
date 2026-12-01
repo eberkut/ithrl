@@ -55,6 +55,35 @@ def family_block_eligible(
     )
 
 
+def family_usage(
+    runs: tuple[SampledRunState, ...], blocks: tuple[SamplingBlockEvidence, ...], *, now: datetime
+) -> dict[str, int]:
+    """Sum durable charges without invoking statistical interpretation."""
+
+    totals = dict.fromkeys(
+        (
+            "actual_provider_calls",
+            "possible_provider_calls",
+            "pending_provider_calls",
+            "charged_provider_calls",
+            "known_tokens",
+            "unknown_token_attempts",
+            "unknown_provider_attempts",
+            "pending_runner_seconds",
+            "unknown_runner_attempts",
+        ),
+        0,
+    )
+    by_id = {block.plan.block_id: block for block in blocks}
+    for run in runs:
+        usage = SampledRunStateFile._usage(
+            run, (), tuple(by_id[p.plan.block_id] for p in run.blocks), now=now
+        )
+        for key in totals:
+            totals[key] += getattr(usage, key)
+    return totals
+
+
 def validate_family_observations(
     runs: tuple[SampledRunState, ...],
     blocks: tuple[SamplingBlockEvidence, ...],

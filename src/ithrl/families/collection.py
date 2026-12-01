@@ -136,7 +136,10 @@ async def collect_family_block(
             ).total_seconds() > max_wall_time_seconds:
                 raise error(prefix + "-completion-outside-budget")
             return SamplingCollectionResult(
-                block, state_file._usage(run, calibration, blocks, now=clock()), None
+                block,
+                state_file._usage(run, calibration, blocks, now=clock()),
+                None,
+                already_archived=True,
             )
     original = replace(
         prepared,
@@ -151,14 +154,15 @@ async def collect_family_block(
                     current, _, blocks = sibling._read_validated(store)
                     cache[current.run_id] = (current, blocks)
 
-    def progress(_block: SamplingBlockEvidence) -> None:
-        current, _, blocks = state_file._read_validated(store)
-        cache[current.run_id] = (current, blocks)
-        if on_progress is not None:
+        def progress(_block: SamplingBlockEvidence) -> None:
+            current, _, blocks = state_file._read_validated(store)
+            cache[current.run_id] = (current, blocks)
             on_progress(
                 tuple(value[0] for value in cache.values()),
                 tuple(block for value in cache.values() for block in value[1]),
             )
+    else:
+        progress = None
 
     result = await collect_sampling_block(
         evidence=evidence,
@@ -171,7 +175,7 @@ async def collect_family_block(
         clock=clock,
         mutation=candidate.mutation,
         family_authority=authority,
-        on_progress=progress if on_progress is not None else None,
+        on_progress=progress,
     )
     if result.complete:
         with state_file.acquire_lock(store, recover_store=False):

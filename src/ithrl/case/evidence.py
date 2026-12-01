@@ -218,7 +218,8 @@ class CaseEvidence:
             inputs = cast(list[JsonValue], request["input"])
             if isinstance(edit, TextAppend):
                 inputs[index] = append_message_text(original, edit)
-            elif isinstance(edit, TextSectionRemoval):
+            else:
+                edit = cast(TextSectionRemoval, edit)
                 catalog = self.validate_text_sections(edit)
                 retained = remove_text_sections(
                     message_text(original, edit.content_index), catalog, edit
@@ -320,8 +321,6 @@ class CaseEvidence:
                 fields.append(self._tool_output_text_field(site))
             except ToolOutputTextLimitError:
                 continue
-            except ToolOutputTextError as error:
-                raise MutationError(str(error)) from None
         return tuple(fields)
 
     def tool_output_text_removal(
@@ -349,13 +348,14 @@ class CaseEvidence:
             try:
                 descriptor = self._tool_output_text_field(site)
                 if descriptor.field_id == field_id:
-                    if verified is not None:
-                        self._verified_tool_output_text_field = (verified, descriptor, site)
+                    self._verified_tool_output_text_field = (
+                        cast(_VerifiedEditableText[EditableToolOutputText], verified),
+                        descriptor,
+                        site,
+                    )
                     return descriptor, site
             except ToolOutputTextLimitError:
                 continue
-            except ToolOutputTextError as error:
-                raise MutationError(str(error)) from None
         raise MutationError("tool output text removal requires an eligible source field")
 
     def validate_tool_output_text_span(

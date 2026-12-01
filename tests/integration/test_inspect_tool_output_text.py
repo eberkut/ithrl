@@ -19,6 +19,7 @@ from ithrl.cli.comparison_output import result_report
 from ithrl.comparison.results import write_comparison_result
 from ithrl.extraction import extract_decision
 from ithrl.inspection import inspect_tool_output_text
+from ithrl.mutation import MutationError, TextMutation
 from ithrl.observations import ObservationStore
 from ithrl.text_sections import MAX_TEXT_SECTION_BYTES
 from ithrl.tool_output_text import ToolOutputTextField
@@ -324,6 +325,27 @@ def test_tool_output_text_selected_field_cache_is_owner_bound_and_refuses_reboun
     for _ in range(2):
         with pytest.raises(CaseFormatError):
             evidence.validate_tool_output_text_span(edit)
+
+
+def test_evidence_tool_fields_skip_a_native_field_beyond_the_policy_limit(
+    tool_case: tuple[Path, CaseEvidence], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, evidence = tool_case
+    (field,) = evidence.tool_output_text_fields()
+    monkeypatch.setattr("ithrl.tool_output_text.MAX_TEXT_SECTION_BYTES", len(_TEXT.encode()) - 1)
+    assert evidence.tool_output_text_fields() == ()
+    with pytest.raises(MutationError, match="requires an eligible source field"):
+        evidence.tool_output_text_field(field.field_id)
+
+
+def test_exact_request_materialization_refuses_native_tool_span(
+    tool_case: tuple[Path, CaseEvidence],
+) -> None:
+    _, evidence = tool_case
+    field = evidence.tool_output_text_fields()[0]
+    edit = evidence.tool_output_text_removal(field.field_id, start=0, end=1)
+    with pytest.raises(MutationError, match="source-backed native materialization"):
+        evidence.materialize(mutation=TextMutation(edits=(edit,)))
 
 
 def test_tool_output_text_unicode_span_counts_and_empty_retained_field(

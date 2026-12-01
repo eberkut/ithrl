@@ -17,6 +17,8 @@ from rich.console import Console
 from rich.text import Text
 from typer._click import ClickException
 from typer._click.core import Exit
+from typer._click.exceptions import BadParameter
+from typer._types import TyperChoice
 from typer.core import TyperGroup
 
 from ithrl.experiment import SamplingEligibilityPolicy
@@ -406,7 +408,7 @@ class JsonAwareGroup(TyperGroup):
                 command=command,
                 exit_code=error.exit_code,
                 error_code="invalid-command-line",
-                message=str(error),
+                message=_safe_usage_message(error),
             )
             typer.echo(json.dumps(report.model_dump(mode="json"), sort_keys=True))
             if standalone_mode:
@@ -415,6 +417,20 @@ class JsonAwareGroup(TyperGroup):
         if standalone_mode and isinstance(result, int) and result != 0:
             raise SystemExit(result)
         return result
+
+
+def _safe_usage_message(error: ClickException) -> str:
+    """Describe declared choices without repeating a rejected private value."""
+
+    if (
+        isinstance(error, BadParameter)
+        and error.param is not None
+        and isinstance(error.param.type, TyperChoice)
+    ):
+        names = "/".join(error.param.opts)
+        choices = ", ".join(str(choice) for choice in error.param.type.choices)
+        return f"Invalid value for {names}; allowed values: {choices}."
+    return str(error)
 
 
 def _requests_json(arguments: Sequence[str]) -> bool:

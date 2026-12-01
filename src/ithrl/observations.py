@@ -802,6 +802,7 @@ class ObservationStore:
         outcome: ObservationOutcome,
         error_category: str | None = None,
         attempt_evidence: AttemptEvidence,
+        recorded_at: datetime | None = None,
     ) -> Observation:
         """Allocate and append the next attempt for one exact arm atomically."""
 
@@ -826,6 +827,7 @@ class ObservationStore:
                     outcome=outcome,
                     error_category=error_category,
                     attempt_evidence=attempt_evidence,
+                    recorded_at=recorded_at if recorded_at is not None else datetime.now(UTC),
                 )
                 connection.execute(_INSERT_OBSERVATION, _to_row(observation))
         except sqlite3.IntegrityError as error:

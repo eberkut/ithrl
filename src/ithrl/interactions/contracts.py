@@ -290,7 +290,10 @@ class InteractionState(Contract):
         if value is not None:
             if value.tzinfo is None or value.utcoffset() is None:
                 raise ValueError("interaction timestamps require an offset")
-            return value.astimezone(UTC)
+            try:
+                return value.astimezone(UTC)
+            except OverflowError:
+                raise ValueError("interaction timestamp cannot be represented in UTC") from None
         return value
 
     @model_validator(mode="after")
@@ -377,6 +380,8 @@ def interaction_implementation_digest() -> str:
             shared / name
             for name in (
                 "sampling.py",
+                "measurement.py",
+                "behavior.py",
                 "observations.py",
                 "run_state.py",
                 "statistics.py",

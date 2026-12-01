@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections import Counter
 from dataclasses import replace
@@ -15,10 +16,150 @@ import pytest
 from ithrl.execution import ResourceLimits
 from ithrl.interactions.contracts import InteractionError, InteractionState
 from ithrl.interactions.engine import _Campaign, create_interaction_run, prepare_interaction
-from ithrl.interactions.results import load_interaction_result
+from ithrl.interactions.results import InteractionEvidence, load_interaction_result
 from ithrl.interactions.storage import InteractionStateFile
 from ithrl.runner import PreparedAttempt
 from native_support.interaction import campaign, run
+
+
+def test_archived_collection_reuses_evidence_without_republishing_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture, _, parent = campaign(tmp_path)
+    with parent.acquire_lock():
+        owner = _Campaign(
+            fixture.evidence, fixture.prepared, parent, fixture.store, lambda: datetime.now(UTC)
+        )
+        child = owner.state.members[0]
+        plan = owner.calibration_plan(child)
+        first = asyncio.run(owner.collect(child, plan))
+        before = tuple(fixture.runner.attempts)
+        snapshots = 0
+        snapshot = owner.snapshot
+
+        def counted_snapshot() -> InteractionEvidence:
+            nonlocal snapshots
+            snapshots += 1
+            return snapshot()
+
+        monkeypatch.setattr(owner, "snapshot", counted_snapshot)
+        reused = asyncio.run(owner.collect(child, plan))
+        assert reused.evidence == first.evidence
+        assert tuple(fixture.runner.attempts) == before
+        assert snapshots == 0
+
+
+@pytest.mark.parametrize("failure", [False, True])
+def test_injected_clock_also_dates_recorded_observations_without_global_patching(
+    tmp_path: Path, failure: bool
+) -> None:
+    future = datetime.now(UTC) + timedelta(days=1)
+
+    def clock() -> datetime:
+        return future
+
+    fixture, _, parent = campaign(tmp_path, clock=clock)
+    fixture.runner.fail = failure
+    result = run(fixture, parent, clock=clock)
+    assert result.state.phase == ("calibration" if failure else "review")
+    assert result.state.refusal == ("ineligible-block" if failure else None)
+    assert all(child.pending is None for child in result.runs)
+    observations = [item.observation for block in result.blocks for item in block.attempts]
+    assert len(observations) == (1 if failure else 12)
+    assert all(observation.recorded_at == future for observation in observations)
+
+
+@pytest.mark.parametrize("accounting_available", [False, True])
+@pytest.mark.parametrize("error_type", [ValueError, RuntimeError])
+@pytest.mark.parametrize("execution_stopped", [False, True])
+def test_post_execution_report_failure_preserves_durable_or_unknown_accounting(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    accounting_available: bool,
+    error_type: type[Exception],
+    execution_stopped: bool,
+) -> None:
+    from unittest.mock import Mock
+
+    import typer
+
+    from ithrl.cli.interactions import _execute
+    from ithrl.cli.output import ExitCode, OutputFormat
+    from ithrl.runner import RunResult
+    from unit.test_alternatives_authority import CountedFixtureRunner
+
+    class RecordedCalls(CountedFixtureRunner):
+        @override
+        async def run(
+            self, attempt: PreparedAttempt, *, runtime_deadline: float | None = None
+        ) -> RunResult:
+            result = await super().run(attempt, runtime_deadline=runtime_deadline)
+            calls = attempt.execution_plan.capability.provider_calls_per_attempt
+            return result.model_copy(
+                update={
+                    "provider": attempt.execution_plan.capability.provider,
+                    "endpoint": attempt.execution_plan.capability.endpoint,
+                    "accounting": result.accounting.model_copy(
+                        update={
+                            "provider_calls_started": calls,
+                            "provider_calls_completed": calls,
+                        }
+                    ),
+                }
+            )
+
+    fixture, profile, parent = campaign(tmp_path, runner=RecordedCalls())
+    if execution_stopped:
+        from ithrl.interactions.engine import run_interaction
+
+        async def stopped_after_saving(**kwargs: Any) -> None:
+            await run_interaction(**kwargs)
+            raise InteractionError("interaction-execution-stopped")
+
+        monkeypatch.setattr("ithrl.interactions.engine.run_interaction", stopped_after_saving)
+    monkeypatch.setattr(
+        "ithrl.interactions.results.interaction_report",
+        Mock(side_effect=error_type("PRIVATE_REPORT_FAILURE")),
+    )
+    if not accounting_available:
+        monkeypatch.setattr(
+            "ithrl.families.results.family_usage",
+            Mock(side_effect=RuntimeError("PRIVATE_ACCOUNTING_FAILURE")),
+        )
+    with pytest.raises(typer.Exit) as caught:
+        _execute(
+            evidence=fixture.evidence,
+            prepared=fixture.prepared,
+            state_file=parent,
+            store=fixture.store,
+            action="calibrate",
+            output_format=OutputFormat.JSON,
+        )
+    assert caught.value.exit_code == (ExitCode.USAGE if execution_stopped else ExitCode.INTERNAL)
+    output = capsys.readouterr().out
+    report = json.loads(output)
+    assert report["run_id"] == parent.path.parent.name
+    assert report["provider_call_accounting"] == ("durable" if accounting_available else "unknown")
+    assert "provider_calls" not in report
+    assert "PRIVATE_" not in output
+    assert str(tmp_path) not in output
+    if accounting_available:
+        assert report["error_code"] == (
+            "interaction-execution-stopped"
+            if execution_stopped
+            else "interaction-report-unavailable"
+        )
+        assert (
+            report["usage"]["actual_provider_calls"]
+            == report["usage"]["charged_provider_calls"]
+            == 12
+        )
+    else:
+        assert report["error_code"] == "interaction-recovery-required"
+    saved = load_interaction_result(profile.case_path / "results" / (report["run_id"] + ".json"))
+    assert saved.state.phase == "review"
+    assert len(fixture.runner.attempts) == 12
 
 
 @pytest.mark.parametrize(
@@ -130,13 +271,85 @@ def test_actual_attempts_deliver_the_frozen_four_cells_with_identical_background
         assert delivered["tools"] == before["tools"]
         assert delivered["model"] == before["model"]
     assert fixture.evidence.request == before
+    from ithrl.interactions.results import interaction_report
+
+    report = interaction_report(completed, cell="10")
+    assert report["common_omissions"] == len(profile.configuration.common_removed_context_ids) == 1
+    assert report["background_edit"] == "paragraph-removal"
+    assert [cell["cell"] for cell in report["cells"]] == ["10"]
+    rendered = json.dumps(report)
+    assert all(node.id not in rendered for node in fixture.evidence.context.nodes)
 
 
 def test_confirm_before_review_refuses_without_attempts(tmp_path: Path) -> None:
     fixture, _, state = campaign(tmp_path)
     with pytest.raises(InteractionError, match="interaction-calibration-review-required"):
         run(fixture, state, "confirm")
+    before = state.path.read_bytes()
+    with state.acquire_lock():
+        owned = _Campaign(
+            fixture.evidence, fixture.prepared, state, fixture.store, lambda: datetime.now(UTC)
+        )
+        with pytest.raises(InteractionError, match="interaction-calibration-review-required"):
+            owned.open_confirmation()
+    assert state.path.read_bytes() == before
     assert fixture.runner.attempts == []
+
+
+@pytest.mark.parametrize("fault", ["missing-calibration", "unarchived-calibration"])
+def test_review_rechecks_saved_child_calibration_before_committing_confirmation(
+    tmp_path: Path, fault: str
+) -> None:
+    from ithrl.run_state import SampledRunState
+
+    fixture, _, parent = campaign(tmp_path)
+    assert run(fixture, parent).state.phase == "review"
+    before = parent.path.read_bytes()
+    with parent.acquire_lock():
+        owned = _Campaign(
+            fixture.evidence, fixture.prepared, parent, fixture.store, lambda: datetime.now(UTC)
+        )
+        file = owned.child(owned.state.members[0])
+        with file.acquire_lock(fixture.store, recover_store=False):
+            payload = json.loads(file.path.read_text())
+            if fault == "missing-calibration":
+                payload["blocks"] = []
+            else:
+                payload["blocks"][0]["archived"] = False
+            altered = SampledRunState.model_validate_json(json.dumps(payload))
+            file.path.write_text(altered.model_dump_json())
+        with pytest.raises(InteractionError, match="interaction-calibration-review-required"):
+            owned.open_confirmation()
+    assert parent.path.read_bytes() == before
+    assert len(fixture.runner.attempts) == 12
+
+
+def test_confirmation_refuses_a_child_bound_to_a_different_checkpoint_before_dispatch(
+    tmp_path: Path,
+) -> None:
+    from ithrl.run_state import SampledFinalSelection, SampledRunState
+
+    fixture, _, parent = campaign(tmp_path)
+    assert run(fixture, parent).state.phase == "review"
+    with parent.acquire_lock():
+        owned = _Campaign(
+            fixture.evidence, fixture.prepared, parent, fixture.store, lambda: datetime.now(UTC)
+        )
+        owned.open_confirmation()
+        child, plan = owned.state.members[0], owned.state.confirmation_plans[0]
+        file = owned.child(child)
+        with file.acquire_lock(fixture.store, recover_store=False):
+            payload = json.loads(file.path.read_text())
+            payload["selection"] = SampledFinalSelection(
+                checkpoint_digest="f" * 64, selected_at=owned.state.selected_at, plan=plan
+            ).model_dump(mode="json")
+            altered = SampledRunState.model_validate_json(json.dumps(payload))
+            file.path.write_text(altered.model_dump_json())
+        import asyncio
+
+        with pytest.raises(InteractionError, match="interaction-child-selection-mismatch"):
+            asyncio.run(owned.confirm())
+    assert len(fixture.runner.attempts) == 12
 
 
 @pytest.mark.parametrize("failure", ["fail", "model_drift"])

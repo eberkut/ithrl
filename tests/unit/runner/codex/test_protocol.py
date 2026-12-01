@@ -2,9 +2,12 @@ from __future__ import annotations
 
 import io
 import json
+import runpy
 from collections.abc import Iterable
 from dataclasses import asdict, replace
+from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -657,6 +660,51 @@ def test_completed_exchange_captures_final_response_usage_and_identity() -> None
     assert turn_start["params"]["effort"] == "low"
     assert turn_start["params"]["personality"] == "none"
     assert all(record["kind"] != "summary" for record in audit)
+
+
+def test_standalone_worker_protocol_import_completes_the_same_exchange(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = Path(protocol.__file__)
+    monkeypatch.syspath_prepend(str(source.parent))
+    # The isolated worker imports sibling modules without an installed package.
+    with patch.dict("sys.modules", {"ithrl.runner.codex.protocol_contracts": None}):
+        standalone = runpy.run_path(str(source))
+        output = io.BytesIO()
+        audit = io.StringIO()
+        result = standalone["run_session"](
+            io.BytesIO(_server_bytes(_successful_exchange())), output, audit, _request()
+        )
+        assert asdict(result) == asdict(_run(_successful_exchange())[0])
+        assert json.loads(output.getvalue().splitlines()[-1])["method"] == "turn/start"
+
+
+def test_optional_turn_settings_are_omitted_when_not_selected() -> None:
+    request = _request()
+    request.update(effort=None, personality=None)
+    outcome, client, _ = _run(_successful_exchange(), request=request)
+    assert outcome.status == "completed"
+    turn = next(message for message in client if message.get("method") == "turn/start")
+    assert "effort" not in turn["params"]
+    assert "personality" not in turn["params"]
+
+
+def test_zero_output_usage_does_not_invent_behavioral_output_before_a_failure() -> None:
+    usage = _usage()
+    usage["params"]["tokenUsage"]["last"]["outputTokens"] = 0
+    usage["params"]["tokenUsage"]["total"]["outputTokens"] = 0
+    outcome, _, _ = _run([*_prefix(), usage])
+    assert outcome.status == "error"
+    assert outcome.error_code == "unexpected-eof"
+    assert outcome.usage == ProtocolUsage(input_tokens=100, output_tokens=0, cached_input_tokens=10)
+    assert not outcome.behavior_output_observed
+
+
+def test_late_thread_started_cannot_change_verified_thread_identity() -> None:
+    notification = {"method": "thread/started", "params": {"thread": {"id": "other-thread"}}}
+    outcome, _, _ = _run([*_prefix(), notification])
+    assert outcome.status == "error"
+    assert outcome.error_code == "identity-mismatch"
 
 
 def test_initialization_uses_the_host_supplied_client_version() -> None:

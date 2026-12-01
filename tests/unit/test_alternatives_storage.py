@@ -434,6 +434,28 @@ def test_parent_load_binds_location_store_and_implementation(
         assert parent.load(store, require_current_implementation=False) == changed
 
 
+@pytest.mark.parametrize("source", ["measurement.py", "behavior.py"])
+def test_parent_fingerprint_includes_measurement_and_target_evaluation(
+    family: Family, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    import ithrl
+
+    state, store = family
+    parent = AlternativesStateFile.create(state)
+    changed = Path(ithrl.__file__).parent / source
+    read = Path.read_bytes
+
+    def replacement(path: Path) -> bytes:
+        data = read(path)
+        return data + b"\n# changed implementation\n" if path == changed else data
+
+    monkeypatch.setattr(Path, "read_bytes", replacement)
+    with parent.acquire_lock():
+        with pytest.raises(AlternativesError, match="implementation-changed"):
+            parent.load(store)
+        assert parent.load(store, require_current_implementation=False) == state
+
+
 @pytest.mark.parametrize("corruption", ["duplicate-schema", "wrong-schema", "missing-file"])
 def test_parent_load_refuses_invalid_private_metadata_without_repairing_it(
     family: Family, corruption: str
