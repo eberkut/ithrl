@@ -207,10 +207,10 @@ jobs:
             uv run --locked --group audit pip-audit --strict --disable-pip --require-hashes -r /dev/stdin
 
       - name: Run tests
-        env:
-          # Collect branch coverage once; run the full suite on every Python version.
-          PYTEST_ADDOPTS: ${{ matrix.python-version != '3.14' && '--no-cov' || '' }}
-        run: uv run pytest --ignore=tests/packaging --durations=20
+        # Keep coverage options local to this invocation, away from nested pytest runs.
+        run: |
+          uv run pytest --ignore=tests/packaging --durations=20 \
+            ${{ matrix.python-version != '3.14' && '--no-cov' || '' }}
 
   python-tests:
     name: Python tests

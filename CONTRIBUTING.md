@@ -70,8 +70,8 @@ wheel from the sdist outside the checkout. Version output must match artifact me
 local wheel as an isolated tool, pass its path to `uv tool install` or `pipx install`.
 
 For local matrix runs, set `UV_PYTHON` on every command. Use separate environments, test caches and
-coverage files for parallel runs; otherwise run versions sequentially. Set `PYTEST_ADDOPTS=--no-cov`
-for compatibility runs without coverage.
+coverage files for parallel runs; otherwise run versions sequentially. Pass `--no-cov` directly to
+pytest for compatibility runs without coverage.
 
 Install the local hooks with `uv run pre-commit install`; run them on the whole repository with
 `uv run pre-commit run --all-files`. Ruff and rumdl format files in place. CI checks formatting
