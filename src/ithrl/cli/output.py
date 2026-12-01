@@ -18,8 +18,7 @@ from rich.text import Text
 from typer._click import ClickException
 from typer._click.core import Exit
 from typer._click.exceptions import BadParameter
-from typer._types import TyperChoice
-from typer.core import TyperGroup
+from typer.core import TyperGroup, TyperOption
 
 from ithrl.experiment import SamplingEligibilityPolicy
 from ithrl.observations import Observation, ObservationOutcome
@@ -420,16 +419,15 @@ class JsonAwareGroup(TyperGroup):
 
 
 def _safe_usage_message(error: ClickException) -> str:
-    """Describe declared choices without repeating a rejected private value."""
+    """Use declared option help without repeating a rejected private value."""
 
-    if (
-        isinstance(error, BadParameter)
-        and error.param is not None
-        and isinstance(error.param.type, TyperChoice)
-    ):
+    if isinstance(error, BadParameter) and isinstance(error.param, TyperOption):
         names = "/".join(error.param.opts)
-        choices = ", ".join(str(choice) for choice in error.param.type.choices)
-        return f"Invalid value for {names}; allowed values: {choices}."
+        if error.ctx is not None:
+            record = error.param.get_help_record(error.ctx)
+            if record is not None:
+                names = record[0]
+        return f"Invalid value for {names}. See --help for constraints."
     return str(error)
 
 

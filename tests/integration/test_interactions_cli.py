@@ -211,6 +211,18 @@ def test_json_choice_errors_show_declared_options_without_private_rejected_value
     assert private not in result.output
 
 
+def test_json_range_errors_direct_the_operator_to_declared_constraints() -> None:
+    result = CliRunner().invoke(
+        app, ["prepare", "interaction", "case", "--alpha", "2", "--format", "json"]
+    )
+    assert result.exit_code == 2, result.output
+    report = json.loads(result.output)
+    assert report["error_code"] == "invalid-command-line"
+    assert "--alpha" in report["message"]
+    assert "--help" in report["message"]
+    assert "2" not in report["message"]
+
+
 @pytest.mark.parametrize("which", ["profile", "selection"])
 @pytest.mark.parametrize("corruption", ["duplicate", "nonfinite", "depth"])
 def test_private_json_is_strict_before_typed_parsing(

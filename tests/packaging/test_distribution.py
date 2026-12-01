@@ -456,6 +456,27 @@ def _assert_installed_workflow(wheel: Path, tmp_path: Path, expected_version: st
     assert "Test how agent context affects a model decision" in help_result.stdout
     version_result = _run(str(executable), "--version", cwd=runtime, env=child_environment)
     assert version_result.stdout == f"ithrl {expected_version}\n"
+    for arguments, option, choices in (
+        (("inspect", "interaction", "result.json"), "--cell", ("11", "10", "01", "00")),
+        (("prepare", "interaction", "case"), "--direction", ("positive", "negative")),
+    ):
+        private = "PRIVATE-REJECTED-CHOICE"
+        invalid = _run(
+            str(executable),
+            *arguments,
+            option,
+            private,
+            "--format",
+            "json",
+            cwd=runtime,
+            env=child_environment,
+            expected_exits=(2,),
+        )
+        report = json.loads(invalid.stdout)
+        assert report["error_code"] == "invalid-command-line"
+        assert option in report["message"]
+        assert all(choice in report["message"] for choice in choices)
+        assert private not in invalid.stdout + invalid.stderr
     skill_result = _run(
         str(python),
         "-I",

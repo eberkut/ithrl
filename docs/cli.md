@@ -44,7 +44,7 @@ $ ithrl fuzz [OPTIONS] {CASE_OR_RUN}
 
 **Arguments**:
 
-* `CASE_OR_RUN`: Case, or saved run/result with --resume.  [required]
+* `CASE_OR_RUN <path>`: Case, or saved run/result with --resume.  [required]
 
 **Options**:
 
@@ -78,7 +78,7 @@ $ ithrl compare [OPTIONS] {CASE_OR_RUN}
 
 **Arguments**:
 
-* `CASE_OR_RUN`: Case, or canonical saved run with --resume.  [required]
+* `CASE_OR_RUN <path>`: Case, or canonical saved run with --resume.  [required]
 
 **Options**:
 
@@ -114,7 +114,7 @@ $ ithrl cost [OPTIONS] [observations]
 
 **Arguments**:
 
-* `observations`: Existing observation database; omit with --scenario.
+* `observations <path>`: Existing observation database; omit with --scenario.
 
 **Options**:
 
@@ -143,7 +143,7 @@ $ ithrl extract [OPTIONS] [SOURCE]
 
 **Arguments**:
 
-* `SOURCE`: Saved native session or supported synthetic trace. Omit to discover sessions.
+* `SOURCE <path>`: Saved native session or supported synthetic trace. Omit to discover sessions.
 
 **Options**:
 
@@ -154,7 +154,7 @@ $ ithrl extract [OPTIONS] [SOURCE]
 * `--decision <str>`: Completed decision ID.
 * `--target <str>`: Target ID or unique target type.
 * `--text-contains <str>`: Literal text required in a native final response.
-* `--text-contains-any <str>`: Alternative literal text for a native final response. Repeat for each alternative.
+* `--text-contains-any <list[str]>`: Alternative literal text for a native final response. Repeat for each alternative.
 * `--command-contains <str>`: Literal text required in a native shell command.
 * `-o, --output <path>`: Path for the new case. Existing paths are not overwritten.
 * `--format <human|json>`: Output format.  [default: human]
@@ -179,7 +179,7 @@ $ ithrl shrink [OPTIONS] {CASE_OR_RESULT}
 
 **Arguments**:
 
-* `CASE_OR_RESULT`: Case directory. With --resume, use a result or active run directory.  [required]
+* `CASE_OR_RESULT <dir>`: Case directory. With --resume, use a result or active run directory.  [required]
 
 **Options**:
 
@@ -240,7 +240,7 @@ $ ithrl alternatives discover [OPTIONS] {plan}
 
 **Arguments**:
 
-* `plan`: Private plan directory from prepare alternatives.  [required]
+* `plan <path>`: Private plan directory from prepare alternatives.  [required]
 
 **Options**:
 
@@ -262,7 +262,7 @@ $ ithrl alternatives confirm [OPTIONS] {run}
 
 **Arguments**:
 
-* `run`: Canonical alternatives run directory.  [required]
+* `run <path>`: Canonical alternatives run directory.  [required]
 
 **Options**:
 
@@ -282,7 +282,7 @@ $ ithrl alternatives resume [OPTIONS] {run}
 
 **Arguments**:
 
-* `run`: Canonical alternatives run directory.  [required]
+* `run <path>`: Canonical alternatives run directory.  [required]
 
 **Options**:
 
@@ -325,7 +325,7 @@ $ ithrl interaction calibrate [OPTIONS] {plan}
 
 **Arguments**:
 
-* `plan`: Private plan directory from prepare interaction.  [required]
+* `plan <path>`: Private plan directory from prepare interaction.  [required]
 
 **Options**:
 
@@ -347,7 +347,7 @@ $ ithrl interaction confirm [OPTIONS] {run}
 
 **Arguments**:
 
-* `run`: Canonical interaction run directory.  [required]
+* `run <path>`: Canonical interaction run directory.  [required]
 
 **Options**:
 
@@ -367,7 +367,7 @@ $ ithrl interaction resume [OPTIONS] {run}
 
 **Arguments**:
 
-* `run`: Canonical interaction run directory.  [required]
+* `run <path>`: Canonical interaction run directory.  [required]
 
 **Options**:
 
@@ -412,7 +412,7 @@ $ ithrl inspect alternatives [OPTIONS] {run}
 
 **Arguments**:
 
-* `run`: Canonical run directory or saved alternative result JSON.  [required]
+* `run <path>`: Canonical run directory or saved alternative result JSON.  [required]
 
 **Options**:
 
@@ -432,7 +432,7 @@ $ ithrl inspect interaction [OPTIONS] {run}
 
 **Arguments**:
 
-* `run`: Canonical run directory or saved interaction result JSON.  [required]
+* `run <path>`: Canonical run directory or saved interaction result JSON.  [required]
 
 **Options**:
 
@@ -455,7 +455,7 @@ $ ithrl inspect costs [OPTIONS] {report}
 
 **Arguments**:
 
-* `report`: Saved token-cost report.  [required]
+* `report <path>`: Saved token-cost report.  [required]
 
 **Options**:
 
@@ -478,7 +478,7 @@ $ ithrl inspect comparison [OPTIONS] {result}
 
 **Arguments**:
 
-* `result`: Saved comparison evidence.  [required]
+* `result <path>`: Saved comparison evidence.  [required]
 
 **Options**:
 
@@ -505,7 +505,7 @@ $ ithrl inspect tool [OPTIONS] {case}
 
 **Arguments**:
 
-* `case`: Case containing captured tool output.  [required]
+* `case <path>`: Case containing captured tool output.  [required]
 
 **Options**:
 
@@ -532,7 +532,7 @@ $ ithrl inspect reacquire [OPTIONS] {session}
 
 **Arguments**:
 
-* `session`: Explicit saved Codex or Copilot JSONL source.  [required]
+* `session <path>`: Explicit saved Codex or Copilot JSONL source.  [required]
 
 **Options**:
 
@@ -558,7 +558,7 @@ $ ithrl inspect sections [OPTIONS] {case}
 
 **Arguments**:
 
-* `case`: Case containing the original evidence.  [required]
+* `case <path>`: Case containing the original evidence.  [required]
 
 **Options**:
 
@@ -581,7 +581,7 @@ $ ithrl inspect retained [OPTIONS] {case}
 
 **Arguments**:
 
-* `case`: Case containing the original evidence.  [required]
+* `case <path>`: Case containing the original evidence.  [required]
 
 **Options**:
 
@@ -629,7 +629,7 @@ $ ithrl prepare shrink [OPTIONS] {case}
 
 **Arguments**:
 
-* `case`: Extracted native case directory.  [required]
+* `case <path>`: Extracted native case directory.  [required]
 
 **Options**:
 
@@ -660,7 +660,7 @@ $ ithrl prepare compare [OPTIONS] {case}
 
 **Arguments**:
 
-* `case`: Immutable source case directory.  [required]
+* `case <path>`: Immutable source case directory.  [required]
 
 **Options**:
 
@@ -674,8 +674,8 @@ $ ithrl prepare compare [OPTIONS] {case}
 * `--result <path>`: Published retained reduction snapshot.
 * `--selection <path>`: Private explicit ContextSelection JSON; always a proposal.
 * `--proposal`: Accept an unconfirmed or incompatible saved selection without preservation claims.
-* `--remove <str>`: Original context ID to remove; repeat for more IDs.
-* `--section <str>`: Original CONTEXT:INDEX:SECTION_ID to remove; repeat within one field.
+* `--remove <list[str]>`: Original context ID to remove; repeat for more IDs.
+* `--section <list[str]>`: Original CONTEXT:INDEX:SECTION_ID to remove; repeat within one field.
 * `--span <str>`: One original tool text FIELD_ID:START:END span.
 * `--settings <path>`: Optional reusable comparison preparation TOML; explicit options override it.
 * `--calibration-samples <int range>`: Valid calibration samples per arm, without replacement slots.  [x&gt;=1]
@@ -707,7 +707,7 @@ $ ithrl prepare alternatives [OPTIONS] {case}
 
 **Arguments**:
 
-* `case`: Immutable source case directory.  [required]
+* `case <path>`: Immutable source case directory.  [required]
 
 **Options**:
 
@@ -746,7 +746,7 @@ $ ithrl prepare interaction [OPTIONS] {case}
 
 **Arguments**:
 
-* `case`: Immutable source case directory.  [required]
+* `case <path>`: Immutable source case directory.  [required]
 
 **Options**:
 
@@ -756,8 +756,8 @@ $ ithrl prepare interaction [OPTIONS] {case}
 * `--experiment <path>`: Exact resolved experiment associated with --preflight.
 * `--selection <path>`: Optional common omissions and frozen paragraph removal applied to every cell.
 * `--settings <path>`: Optional reusable interaction TOML; explicit options override it.
-* `--component-a <str>`: ID in the complete component A group; repeat for each record.
-* `--component-b <str>`: ID in the complete component B group; repeat for each record.
+* `--component-a <list[str]>`: ID in the complete component A group; repeat for each record.
+* `--component-b <list[str]>`: ID in the complete component B group; repeat for each record.
 * `--direction <positive|negative>`: Prespecified direction of the probability contrast J.
 * `--threshold <float range>`: Strict minimum directed interaction on the probability scale.  [0&lt;=x&lt;=2]
 * `--alpha <float range>`: Whole-family error allocation; each cell receives alpha/4.  [0&lt;=x&lt;=1]
