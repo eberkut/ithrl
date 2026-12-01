@@ -23,6 +23,7 @@ from ithrl.adapters.copilot.reacquisition import project_reacquisition
 from ithrl.adapters.registry import parse_session_bytes
 from ithrl.case import CaseEvidence
 from ithrl.context import ContextGraph, ContextNode, canonical_json_bytes, content_digest
+from ithrl.execution import ResolvedExecutionPlan
 from ithrl.extraction import extract_decision
 from ithrl.fuzz.generation import generate_mutations
 from ithrl.mutation import EditableText
@@ -164,6 +165,26 @@ def test_candidate_preparation(benchmark: Any, tmp_path: Path) -> None:
         prepare_candidate, args=(evidence, plan), rounds=20, iterations=5, warmup_rounds=2
     )
     assert result.retained_context_ids == tuple(node.id for node in evidence.context.nodes)
+
+
+@pytest.mark.parametrize("working_set", [1, 32], ids=["one-plan", "many-plans"])
+def test_repeated_execution_identity(benchmark: Any, tmp_path: Path, working_set: int) -> None:
+    original = prepare_experiment(_evidence(tmp_path)).execution_plan
+    plans = tuple(
+        original.model_copy(update={"runner_fingerprint": f"fixture-{index}"})
+        for index in range(working_set)
+    )
+    sources = tuple(plan.model_dump_json() for plan in plans)
+    expected = tuple(plan.digest for plan in plans)
+
+    def hydrate() -> tuple[str, ...]:
+        return tuple(
+            ResolvedExecutionPlan.model_validate_json(sources[index % working_set]).digest
+            for index in range(128)
+        )
+
+    result = benchmark.pedantic(hydrate, rounds=10, iterations=1, warmup_rounds=2)
+    assert result == tuple(expected[index % working_set] for index in range(128))
 
 
 @pytest.mark.parametrize("block_count", [1, 32], ids=["small", "history"])

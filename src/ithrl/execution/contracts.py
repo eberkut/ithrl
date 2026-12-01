@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -44,10 +45,33 @@ MAX_CANCELLATION_GRACE_SECONDS = 60
 MAX_NATIVE_OUTPUT_BYTES = 64 * 1024 * 1024
 MAX_DISPOSABLE_STATE_BYTES = 4 * 1024 * 1024 * 1024
 MAX_DISPOSABLE_STATE_ENTRIES = 1_000_000
+_MAX_CACHED_IDENTITY_CHARACTERS = 16 * 1024
 
 
 class _ImmutableContract(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+
+def _contract_digest(contract: _ImmutableContract) -> str:
+    if not _cacheable_execution_contract(contract):
+        return content_digest(contract.model_dump(mode="json"))
+    serialized = contract.model_dump_json()
+    if len(serialized) > _MAX_CACHED_IDENTITY_CHARACTERS:
+        return content_digest(contract.model_dump(mode="json"))
+    try:
+        return _cached_contract_digest(contract, serialized)
+    except TypeError:
+        # Serializable copies and contract subtypes can contain mutable fields.
+        return content_digest(contract.model_dump(mode="json"))
+
+
+@lru_cache(maxsize=16)
+def _cached_contract_digest(contract: _ImmutableContract, _json_identity: str) -> str:
+    # Execution identities have only frozen, hashable fields. Value keys remain
+    # correct across JSON hydration and model_copy updates, without retaining a
+    # copied model's stale cached property. The JSON key also distinguishes values
+    # such as 1.0 and 1 after an unvalidated copy. Keep the working set small.
+    return content_digest(contract.model_dump(mode="json"))
 
 
 class CapabilityProfile(_ImmutableContract):
@@ -117,7 +141,7 @@ class CapabilityProfile(_ImmutableContract):
     def digest(self) -> str:
         """Return the stable identity of the complete capability profile."""
 
-        return content_digest(self.model_dump(mode="json"))
+        return _contract_digest(self)
 
     @classmethod
     def deterministic_fake(cls, *, runner_version: str = "1") -> CapabilityProfile:
@@ -193,7 +217,7 @@ class SafetyPolicy(SafetyPolicyDeclarations):
     def digest(self) -> str:
         """Return the stable identity of the safety policy."""
 
-        return content_digest(self.model_dump(mode="json"))
+        return _contract_digest(self)
 
     @classmethod
     def credential_free(cls) -> SafetyPolicy:
@@ -219,7 +243,7 @@ class ResourceLimits(_ImmutableContract):
     def digest(self) -> str:
         """Return the stable identity of the resource limits."""
 
-        return content_digest(self.model_dump(mode="json"))
+        return _contract_digest(self)
 
     @classmethod
     def credential_free(cls) -> ResourceLimits:
@@ -250,9 +274,9 @@ class ExecutionPlanMetadata(_ImmutableContract):
 
     @property
     def digest(self) -> str:
-        """Recompute the plan identity without disclosing its private content."""
+        """Return the plan identity without disclosing its private content."""
 
-        return content_digest(self.model_dump(mode="json"))
+        return _contract_digest(self)
 
 
 class ResolvedExecutionPlan(_ImmutableContract):
@@ -309,24 +333,60 @@ class ResolvedExecutionPlan(_ImmutableContract):
     def inspection_metadata(self) -> ExecutionPlanMetadata:
         """Bind readable declarations to all execution inputs without persisting them."""
 
-        return ExecutionPlanMetadata(
-            plan_content_digest=content_digest(self.model_dump(mode="json")),
-            capability_digest=self.capability.digest,
-            safety_policy_digest=self.safety_policy.digest,
-            capture_type=self.capture_type,
-            candidate_materialization=self.candidate_materialization,
-            reconstruction_method=self.capability.reconstruction_method,
-            declared_policy=self.safety_policy.declarations,
-            resource_limits=self.resource_limits,
-            reasoning_omitted=self.codex_replay is not None,
-            reasoning_effort=self.reasoning_effort,
-        )
+        if not _cacheable_execution_contract(self):
+            return _inspection_metadata.__wrapped__(self, "")
+        serialized = self.model_dump_json()
+        if len(serialized) > _MAX_CACHED_IDENTITY_CHARACTERS:
+            return _inspection_metadata.__wrapped__(self, serialized)
+        try:
+            return _inspection_metadata(self, serialized)
+        except TypeError:
+            return _inspection_metadata.__wrapped__(self, serialized)
 
     @property
     def digest(self) -> str:
         """Commit to the full private plan and its independently inspectable declarations."""
 
         return self.inspection_metadata.digest
+
+
+@lru_cache(maxsize=16)
+def _inspection_metadata(plan: ResolvedExecutionPlan, _json_identity: str) -> ExecutionPlanMetadata:
+    return ExecutionPlanMetadata(
+        plan_content_digest=content_digest(plan.model_dump(mode="json")),
+        capability_digest=plan.capability.digest,
+        safety_policy_digest=plan.safety_policy.digest,
+        capture_type=plan.capture_type,
+        candidate_materialization=plan.candidate_materialization,
+        reconstruction_method=plan.capability.reconstruction_method,
+        declared_policy=plan.safety_policy.declarations,
+        resource_limits=plan.resource_limits,
+        reasoning_omitted=plan.codex_replay is not None,
+        reasoning_effort=plan.reasoning_effort,
+    )
+
+
+def _cacheable_execution_contract(contract: _ImmutableContract) -> bool:
+    # Subtypes can retain extra or excluded data absent from the enclosing JSON.
+    # Only the schemas whose complete retained fields we own enter these caches.
+    if type(contract) in (CapabilityProfile, SafetyPolicy, ResourceLimits):
+        return True
+    if isinstance(contract, ExecutionPlanMetadata):
+        return (
+            type(contract) is ExecutionPlanMetadata
+            and type(contract.declared_policy) is SafetyPolicyDeclarations
+            and type(contract.resource_limits) is ResourceLimits
+        )
+    if isinstance(contract, ResolvedExecutionPlan):
+        return (
+            type(contract) is ResolvedExecutionPlan
+            and type(contract.capability) is CapabilityProfile
+            and type(contract.safety_policy) is SafetyPolicy
+            and type(contract.resource_limits) is ResourceLimits
+            and type(contract.codex_replay) in (type(None), CodexReplayConfig)
+            and type(contract.grading) in (type(None), PatchGradingConfig)
+        )
+    return False
 
 
 type PreflightIssueCode = Literal[
