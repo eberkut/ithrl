@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from decimal import Decimal
+from importlib.metadata import version
 from pathlib import Path
 
 import pytest
@@ -282,7 +283,7 @@ def test_bundled_model_service_tiers_and_data_identity_are_explicit() -> None:
     assert implicit.provenance == default.provenance
     assert implicit.estimate(usage) == default.estimate(usage)
     assert default.provenance.source == "genai-prices-bundled"
-    assert default.provenance.package_version == "0.2.4"
+    assert default.provenance.package_version == version("genai-prices")
     assert len(default.provenance.data_digest) == 64
     assert default.provenance.timestamp_basis == "operator-selected-reference-time"
     with pytest.raises(ValidationError):
