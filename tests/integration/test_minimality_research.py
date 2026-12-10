@@ -2,27 +2,37 @@
 
 from __future__ import annotations
 
-import socket
 import subprocess
 import sys
-from importlib import import_module
 from pathlib import Path
 
-import pytest
 
+def test_minimality_main_verifies_without_network_or_process_dispatch() -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
 
-def test_minimality_main_verifies_without_network_or_process_dispatch(
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
-    monkeypatch.syspath_prepend(Path(__file__).parents[2])
-    study = import_module("research.minimality.study")
-
-    def forbidden(*_args: object, **_kwargs: object) -> None:
+def forbid_dispatch(event, args):
+    if event in {
+        "socket.__new__", "subprocess.Popen", "os.system",
+        "os.posix_spawn", "os.fork", "os.exec",
+    }:
         raise AssertionError("research attempted network or process dispatch")
 
-    monkeypatch.setattr(socket, "socket", forbidden)
-    monkeypatch.setattr(subprocess, "Popen", forbidden)
-    monkeypatch.setattr(sys, "argv", ["minimality-study", "--verify"])
-    study.main()
-    assert capsys.readouterr().out == "Minimality design checks verified.\n"
+sys.addaudithook(forbid_dispatch)
+sys.argv = ["minimality-study", "--verify"]
+from research.minimality import study
+study.main()
+""",
+        ],
+        cwd=Path(__file__).parents[2],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "Minimality design checks verified.\n"

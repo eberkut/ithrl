@@ -76,7 +76,7 @@ class Plan:
         return sum(a + b for a, b in self.targets)
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=128, typed=True)
 def endpoints(n: int, gamma: float) -> tuple[tuple[float, ...], tuple[float, ...]]:
     """Reuse the endpoint owner, caching only immutable count-derived numbers."""
 

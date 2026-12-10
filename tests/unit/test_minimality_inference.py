@@ -31,6 +31,18 @@ def _pairs() -> tuple[tuple[BinomialSample, BinomialSample], ...]:
     )
 
 
+@pytest.mark.parametrize("target", [True, 1.0], ids=["bool", "float"])
+@pytest.mark.parametrize("warm", [False, True], ids=["cold", "warm"])
+def test_endpoint_target_validation_is_independent_of_cache_history(
+    target: object, warm: bool
+) -> None:
+    _inference.endpoints.cache_clear()
+    if warm:
+        _inference.endpoints(1, 0.0125)
+    with pytest.raises(ValueError, match="endpoint target outside the bounded research grid"):
+        _inference.endpoints(target, 0.0125)
+
+
 def test_complete_conjunction_requires_positive_loss_evidence_for_every_neighbor() -> None:
     plan = Plan(2, 120, 120, 120)
     preserving, losing = _pairs()
