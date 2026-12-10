@@ -19,8 +19,9 @@ from ithrl.case import CaseWorkspace
 from ithrl.case.filesystem import atomic_write
 from ithrl.cli import app
 from ithrl.cli.compare import prepare_comparison_profile
-from ithrl.cli.comparison_session import save_comparison_profile
+from ithrl.cli.comparison_session import ComparisonProfile, save_comparison_profile
 from ithrl.comparison.contracts import ComparisonConfiguration
+from ithrl.context import MAX_JSON_DEPTH
 from ithrl.experiment import parse_experiment_toml
 from ithrl.mutation import ContextSelection
 from ithrl.synthetic import extract_inference
@@ -226,7 +227,11 @@ def test_missing_settings_identify_the_required_options(inputs: Inputs, tmp_path
 @pytest.mark.parametrize("which", ["profile", "selection"])
 @pytest.mark.parametrize("corruption", ["duplicate", "nonfinite", "depth"])
 def test_private_json_validation_precedes_typed_parsing(
-    inputs: Inputs, tmp_path: Path, which: str, corruption: str
+    inputs: Inputs,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    which: str,
+    corruption: str,
 ) -> None:
     path = inputs.profile if which == "profile" else inputs.selection
     text = path.read_text()
@@ -239,13 +244,53 @@ def test_private_json_validation_precedes_typed_parsing(
     elif corruption == "nonfinite":
         text = text.replace("{", '{"private":NaN,', 1)
     else:
-        text = '{"private":' + "[" * 100 + "0" + "]" * 100 + "}"
+        text = '{"private":' + "[" * (MAX_JSON_DEPTH + 1) + "0" + "]" * (MAX_JSON_DEPTH + 1) + "}"
     path.write_text(text)
+    model = ComparisonProfile if which == "profile" else ContextSelection
+    typed_parser = Mock(wraps=model.model_validate_json)
+    monkeypatch.setattr(model, "model_validate_json", typed_parser)
     output = tmp_path / "plan"
     result = CliRunner().invoke(app, arguments(inputs, output))
     assert result.exit_code == 2, result.output
     assert not output.exists()
     assert "foreign" not in result.output
+    typed_parser.assert_not_called()
+
+
+@linux_publication
+@pytest.mark.parametrize("after_rename", [False, True])
+def test_preparation_reports_whether_a_plan_was_published_before_sync_failure(
+    inputs: Inputs,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    after_rename: bool,
+) -> None:
+    from ithrl.cli import comparison_preparation
+
+    output = tmp_path / "plan"
+    sync = comparison_preparation._sync_directory
+
+    def fail_sync(path: Path) -> None:
+        if output.exists() == after_rename:
+            raise OSError("PRIVATE_SYNC_FAILURE")
+        sync(path)
+
+    monkeypatch.setattr(comparison_preparation, "_sync_directory", fail_sync)
+    result = CliRunner().invoke(app, arguments(inputs, output))
+    assert result.exit_code == 2, result.output
+    report = json.loads(result.output)
+    assert output.exists() is after_rename
+    assert "PRIVATE_SYNC_FAILURE" not in result.output
+    if after_rename:
+        assert report["error_code"] == "preparation-published-durability-unconfirmed"
+        assert "preserve it; do not retry at the same path" in report["message"]
+        before = (output / "profile.json").read_bytes()
+        retry = CliRunner().invoke(app, arguments(inputs, output))
+        assert retry.exit_code == 2
+        assert (output / "profile.json").read_bytes() == before
+    else:
+        assert report["error_code"] == "ablation-input-invalid"
+        assert "was published" not in report["message"]
 
 
 @pytest.mark.parametrize("command", [["ablate", "unknown"], ["ablate", "calibrate"]])
@@ -430,25 +475,41 @@ def test_calibration_review_confirmation_and_offline_non_replay(
     missing_case = runner.invoke(app, ["inspect", "ablate", str(copied), "--format", "json"])
     assert missing_case.exit_code == 2, missing_case.output
     assert json.loads(missing_case.output)["error_code"] == "ablation-inspection-case-required"
-    copied_report = runner.invoke(
-        app,
-        [
-            "inspect",
-            "ablate",
-            str(copied),
-            "--case",
-            str(inputs.workspace.root),
-            "--format",
-            "json",
-        ],
-    )
-    assert copied_report.exit_code == 0, copied_report.output
-    assert json.loads(copied_report.output) == complete
+    archive = tmp_path / "archive" / "results" / ("ablation-" + "0" * 32 + ".json")
+    archive.parent.mkdir(parents=True, mode=0o700)
+    atomic_write(archive, snapshot.read_text())
+    for copy in (copied, archive):
+        copied_report = runner.invoke(
+            app,
+            [
+                "inspect",
+                "ablate",
+                str(copy),
+                "--case",
+                str(inputs.workspace.root),
+                "--format",
+                "json",
+            ],
+        )
+        assert copied_report.exit_code == 0, copied_report.output
+        assert json.loads(copied_report.output) == complete
     renamed = snapshot.with_name("ablation-" + "0" * 32 + ".json")
     atomic_write(renamed, snapshot.read_text())
     wrong_name = runner.invoke(app, ["inspect", "ablate", str(renamed), "--format", "json"])
     assert wrong_name.exit_code == 2, wrong_name.output
     assert json.loads(wrong_name.output)["error_code"] == "ablation-canonical-run-required"
+    copied_case = extract_inference(
+        Path(__file__).parents[1] / "fixtures/synthetic-trace.json",
+        inference_call_id="synthetic-ac-001",
+        case_path=tmp_path / "copied-case",
+    )
+    assert copied_case.load().digest == inputs.workspace.load().digest
+    overridden = runner.invoke(
+        app,
+        ["inspect", "ablate", str(renamed), "--case", str(copied_case.root), "--format", "json"],
+    )
+    assert overridden.exit_code == 2, overridden.output
+    assert json.loads(overridden.output)["error_code"] == "ablation-canonical-run-required"
     request_path = inputs.workspace.root / "request.json"
     original_request = request_path.read_bytes()
     changed = json.loads(original_request)

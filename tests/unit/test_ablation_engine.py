@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -11,6 +13,43 @@ from ithrl.ablation.contracts import AblationError
 from ithrl.ablation.results import ablation_report, load_ablation_result
 from native_support.ablation import campaign, run
 from native_support.comparison import CountingRunner
+
+pytestmark = pytest.mark.skipif(
+    sys.platform != "linux", reason="real family fixtures require atomic no-replace publication"
+)
+
+
+@pytest.mark.parametrize("rollback", ["opening", "publication"])
+def test_clock_rollback_during_review_leaves_confirmation_uncommitted(
+    tmp_path: Path,
+    rollback: str,
+) -> None:
+    from ithrl.ablation.engine import _Campaign
+
+    fixture, _, parent = campaign(tmp_path)
+    review = run(fixture, parent)
+    assert review.state.phase == "review"
+    before = parent.path.read_bytes()
+    opened = datetime.now(UTC) + timedelta(seconds=1)
+    times = iter((opened, opened - timedelta(microseconds=1)))
+    with parent.acquire_lock():
+        owner = _Campaign(
+            fixture.evidence, fixture.prepared, parent, fixture.store, lambda: next(times)
+        )
+        if rollback == "opening":
+            owner.clock = lambda: opened + timedelta(seconds=1)
+            owner.snapshot()
+            owner.clock = lambda: opened
+        with pytest.raises(AblationError, match="ablation-clock-precedes-progress"):
+            owner.open_confirmation()
+        assert parent.path.read_bytes() == before
+        assert owner.state.phase == "review"
+        assert not owner.state.confirmation_plans
+        assert len(fixture.runner.attempts) == 18
+        owner.clock = lambda: opened + timedelta(seconds=2)
+        owner.open_confirmation()
+        assert owner.state.phase == "confirmation"
+        assert len(fixture.runner.attempts) == 18
 
 
 def test_minimal_family_requires_review_and_confirms_all_neighbors(tmp_path: Path) -> None:

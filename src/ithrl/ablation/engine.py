@@ -33,7 +33,7 @@ from ithrl.ablation.results import (
 )
 from ithrl.ablation.storage import AblationStateFile, replace_state
 from ithrl.case import CaseEvidence
-from ithrl.case.filesystem import file_identity
+from ithrl.case.filesystem import file_identity, sync_directory
 from ithrl.context import content_digest
 from ithrl.families.collection import (
     candidate_materialization,
@@ -242,9 +242,14 @@ class _Campaign:
     def open_confirmation(self) -> None:
         if self.state.phase != "review":
             raise AblationError("ablation-calibration-review-required")
+        path = self.state.profile.case_path / "results" / (self.state.run_id + ".json")
+        review = load_ablation_result(path)
         opened = max(self.clock(), self.state.selected_at + timedelta(microseconds=1))
+        if opened < review.recorded_at:
+            raise AblationError("ablation-clock-precedes-progress")
         plans: list[SamplingBlockPlan] = []
         calibration: list[SamplingBlockEvidence] = []
+        runs: list[SampledRunState] = []
         for member in self.state.members:
             file = self.child(member)
             with file.acquire_lock(self.store, recover_store=False):
@@ -260,6 +265,7 @@ class _Campaign:
             if any(item.observation.recorded_at > opened for item in blocks[0].attempts):
                 raise AblationError("ablation-clock-precedes-progress")
             calibration.append(blocks[0])
+            runs.append(run)
             plans.append(
                 make_confirmation_plan(
                     run_id=member.run_id,
@@ -272,7 +278,11 @@ class _Campaign:
                     provider_calls_per_attempt=self.cost.provider_calls,
                 )
             )
-        self.update(
+        recorded_at = self.clock()
+        if recorded_at < opened:
+            raise AblationError("ablation-clock-precedes-progress")
+        state = replace_state(
+            self.state,
             phase="confirmation",
             confirmation_opened_at=opened,
             confirmation_plans=tuple(plans),
@@ -281,7 +291,16 @@ class _Campaign:
             ),
             refusal=None,
         )
-        self.snapshot()
+        result = AblationEvidence(
+            state=state,
+            runs=tuple(runs),
+            blocks=tuple(calibration),
+            execution_metadata=state.profile.execution_plan.inspection_metadata,
+            recorded_at=recorded_at,
+        )
+        self.file.write(state)
+        self.state = state
+        write_ablation_result(path, result)
 
     async def confirm(self) -> None:
         for child, plan in zip(self.state.members, self.state.confirmation_plans, strict=True):
@@ -325,6 +344,15 @@ async def run_ablation(
             result = _snapshot_owned(state_file, store, clock)
             result.validate_for_case(evidence)
             return result
+        if state.phase != "review" or action == "confirm":
+            # A prior rename may be visible after its directory sync failed.
+            # Re-establish all canonical authority before any sibling can dispatch.
+            sync_directory(state_file.path.parent)
+            for child in state.members:
+                if child.slot in state.initialized_children:
+                    file = state_file.child_file(state, child)
+                    with file.acquire_lock(store, recover_store=False):
+                        sync_directory(file.path.parent)
         campaign = _Campaign(evidence, prepared, state_file, store, clock)
         campaign.snapshot().validate_for_case(evidence)
         try:

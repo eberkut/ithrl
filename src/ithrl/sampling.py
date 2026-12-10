@@ -372,7 +372,8 @@ async def _collect_sampling_block_owned(
             return SamplingCollectionResult(block, usage, "unsafe-prior-attempt")
         # Owned progress cannot change during read-only lookup. Time spent in
         # that lookup pays down the same pause; it does not start another one.
-        delay = max(0.0, initial_pause - (clock() - now).total_seconds())
+        pacing_ready_at = now + timedelta(seconds=initial_pause)
+        delay = max(0.0, (pacing_ready_at - clock()).total_seconds())
         if delay:
             # Wait before publishing any reservation. Cancellation leaves no dispatch to replay.
             snapshot = None
@@ -403,6 +404,7 @@ async def _collect_sampling_block_owned(
             )
             if reason is not None:
                 return SamplingCollectionResult(block, refreshed, reason)
+        remaining_pause = max(0.0, (pacing_ready_at - reserved_at).total_seconds())
         reason = _budget_reason(
             state,
             plan,
@@ -410,12 +412,14 @@ async def _collect_sampling_block_owned(
             remaining,
             cost,
             active,
-            initial_pause_seconds=max(0.0, initial_pause - (reserved_at - now).total_seconds()),
+            initial_pause_seconds=remaining_pause,
         )
         if reason is not None:
             return SamplingCollectionResult(block, refreshed, reason)
         if not plan.frozen_at <= reserved_at < plan.expires_at:
             return SamplingCollectionResult(block, refreshed, "freshness-expired")
+        if remaining_pause:
+            return SamplingCollectionResult(block, refreshed, "clock-precedes-progress")
         if not active:
             state = state_file.admit_block(store, plan)
             active = True

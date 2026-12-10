@@ -6,7 +6,7 @@ import asyncio
 import json
 import sys
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, override
 from unittest.mock import Mock
 
 import pytest
@@ -24,8 +24,9 @@ from ithrl.cli import ablation as ablation_cli
 from ithrl.cli import app
 from ithrl.cli.output import OutputFormat
 from ithrl.mutation import ContextSelection
+from ithrl.runner import PreparedAttempt, RunResult
 from native_support.ablation import campaign, run
-from native_support.comparison import ComparisonFixture
+from native_support.comparison import ComparisonFixture, CountedFixtureRunner
 
 linux_publication = pytest.mark.skipif(
     sys.platform != "linux", reason="publication requires Linux atomic no-replace rename"
@@ -36,11 +37,85 @@ type CompletedFamily = tuple[ComparisonFixture, AblationStateFile, AblationEvide
 
 @pytest.fixture(scope="module")
 def completed_family(tmp_path_factory: pytest.TempPathFactory) -> CompletedFamily:
-    fixture, _, parent = campaign(tmp_path_factory.mktemp("ablation-cli-refusals"))
+    class RecordedCalls(CountedFixtureRunner):
+        @override
+        async def run(
+            self, attempt: PreparedAttempt, *, runtime_deadline: float | None = None
+        ) -> RunResult:
+            result = await super().run(attempt, runtime_deadline=runtime_deadline)
+            return result.model_copy(
+                update={
+                    "provider": attempt.execution_plan.capability.provider,
+                    "endpoint": attempt.execution_plan.capability.endpoint,
+                    "accounting": result.accounting.model_copy(
+                        update={"provider_calls_started": 1, "provider_calls_completed": 1}
+                    ),
+                }
+            )
+
+    fixture, _, parent = campaign(
+        tmp_path_factory.mktemp("ablation-cli-refusals"), runner=RecordedCalls()
+    )
     assert run(fixture, parent).state.phase == "review"
     complete = run(fixture, parent, "confirm")
     assert complete.state.phase == "complete"
     return fixture, parent, complete
+
+
+@linux_publication
+@pytest.mark.parametrize("action", ["resume", "confirm"])
+@pytest.mark.parametrize("failure", ["source", "report", "snapshot", "accounting"])
+def test_report_only_continuation_never_turns_saved_usage_into_zero_calls(
+    completed_family: CompletedFamily,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+    failure: str,
+) -> None:
+    fixture, parent, complete = completed_family
+    expected_usage = results.ablation_report(complete)["usage"]
+    assert expected_usage["charged_provider_calls"] > 0
+    before = parent.path.read_bytes(), fixture.store.path.read_bytes()
+    attempts = len(fixture.runner.attempts)
+    runtime = Mock(
+        side_effect=AssertionError("report-only continuation must not prepare a runtime")
+    )
+    monkeypatch.setattr(ablation_cli, "_prepare_runtime", runtime)
+    if failure in {"source", "accounting"}:
+        monkeypatch.setattr(
+            "ithrl.ablation.inference.require_exact_numerics",
+            Mock(side_effect=ImportError("PRIVATE_MISSING_NUMERICS")),
+        )
+    elif failure == "report":
+        monkeypatch.setattr(
+            results, "ablation_report", Mock(side_effect=ImportError("PRIVATE_MISSING_NUMERICS"))
+        )
+    else:
+        monkeypatch.setattr(
+            engine, "snapshot_ablation", Mock(side_effect=ImportError("PRIVATE_SNAPSHOT_FAILURE"))
+        )
+    if failure == "accounting":
+        monkeypatch.setattr(
+            "ithrl.families.results.family_usage",
+            Mock(side_effect=RuntimeError("PRIVATE_ACCOUNTING_FAILURE")),
+        )
+    result = CliRunner().invoke(
+        app, ["ablate", action, str(parent.path.parent), "--format", "json"]
+    )
+    assert result.exit_code == (2 if failure == "snapshot" else 70), result.output
+    report = json.loads(result.output)
+    if failure in {"source", "report"}:
+        assert report["provider_call_accounting"] == "durable"
+        assert report["usage"] == expected_usage
+    else:
+        assert report["provider_call_accounting"] == "unknown"
+        assert "usage" not in report
+    assert "provider_calls" not in report
+    assert "confirmed" not in report
+    assert "members" not in report
+    assert len(fixture.runner.attempts) == attempts
+    assert (parent.path.read_bytes(), fixture.store.path.read_bytes()) == before
+    runtime.assert_not_called()
+    _assert_private(result.output, complete.state.profile.case_path)
 
 
 def _assert_private(output: str, root: Path) -> None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta, tzinfo
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Literal, Self, override
 
@@ -17,6 +18,7 @@ from ithrl.experiment import SampledFamilyCollectionPlan
 from ithrl.mutation import ContextSelection
 from ithrl.observations import (
     Observation,
+    SamplingBlockEvidence,
     SamplingBlockPlan,
     SamplingBudgetAllowance,
     sampling_schedule,
@@ -310,6 +312,55 @@ def test_parent_admission_runs_again_after_global_pacing_before_reservation(
     assert fixture.runner.attempts == []
     with state.acquire_lock(fixture.store):
         assert state.load(fixture.store).pending is None
+
+
+@pytest.mark.parametrize("scope", ["child", "parent"])
+def test_clock_slew_during_pacing_stops_before_a_new_reservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope: str
+) -> None:
+    fixture, prepared, state, authority, plan = _family(
+        tmp_path, inter_attempt_delay_seconds=5 if scope == "child" else 0
+    )
+    current = plan.frozen_at
+    latest: datetime | None = None
+    recovered = False
+
+    def progress(block: SamplingBlockEvidence) -> None:
+        nonlocal latest
+        if block.attempts:
+            latest = block.attempts[-1].observation.recorded_at
+
+    def parent_delay(*, now: datetime) -> float:
+        return 0.0 if latest is None else max(0.0, 5 - (now - latest).total_seconds())
+
+    async def wait(seconds: float) -> None:
+        nonlocal current
+        assert state.load(fixture.store).pending is None
+        current += timedelta(seconds=seconds if recovered else seconds / 2)
+
+    if scope == "parent":
+        monkeypatch.setattr(authority, "pacing_delay", parent_delay)
+    monkeypatch.setattr(sampling.asyncio, "sleep", wait)
+    stopped = _collect(
+        fixture, prepared, state, plan, authority, clock=lambda: current, on_progress=progress
+    )
+    assert stopped.stop_reason == "clock-precedes-progress"
+    assert stopped.evidence.original_counts.valid == 1
+    assert len(fixture.runner.attempts) == 1
+    first = fixture.runner.attempts[0].attempt_id
+    with state.acquire_lock(fixture.store):
+        assert state.load(fixture.store).pending is None
+    assert latest is not None
+    recovered = True
+    current = latest + timedelta(seconds=5)
+    completed = _collect(
+        fixture, prepared, state, plan, authority, clock=lambda: current, on_progress=progress
+    )
+    assert completed.complete
+    assert len(fixture.runner.attempts) == 3
+    assert sum(attempt.attempt_id == first for attempt in fixture.runner.attempts) == 1
+    times = [item.observation.recorded_at for item in completed.evidence.attempts]
+    assert all((right - left).total_seconds() >= 5 for left, right in pairwise(times))
 
 
 @pytest.mark.parametrize(("wall", "freshness"), [(18, 600), (1000, 19)])

@@ -531,6 +531,7 @@ def ablation_implementation_digest() -> str:
                 "text_sections.py",
                 "case/filesystem.py",
                 "runner/contracts.py",
+                "runner/fake.py",
                 "runner/model_identity.py",
                 "runner/codex/runner.py",
                 "runner/codex/materialize.py",

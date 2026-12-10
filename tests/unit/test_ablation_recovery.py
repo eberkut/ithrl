@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from contextlib import closing, suppress
 from datetime import timedelta
 from pathlib import Path
@@ -14,7 +15,180 @@ from ithrl.ablation.storage import AblationStateFile
 from ithrl.run_state import SampledRunStateFile
 from native_support.ablation import campaign, run
 
+linux_publication = pytest.mark.skipif(
+    sys.platform != "linux", reason="real family fixtures require atomic no-replace publication"
+)
 
+
+def test_parent_fingerprint_includes_fake_runner_behavior(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ithrl
+    from ithrl.ablation.contracts import AblationError
+
+    fixture, _, parent = campaign(tmp_path)
+    with parent.acquire_lock():
+        state = parent.load(fixture.store)
+    source = Path(ithrl.__file__).parent / "runner" / "fake.py"
+    read = Path.read_bytes
+
+    def changed(path: Path) -> bytes:
+        data = read(path)
+        return data + b"\n# changed fake predicate\n" if path == source else data
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", changed)
+        with parent.acquire_lock():
+            with pytest.raises(AblationError, match="ablation-implementation-changed"):
+                parent.load(fixture.store)
+            assert parent.load(fixture.store, require_current_implementation=False) == state
+    with parent.acquire_lock():
+        assert parent.load(fixture.store) == state
+    assert not fixture.runner.attempts
+
+
+@linux_publication
+def test_child_initialization_retry_requires_directory_durability_before_its_marker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ithrl.ablation.storage as storage
+    import ithrl.run_state as run_state
+    from native_support.ablation import now
+
+    fixture, _, parent = campaign(tmp_path)
+    with parent.acquire_lock():
+        owner = _Campaign(fixture.evidence, fixture.prepared, parent, fixture.store, now)
+        child = owner.state.members[0]
+        file = parent.child_file(owner.state, child)
+        before = parent.path.read_bytes()
+        sync = run_state._sync_directory
+
+        def lose_after_rename(path: Path) -> None:
+            if path == file.path.parent and file.path.exists():
+                raise OSError("child directory sync failed")
+            sync(path)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(run_state, "_sync_directory", lose_after_rename)
+            with pytest.raises(OSError, match="child directory sync failed"):
+                owner.child(child)
+        assert file.path.exists()
+        assert parent.path.read_bytes() == before
+
+        def refuse_retry(path: Path) -> None:
+            assert path == file.path.parent
+            raise OSError("child retry sync failed")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "sync_directory", refuse_retry)
+            with pytest.raises(OSError, match="child retry sync failed"):
+                owner.child(child)
+        assert parent.path.read_bytes() == before
+        assert not parent.load(fixture.store).initialized_children
+        assert not fixture.runner.attempts
+
+        events = []
+        write = parent.write
+
+        def synced(path: Path) -> None:
+            events.append("sync")
+            storage_sync(path)
+
+        def marked(state: Any) -> None:
+            events.append("marker")
+            write(state)
+
+        storage_sync = storage.sync_directory
+        with monkeypatch.context() as patch:
+            patch.setattr(storage, "sync_directory", synced)
+            patch.setattr(parent, "write", marked)
+            owner.child(child)
+        assert events == ["sync", "marker"]
+        assert parent.load(fixture.store).initialized_children == (child.slot,)
+
+
+@linux_publication
+@pytest.mark.parametrize("boundary", ["parent", "last-selection"])
+def test_active_retry_syncs_all_visible_authority_before_any_sibling_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    import json
+
+    import ithrl.ablation.engine as engine
+    import ithrl.run_state as run_state
+
+    fixture, _, parent = campaign(tmp_path)
+    review = run(fixture, parent)
+    assert review.state.phase == "review"
+    with parent.acquire_lock():
+        last = parent.child_file(review.state, review.state.members[-1])
+    retry_root = parent.path.parent if boundary == "parent" else last.path.parent
+    with monkeypatch.context() as patch:
+        if boundary == "parent":
+            publish = parent.publish_json
+
+            def refuse_sync(_path: Path) -> None:
+                raise OSError("canonical directory sync failed")
+
+            def lose_parent(state: Any) -> None:
+                publish(state, sync=refuse_sync)
+
+            patch.setattr(parent, "publish_json", lose_parent)
+        else:
+            sync = run_state._sync_directory
+
+            def lose_last_selection(path: Path) -> None:
+                if path == retry_root and json.loads(last.path.read_text())["selection"]:
+                    raise OSError("canonical directory sync failed")
+                sync(path)
+
+            patch.setattr(run_state, "_sync_directory", lose_last_selection)
+        with pytest.raises(OSError, match="canonical directory sync failed"):
+            run(fixture, parent, "confirm")
+    with parent.acquire_lock():
+        frozen = parent.load(fixture.store)
+    assert frozen.phase == "confirmation"
+    assert len(fixture.runner.attempts) == 18
+    before = parent.path.read_bytes(), fixture.store.path.read_bytes()
+    engine_sync = engine.sync_directory
+
+    def refuse_continuation(path: Path) -> None:
+        if path == retry_root:
+            raise OSError("continuation sync failed")
+        engine_sync(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, "sync_directory", refuse_continuation)
+        with pytest.raises(OSError, match="continuation sync failed"):
+            run(fixture, parent, "resume")
+    assert (parent.path.read_bytes(), fixture.store.path.read_bytes()) == before
+    assert len(fixture.runner.attempts) == 18
+    events: list[Path | str] = []
+
+    def synced(path: Path) -> None:
+        events.append(path)
+        engine_sync(path)
+
+    async def stop_before_dispatch(*_args: Any, **_kwargs: Any) -> Any:
+        events.append("dispatch")
+        raise SystemExit("validated entry")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(engine, "sync_directory", synced)
+        patch.setattr(_Campaign, "collect", stop_before_dispatch)
+        with pytest.raises(SystemExit, match="validated entry"):
+            run(fixture, parent, "resume")
+    with parent.acquire_lock():
+        expected = [
+            parent.path.parent,
+            *(parent.child_file(frozen, child).path.parent for child in frozen.members),
+            "dispatch",
+        ]
+    assert events == expected
+    assert len(fixture.runner.attempts) == 18
+
+
+@linux_publication
 def test_process_loss_keeps_unresolved_dispatch_without_redispatch(tmp_path: Path) -> None:
     fixture, _, parent = campaign(tmp_path)
     fixture.runner.power_loss = True
@@ -29,6 +203,7 @@ def test_process_loss_keeps_unresolved_dispatch_without_redispatch(tmp_path: Pat
     assert result.confirmation().marginal_bounds is None
 
 
+@linux_publication
 def test_durable_observation_reconciles_once_after_lost_progress(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -58,6 +233,7 @@ def test_durable_observation_reconciles_once_after_lost_progress(
     assert all(child.pending is None for child in result.runs)
 
 
+@linux_publication
 def test_complete_calibration_is_reused_after_review_publication_loss(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -79,6 +255,7 @@ def test_complete_calibration_is_reused_after_review_publication_loss(
 
 
 @pytest.mark.parametrize("after", [False, True])
+@linux_publication
 def test_complete_final_manifest_precedes_all_child_selections_and_dispatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, after: bool
 ) -> None:
@@ -115,6 +292,7 @@ def test_complete_final_manifest_precedes_all_child_selections_and_dispatch(
     )
 
 
+@linux_publication
 def test_resuming_final_family_cannot_renew_its_freshness_clock(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -140,6 +318,7 @@ def test_resuming_final_family_cannot_renew_its_freshness_clock(
     assert len(fixture.runner.attempts) == 18
 
 
+@linux_publication
 def test_child_initialization_marker_is_monotone_and_allows_precommit_mkdir_recovery(
     tmp_path: Path,
 ) -> None:
@@ -163,6 +342,7 @@ def test_child_initialization_marker_is_monotone_and_allows_precommit_mkdir_reco
 
 
 @pytest.mark.parametrize("recorded", [False, True])
+@linux_publication
 def test_missing_initialized_child_never_erases_paid_or_unresolved_dispatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: bool
 ) -> None:
@@ -218,6 +398,7 @@ def test_missing_initialized_child_never_erases_paid_or_unresolved_dispatch(
     assert not child.path.exists()
 
 
+@linux_publication
 def test_orphan_observations_cannot_be_adopted_as_an_empty_child(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -280,6 +461,7 @@ def test_orphan_observations_cannot_be_adopted_as_an_empty_child(
     }
 
 
+@linux_publication
 def test_completed_canonical_resume_revalidates_current_observation_facts(
     tmp_path: Path,
 ) -> None:
@@ -364,6 +546,7 @@ def test_bound_hot_store_recovery_precedes_full_child_inventory_validation(tmp_p
 
 
 @pytest.mark.parametrize("snapshot", ["missing", "lagging"])
+@linux_publication
 def test_rolled_back_initialized_progress_cannot_hide_compatible_observations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, snapshot: str
 ) -> None:

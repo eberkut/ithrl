@@ -147,18 +147,21 @@ def validate_collection_order(
     blocks: tuple[SamplingBlockEvidence, ...],
     *,
     eligible: Callable[[SamplingBlockEvidence], bool],
+    inter_attempt_delay_seconds: int = 0,
     label: str = "family",
 ) -> tuple[tuple[tuple[SamplingBlockProgress, SamplingBlockEvidence], ...], bool]:
     """Require same-phase sibling collection to follow archived eligible progress.
 
-    Return calibration progress and whether any final dispatch has occurred. The
-    caller owns the calibration interpretation and permission to advance phases.
+    Enforce optional minimum gaps across children and phases. Return calibration
+    progress and whether any final dispatch has occurred. The caller owns the
+    calibration interpretation and permission to advance phases.
     """
 
     run_map = {run.run_id: run for run in runs}
     block_map = {block.plan.block_id: block for block in blocks}
     calibrations: list[tuple[SamplingBlockProgress, SamplingBlockEvidence]] = []
     confirmation_activity = False
+    previous_activity: datetime | None = None
     for role in ("calibration", "confirmation"):
         previous: tuple[SamplingBlockProgress, SamplingBlockEvidence] | None = None
         for index, run_id in enumerate(member_run_ids):
@@ -193,6 +196,15 @@ def validate_collection_order(
                 )
             ):
                 raise ValueError(f"{label} members violate frozen sequential collection order")
+            if inter_attempt_delay_seconds:
+                for timestamp in activity:
+                    if (
+                        previous_activity is not None
+                        and (timestamp - previous_activity).total_seconds()
+                        < inter_attempt_delay_seconds
+                    ):
+                        raise ValueError(f"{label} activity violates frozen inter-attempt pacing")
+                    previous_activity = timestamp
             if role == "calibration" and progress is not None and block is not None:
                 calibrations.append((progress, block))
             elif role == "confirmation":

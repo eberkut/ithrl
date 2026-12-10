@@ -150,6 +150,7 @@ class AblationEvidence(Contract):
             self.runs,
             self.blocks,
             eligible=self.block_eligible,
+            inter_attempt_delay_seconds=profile.configuration.limits.inter_attempt_delay_seconds,
             label="ablation",
         )
         if (activity or state.phase not in {"calibration", "stopped"}) and (

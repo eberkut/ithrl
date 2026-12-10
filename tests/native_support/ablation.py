@@ -40,6 +40,10 @@ def campaign(
     if redundant:
         runner.required_markers = frozenset({"A"})
     fixture = _fixture(tmp_path, runner=runner)
+    original_workspace = None
+    if fixture.prepared.execution_plan.capability.provider_calls_per_attempt:
+        original_workspace = tmp_path / "original"
+        original_workspace.mkdir(mode=0o700)
     nodes = {node.path: node.id for node in fixture.evidence.context.nodes}
     selection = ContextSelection(
         removed_context_ids=tuple(nodes[f"/input/{index}"] for index in (1, 3, 4, 5))
@@ -65,9 +69,7 @@ def campaign(
     profile = bind_ablation_profile(
         fixture.evidence,
         case_path=tmp_path / "case",
-        original_workspace=tmp_path
-        if fixture.prepared.execution_plan.capability.provider_calls_per_attempt
-        else None,
+        original_workspace=original_workspace,
         experiment=fixture.prepared.experiment,
         execution_plan=fixture.prepared.execution_plan,
         configuration=config,

@@ -260,6 +260,7 @@ class AblationStateFile(PrivateFamilyFile):
         with instance.acquire_lock(store, recover_store=False):
             if instance.load(store) != expected:
                 raise AblationError("ablation-uninitialized-child-progress")
+            sync_directory(instance.path.parent)
         self._validate_observation_inventory(expected, store)
         self.write(
             replace_state(state, initialized_children=(*state.initialized_children, child.slot))

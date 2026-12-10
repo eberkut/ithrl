@@ -53,10 +53,12 @@ from ithrl.experiment import NativeRunnerConfig
 from ithrl.families.storage import read_private_input as read_family_input
 from ithrl.mutation import ContextSelection
 from ithrl.observations import ObservationStoreRecoveryRequiredError
+from ithrl.preparation import PreparationError
 from ithrl.results.inspection import inspect_retained_result
 from ithrl.results.validation import loads_json
 
 if TYPE_CHECKING:
+    from ithrl.ablation.results import AblationEvidence
     from ithrl.ablation.storage import AblationStateFile
     from ithrl.case import CaseEvidence
     from ithrl.observations import ObservationStore
@@ -372,6 +374,16 @@ def prepare_ablation(
             workspace=original_workspace or workspace.root,
         )
         _render(_draft_report(prepared_profile), output_format)
+    except PreparationError as error:
+        if error.code != "preparation-published-durability-unconfirmed":
+            _refuse("prepare", output_format, error)
+        fail(
+            "The complete ablation plan was published, but its directory durability is unconfirmed. Inspect the existing --output privately and preserve it; do not retry at the same path.",
+            ExitCode.USAGE,
+            output_format,
+            "prepare",
+            error.code,
+        )
     except ImportError:
         fail(
             "Ablation preparation requires ithrl[ablation].",
@@ -469,6 +481,53 @@ def _recovery_refusal(
     raise typer.Exit(exit_code)
 
 
+def _finish_result(
+    result: AblationEvidence,
+    state_file: AblationStateFile,
+    output_format: OutputFormat,
+    *,
+    validate_source: bool = False,
+    exit_code: ExitCode = ExitCode.SUCCESS,
+    error_code: str | None = None,
+) -> None:
+    """Interpret saved evidence without losing its charges when interpretation fails."""
+    from ithrl.ablation.results import ablation_report
+
+    try:
+        if validate_source:
+            result.validate_for_case(CaseWorkspace.open(result.state.profile.case_path).load())
+        report = ablation_report(result)
+    except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:
+        if error_code is None:
+            exit_code = (
+                ExitCode.CANCELLED
+                if isinstance(error, (KeyboardInterrupt, asyncio.CancelledError))
+                else ExitCode.INTERNAL
+            )
+            error_code = "ablation-report-unavailable"
+        try:
+            from ithrl.families.results import family_usage
+
+            report = {
+                "schema_version": 1,
+                "kind": "ablation-error",
+                "run_id": result.state.run_id,
+                "phase": result.state.phase,
+                "provider_call_accounting": "durable",
+                "usage": family_usage(result.runs, result.blocks, now=result.recorded_at),
+                "pending_dispatches": sum(run.pending is not None for run in result.runs),
+                "message": "Execution evidence was saved; result interpretation is unavailable. Inspect the private run before further execution.",
+            }
+        except Exception:
+            _recovery_refusal(state_file, output_format, exit_code=exit_code)
+    _finish(
+        report,
+        output_format,
+        exit_code=exit_code if error_code is not None else None,
+        error_code=error_code,
+    )
+
+
 def _execute(
     *,
     evidence: CaseEvidence,
@@ -480,7 +539,6 @@ def _execute(
 ) -> None:
     """Recover durable accounting if execution stops after reservation or dispatch."""
     from ithrl.ablation.engine import run_ablation, snapshot_ablation
-    from ithrl.ablation.results import ablation_report
 
     exit_code = ExitCode.SUCCESS
     error_code = None
@@ -514,37 +572,7 @@ def _execute(
             result = snapshot_ablation(state_file, store)
         except Exception:
             _recovery_refusal(state_file, output_format, exit_code=exit_code)
-    try:
-        report = ablation_report(result)
-    except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:
-        if error_code is None:
-            exit_code = (
-                ExitCode.CANCELLED
-                if isinstance(error, (KeyboardInterrupt, asyncio.CancelledError))
-                else ExitCode.INTERNAL
-            )
-            error_code = "ablation-report-unavailable"
-        try:
-            from ithrl.families.results import family_usage
-
-            report = {
-                "schema_version": 1,
-                "kind": "ablation-error",
-                "run_id": result.state.run_id,
-                "phase": result.state.phase,
-                "provider_call_accounting": "durable",
-                "usage": family_usage(result.runs, result.blocks, now=result.recorded_at),
-                "pending_dispatches": sum(run.pending is not None for run in result.runs),
-                "message": "Execution evidence was saved; result interpretation is unavailable. Inspect the private run before further execution.",
-            }
-        except Exception:
-            _recovery_refusal(state_file, output_format, exit_code=exit_code)
-    _finish(
-        report,
-        output_format,
-        exit_code=exit_code if error_code is not None else None,
-        error_code=error_code,
-    )
+    _finish_result(result, state_file, output_format, exit_code=exit_code, error_code=error_code)
 
 
 @app.command()
@@ -710,11 +738,12 @@ def _continue(
             evidence, prepared = _prepare_runtime(state.profile, acknowledged=acknowledged)
     if report_only:
         from ithrl.ablation.engine import snapshot_ablation
-        from ithrl.ablation.results import ablation_report
 
-        result = snapshot_ablation(state_file, store)
-        result.validate_for_case(CaseWorkspace.open(state.profile.case_path).load())
-        _finish(ablation_report(result), output_format)
+        try:
+            result = snapshot_ablation(state_file, store)
+        except Exception:
+            _recovery_refusal(state_file, output_format)
+        _finish_result(result, state_file, output_format, validate_source=True)
         return
     _execute(
         evidence=evidence,
@@ -815,24 +844,24 @@ def inspect_ablation(
             if run.parent.name != ".runs" or _RUN_ID.fullmatch(run.name) is None:
                 raise AblationError("ablation-canonical-run-required")
             path = run.parent.parent / "results" / f"{run.name}.json"
-            source_case = run.parent.parent
+            source_case = case.absolute() if case is not None else run.parent.parent
+        elif case is not None:
+            source_case = case.absolute()
         elif run.parent.name == "results" and _RUN_ID.fullmatch(run.stem) is not None:
             source_case = run.parent.parent
-        elif case is None:
-            raise AblationError("ablation-inspection-case-required")
         else:
-            source_case = case.absolute()
+            raise AblationError("ablation-inspection-case-required")
         saved = load_ablation_result(path)
         if (
             not directory
-            and run.parent.name == "results"
+            and run.parent in {source_case / "results", saved.state.profile.case_path / "results"}
             and _RUN_ID.fullmatch(run.stem)
             and run.stem != saved.state.run_id
         ):
             raise AblationError("ablation-canonical-run-required")
         if directory and run != saved.state.profile.case_path / ".runs" / saved.state.run_id:
             raise AblationError("ablation-canonical-run-required")
-        evidence = CaseWorkspace.open(case.absolute() if case is not None else source_case).load()
+        evidence = CaseWorkspace.open(source_case).load()
         saved.validate_for_case(evidence)
         _render(ablation_report(saved), output_format)
     except ImportError:

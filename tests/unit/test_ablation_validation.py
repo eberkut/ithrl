@@ -5,7 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import sys
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +48,63 @@ def family(tmp_path_factory: pytest.TempPathFactory) -> Family:
     assert complete.state.phase == "complete"
     assert complete.confirmation().confirmed is True
     return fixture, review, complete
+
+
+@pytest.fixture(scope="module")
+def paced_family(tmp_path_factory: pytest.TempPathFactory) -> Family:
+    current = datetime.now(UTC)
+
+    def clock() -> datetime:
+        nonlocal current
+        current += timedelta(seconds=1)
+        return current
+
+    fixture, _, parent = campaign(
+        tmp_path_factory.mktemp("paced-ablation-validation"),
+        pacing_seconds=1,
+        wall_seconds=5000,
+        freshness_seconds=5000,
+        clock=clock,
+    )
+    review = run(fixture, parent, clock=clock)
+    complete = run(fixture, parent, "confirm", clock=clock)
+    assert complete.confirmation().confirmed is True
+    return fixture, review, complete
+
+
+def _confirmation_gap(payload: dict[str, Any], boundary: str, gap: float) -> None:
+    final = [block for block in payload["blocks"] if block["plan"]["role"] == "confirmation"]
+    if boundary == "within-block":
+        previous, current = final[0]["attempts"][-2:]
+    else:
+        previous, current = final[0]["attempts"][-1], final[1]["attempts"][0]
+    current["observation"]["recorded_at"] = (
+        datetime.fromisoformat(previous["observation"]["recorded_at"]) + timedelta(seconds=gap)
+    ).isoformat()
+
+
+@pytest.mark.parametrize("boundary", ["within-block", "between-children"])
+@pytest.mark.parametrize("gap", [0, 0.999999, 1])
+def test_loader_enforces_the_frozen_pacing_across_confirmation(
+    paced_family: Family, tmp_path: Path, boundary: str, gap: float
+) -> None:
+    payload = paced_family[2].model_dump(mode="json")
+    _confirmation_gap(payload, boundary, gap)
+    path = _private_json(tmp_path, payload)
+    if gap < 1:
+        with pytest.raises(ValueError, match="cannot load private ablation evidence"):
+            load_ablation_result(path)
+    else:
+        assert load_ablation_result(path).confirmation().confirmed is True
+
+
+@pytest.mark.parametrize("boundary", ["within-block", "between-children"])
+def test_zero_pacing_allows_equal_confirmation_observation_times(
+    family: Family, tmp_path: Path, boundary: str
+) -> None:
+    payload = family[2].model_dump(mode="json")
+    _confirmation_gap(payload, boundary, 0)
+    assert load_ablation_result(_private_json(tmp_path, payload)).confirmation().confirmed is True
 
 
 def _private_json(tmp_path: Path, payload: dict[str, Any]) -> Path:
