@@ -7,17 +7,12 @@ comparison, without identifying the original decision's cause or reproducing its
 
 The
 [README supported-inputs table](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs)
-defines public support. `extract` captures a decision. Reduction uses `prepare shrink` to generate
-its configuration and `shrink` to run it; `fuzz` tests mutations and `compare` tests a declared
-effect between two source-bound contexts. `prepare compare` authors an ablation pair offline from
-recorded facts. Alternative and interaction workflows prepare and collect bounded families.
-`inspect` reads saved results, source-bound fields or recorded compaction evidence
-without starting a runner or opening an observation store. Execution procedures belong in
-[native runs](native-runs.md), [comparison](comparison.md),
-[alternative contexts](alternatives.md) and [declared interactions](interactions.md);
-qualification evidence belongs in
-[measurements](measurements.md) and the [comparison study](research/comparative-debugging.md);
-[results](results.md) explains report interpretation.
+defines public support. The [user guides](index.md#start-here) cover workflow selection and
+execution; [results](results.md) explains report interpretation. Qualification evidence belongs in
+[measurements](measurements.md) and the [comparison study](research/comparative-debugging.md).
+`prepare` commands bind recorded facts without starting a harness. Structural preparation
+establishes neither current runtime admission nor native qualification; see
+[native preparation and admission](#native-preparation-and-admission) for that boundary.
 
 ## Adapters and runners
 
@@ -291,9 +286,14 @@ or starting a runner. Supplying the case additionally re-derives source partitio
 ### Shared family collection
 
 `families/` supplies private parent and child persistence, durable creation intents, aggregate
-admission, pacing, final plans and offline evidence validation for alternatives and interactions.
+admission, pacing, final plans and offline evidence validation for alternatives, interactions and
+ablation.
 Each workflow owns its selection, calibration and statistical rules. The shared two-arm sampler
 remains in `sampling.py`; collection alone establishes no verdict.
+
+Confirmation opens once after content-bound whole-family review. All final plans and child
+selections commit before final dispatch. Resume preserves the phase, cannot open confirmation
+at review and never repeats completed confirmation.
 
 A family owns one elapsed clock and one complete-family confirmation clock. Waiting for review
 consumes the elapsed budget; creating another child or resuming renews neither clock. Parent
@@ -302,9 +302,10 @@ pacing. Lock ordering is parent, child, then observation store. Committed child 
 interrupted creation; exact reservations reconcile recorded observations without replay. Directory
 entries are synced before dispatch so the ledgers remain reachable after a crash.
 
-Each selected member or interaction child retains one calibration block and one final block.
-Interaction children bind an explicit reference selection and cell-to-arm mapping; alternative
-members keep their unedited original reference. Offline validation checks observation ownership,
+Each selected alternative member, interaction pair or ablation pair retains one calibration block
+and one final block. Interaction children bind an explicit reference selection and cell-to-arm
+mapping; alternative and ablation children keep their unedited original reference. Offline
+validation checks observation ownership,
 collection order and preserved snapshot history. Parent manifests and child observations remain
 distinct; a result snapshot cannot replace dispatch state.
 
@@ -315,17 +316,13 @@ incomparable contexts, postselection calibration and family preservation inferen
 original stays unedited. An optional paragraph background stays fixed on candidate contexts,
 including discovery, and does not seed a reduced starting partition.
 
-The parent commits creation intents for one discovery child and each selected member. Each child
-has an exact family-bound collection procedure and retains authoritative observations, dispatch
-reservations and conservative charges in the existing sampled state and store. The shared family
-mechanisms enforce the alternative parent's global budget, pacing and confirmation authority.
+The parent binds one discovery child and a separate collection child for each selected member.
 
 Discovery calibrates the original, performs at most eight three-per-arm exploratory screens and
 counts pure refusals against its structural proposal ceiling. It freezes the selected contexts
 before collecting fresh postselection calibration. Successful calibration stops for review.
-Explicit confirmation commits all member holdout plans before final dispatch; resume cannot open
-that gate at review. Every member receives distinct fresh original observations. Completed
-confirmation cannot restart search or change the selected family.
+Every member receives distinct fresh original observations. Confirmation cannot restart search
+or change the selected family.
 
 `alternatives/inference.py` applies exact one-sided Clopper–Pearson preservation bounds with
 `alpha / (2 * Kmax)` per bound and fixed `Kmax=2`. `alternatives/results.py` binds resolved child
@@ -355,9 +352,7 @@ harness-owned materializations before collection; their hashes alone do not prov
 The interaction parent commits two collection-only children with cell pairs `(11,10)` and `(01,00)`.
 Calibration requires three eligible observations in each cell without rate ordering or a match
 minimum; zero matches can be valid. Components, direction, threshold, error allocation and fixed
-targets are frozen before calibration. After review, `ithrl interaction confirm` commits both
-final plans before dispatch. Reaching or inspecting `review` does not open confirmation; resume
-cannot open that gate, change the cell mapping or repeat completed confirmation.
+targets are frozen before calibration; the cell mapping remains fixed through confirmation.
 
 `interactions/inference.py` bounds the prespecified direction of `J=p11-p10-p01+p00` using four
 one-sided exact Clopper–Pearson endpoints, each allocated `alpha/4`. A strict lower bound above
@@ -370,6 +365,42 @@ The [interaction guide](interactions.md) owns preparation, calibration review, c
 and private offline inspection. The [accepted study](research/alternatives-and-interactions.md)
 owns statistical assumptions and sensitivity. Native usefulness and actual delivery remain subject
 to the separate [integrated qualification gate](https://github.com/eberkut/ithrl/issues/103).
+
+### Complete single-removal ablation
+
+`ablation/` binds one candidate and the complete dependency-valid neighborhood of retained
+whole-record removal roots. Preparation records exclusions and root aliases, preserves one optional
+frozen paragraph removal and refuses empty, unchanged, unsupported or oversized neighborhoods.
+One to eight effective neighbors accompany the candidate-preservation child; all children compare
+their tested context with distinct fresh observations of the full immutable original.
+
+The parent commits every child intent before calibration. Three eligible observations per arm are
+required, with at least two matches in every original arm and in the preservation candidate.
+Neighbor calibration permits zero matches; confirmation retains every required pair.
+
+Preparation must fit the complete neighborhood and its final evidence within bounded readers
+before dispatch; dropping neighbors to fit would change the claim. It bounds graph work to one
+million charged nodes and dependency edges, and reconstruction input to 256 MiB, including
+duplicates. Profiles and snapshots have a 64 MiB limit. Expanded parent, child and result metadata
+reserve another 65,536 bytes and 256 JSON items per planned observation; both serialized parent
+states and the expanded result must fit their byte and structural reader limits. Underfunded,
+oversized and mathematically unattainable families refuse before dispatch.
+
+`ablation/inference.py` evaluates one intersection–union conjunction using `alpha/2` per exact
+endpoint: candidate preservation uses a weak lower-bound inequality, and every neighbor's loss uses
+a strict upper-bound inequality. Partial, ineligible or late families release no bounds or gates.
+A complete family that fails a numerical gate remains unresolved; marginal diagnostics cannot
+become standalone findings. The [ablation guide](ablation.md) owns operation and reporting,
+while the [design](research/single-removal-minimality.md) owns the claim and cost rationale.
+
+`native_materialization.py` is the application owner that selects pure harness reconstruction from
+recorded execution facts without
+constructing a native runner, reading authentication or opening runtime output storage. Codex and
+Copilot own the corresponding materialization digest functions. Ablation preparation uses those
+identities to deduplicate neighbors; runtime admission rechecks current native configuration,
+policy and reconstruction. A recorded digest alone establishes neither delivery nor current
+configuration-only limits. Native ablation remains subject to
+[integrated qualification](https://github.com/eberkut/ithrl/issues/103).
 
 ## Source-bound tool output text
 
@@ -468,8 +499,13 @@ guidance is restored and verified before inference; current custom-instruction a
 are disabled. A managed-request gate allows one inference request, verifies policy and denies shell
 execution before continuation.
 
-After policy verification, up to two same-session `/meta` GETs may precede model-context
-verification. Their count is retained in native output. The model-catalogue GET allows three
+Passive command-availability notifications are bounded startup metadata; they do not register
+commands or relax the request gate. Native session errors remain ineligible runner failures with
+content-safe diagnostics.
+
+After policy verification, up to three `/meta` GETs may precede inference, scoped to global
+metadata or the selected session. Both scopes share this ceiling, and their count is retained in
+native output. The model-catalogue GET allows three
 connection attempts within the outer timeout, counted separately from inference; certificate
 failures remain terminal. Inference is never retried. Uncaptured historical guidance and
 harness-added context remain limits of the controlled prefix and policy.
@@ -554,6 +590,9 @@ Python module names are not public API commitments.
 | `interactions/contracts.py`, `interactions/preparation.py`, `interactions/inference.py` | Declared component/cell identities, common-background binding, prospective costs and exact directional interaction |
 | `interactions/storage.py`, `interactions/authority.py`, `interactions/engine.py`, `interactions/results.py` | Interaction parent authority, neutral calibration, reviewed final collection, recovery and offline evidence |
 | `cli/interactions.py`, `cli/family_runtime.py` | Interaction preparation and staged commands; shared family runtime/profile and private-store checks |
+| `ablation/contracts.py`, `ablation/preparation.py`, `ablation/inference.py` | Complete frozen removal neighborhood, source-bound candidate provenance, prospective budgets and conjunctive minimality inference |
+| `ablation/storage.py`, `ablation/authority.py`, `ablation/engine.py`, `ablation/results.py` | Ablation parent authority, whole-family calibration review, durable final collection and offline evidence |
+| `cli/ablation.py`, `native_materialization.py` | Ablation preparation and staged commands; pure recorded-input reconstruction through harness-owned materializers |
 | `workflow.py`, `results/` | Application phase composition and validated result models, summaries and snapshots |
 | `inspection.py`, `results/inspection.py`, `cli/inspect.py` | Offline result/case binding, retained-context interpretation, source section catalogs and CLI presentation |
 | `reacquisition.py`, `adapters/reacquisition.py`, `adapters/codex/reacquisition.py`, `adapters/copilot/reacquisition.py` | Passive compaction projections, exact adjacent-epoch matching and bounded reports |

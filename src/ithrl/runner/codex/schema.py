@@ -13,11 +13,14 @@ from typing import cast
 from jsonschema import Draft7Validator
 from jsonschema.exceptions import SchemaError
 from jsonschema.validators import validator_for
+from referencing import Registry
+from referencing.exceptions import Unresolvable
 
 from ithrl.context import JsonObject
 from ithrl.runner.codex.protocol import (
     ACTION_ITEM_TYPES,
     ACTION_REQUEST_METHODS,
+    ACTION_RESPONSES,
     PASSIVE_ITEM_TYPES,
 )
 
@@ -169,16 +172,36 @@ def _verify_client_contract(
     read_only = _tagged_variant(sandbox, "readOnly")
     if read_only is None or _property(read_only, "networkAccess").get("type") != "boolean":
         raise CodexSchemaError("Codex app-server has no supported turn sandbox policy")
+    _require_schema_samples(
+        schema,
+        [
+            (f"{method} request", {"id": 1, "method": method, "params": params})
+            for method, params in _client_request_samples()
+        ],
+        "client request",
+    )
+
+
+def _require_schema_samples(
+    schema: dict[str, object], samples: list[tuple[str, JsonObject]], label: str
+) -> None:
     try:
         validator_class = validator_for(schema, default=Draft7Validator)
         validator_class.check_schema(schema)
-        validator = validator_class(schema)
-    except SchemaError as error:
-        raise CodexSchemaError("Codex app-server client request schema is invalid") from error
-    for method, params in _client_request_samples():
-        request: JsonObject = {"id": 1, "method": method, "params": params}
-        if not validator.is_valid(request):
-            raise CodexSchemaError(f"Codex app-server {method} request shape is unsupported")
+        # Generated schemas may reference local definitions, never retrieve a
+        # remote schema or host file outside the native isolation boundary.
+        validator = validator_class(schema, registry=Registry())
+        for sample_label, sample in samples:
+            try:
+                valid = validator.is_valid(sample)
+            except (Unresolvable, RecursionError, TypeError) as error:
+                raise CodexSchemaError(
+                    f"Codex app-server {label} schema reference is unsupported"
+                ) from error
+            if not valid:
+                raise CodexSchemaError(f"Codex app-server {sample_label} shape is unsupported")
+    except (SchemaError, TypeError) as error:
+        raise CodexSchemaError(f"Codex app-server {label} schema is invalid") from error
 
 
 def _client_request_samples() -> list[tuple[str, JsonObject]]:
@@ -364,9 +387,22 @@ def _verify_response_contract(documents: dict[str, dict[str, object]]) -> None:
         documents["FileChangeRequestApprovalResponse.json"], "decision", "decline"
     ):
         raise CodexSchemaError("Codex file changes cannot be declined")
-    _require_properties(
-        documents["DynamicToolCallResponse.json"],
-        {"contentItems", "success"},
+    # Newer servers wrap the content-item response in a union. Validate the
+    # actual denial against the complete schema, including its discriminants.
+    dynamic = documents["DynamicToolCallResponse.json"]
+    content = dynamic
+    if "anyOf" in dynamic:
+        variants = _object_list(dynamic["anyOf"], "dynamic tool response union")
+        if not any(
+            variant.get("$ref") == "#/definitions/DynamicToolCallContentItems"
+            for variant in variants
+        ):
+            raise CodexSchemaError("Codex app-server dynamic tool content reference is unsupported")
+        content = _definition(dynamic, "DynamicToolCallContentItems")
+    _require_properties(content, {"contentItems", "success"}, "dynamic tool response")
+    _require_schema_samples(
+        dynamic,
+        [("dynamic tool denial", cast(JsonObject, ACTION_RESPONSES["item/tool/call"]))],
         "dynamic tool response",
     )
     elicitation = documents["McpServerElicitationRequestResponse.json"]

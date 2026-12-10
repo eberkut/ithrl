@@ -11,7 +11,7 @@ from ithrl.adapters import AdapterError
 from ithrl.adapters.contracts import NativeSession
 from ithrl.adapters.registry import decision_input_node_id
 from ithrl.case import CaseFormatError
-from ithrl.context import JsonObject, JsonValue
+from ithrl.context import JsonObject, JsonValue, content_digest
 from ithrl.extraction import validate_extracted_case
 from ithrl.mutation import (
     EditableText,
@@ -511,3 +511,49 @@ def _object(value: JsonValue | None) -> JsonObject:
 
 def _string(value: JsonValue | None) -> str | None:
     return value if isinstance(value, str) and value else None
+
+
+def validate_codex_materialization_identity(
+    materialized: CodexMaterialization,
+    attempt: PreparedAttempt,
+) -> None:
+    """Reject model/provider drift and reasoning-effort drift when effort was requested."""
+
+    capability = attempt.execution_plan.capability
+    if materialized.model != attempt.execution_plan.model_requested:
+        raise CodexMaterializationError(
+            code=CodexMaterializationErrorCode.INCOMPATIBLE_CASE,
+            message="the selected Codex model differs from the execution plan",
+        )
+    if materialized.provider != capability.provider:
+        raise CodexMaterializationError(
+            code=CodexMaterializationErrorCode.INCOMPATIBLE_CASE,
+            message="the selected Codex provider differs from the execution plan",
+        )
+    if (
+        attempt.execution_plan.reasoning_effort is not None
+        and materialized.effort != attempt.execution_plan.reasoning_effort
+    ):
+        raise CodexMaterializationError(
+            code=CodexMaterializationErrorCode.INCOMPATIBLE_CASE,
+            message="the selected Codex reasoning effort differs from the execution plan",
+        )
+
+
+def codex_materialization_digest(materialized: CodexMaterialization) -> str:
+    """Identity of the reconstructed inputs, shared by offline and runtime admission."""
+    return content_digest(
+        {
+            "model": materialized.model,
+            "provider": materialized.provider,
+            "effort": materialized.effort,
+            "personality": materialized.personality,
+            "base_instructions": materialized.base_instructions,
+            "developer_instructions": materialized.developer_instructions,
+            "history": list(materialized.history),
+            "turn_input": {
+                "items": list(materialized.turn_input.items),
+                "checkpoint_continuation": materialized.turn_input.checkpoint_continuation,
+            },
+        }
+    )

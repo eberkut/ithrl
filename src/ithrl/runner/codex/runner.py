@@ -23,7 +23,9 @@ from ithrl.runner.codex.materialize import (
     CodexMaterialization,
     CodexMaterializationError,
     CodexMaterializationErrorCode,
+    codex_materialization_digest,
     materialize_codex_attempt,
+    validate_codex_materialization_identity,
     validate_codex_output_limit,
 )
 from ithrl.runner.codex.policy import (
@@ -166,21 +168,7 @@ class CodexRunner:
         """Identify the reconstructed native inputs without starting Codex."""
 
         materialized = self._materialize_candidate(attempt)
-        return content_digest(
-            {
-                "model": materialized.model,
-                "provider": materialized.provider,
-                "effort": materialized.effort,
-                "personality": materialized.personality,
-                "base_instructions": materialized.base_instructions,
-                "developer_instructions": materialized.developer_instructions,
-                "history": list(materialized.history),
-                "turn_input": {
-                    "items": list(materialized.turn_input.items),
-                    "checkpoint_continuation": materialized.turn_input.checkpoint_continuation,
-                },
-            }
-        )
+        return codex_materialization_digest(materialized)
 
     def _materialize_candidate(self, attempt: PreparedAttempt) -> CodexMaterialization:
         try:
@@ -190,7 +178,7 @@ class CodexRunner:
                     "Codex replay does not match the selected runner",
                 )
             materialized = materialize_codex_attempt(attempt)
-            _validate_materialized_identity(materialized, attempt)
+            validate_codex_materialization_identity(materialized, attempt)
             validate_codex_output_limit(materialized, self._configuration.tool_output_token_limit)
             return materialized
         except CodexMaterializationError as error:
@@ -212,7 +200,7 @@ class CodexRunner:
         self._validate_attempt(attempt)
         try:
             materialized = materialize_codex_attempt(attempt)
-            _validate_materialized_identity(materialized, attempt)
+            validate_codex_materialization_identity(materialized, attempt)
             validate_codex_output_limit(materialized, self._configuration.tool_output_token_limit)
         except CodexMaterializationError as error:
             raise RunnerError(
@@ -418,31 +406,6 @@ def _validate_configuration(
         or runtime_deviation(runtime.identity) not in capability.deviations
     ):
         raise ValueError("Codex provider configuration does not match its capability profile")
-
-
-def _validate_materialized_identity(
-    materialized: CodexMaterialization,
-    attempt: PreparedAttempt,
-) -> None:
-    capability = attempt.execution_plan.capability
-    if materialized.model != attempt.execution_plan.model_requested:
-        raise CodexMaterializationError(
-            code=CodexMaterializationErrorCode.INCOMPATIBLE_CASE,
-            message="the selected Codex model differs from the execution plan",
-        )
-    if materialized.provider != capability.provider:
-        raise CodexMaterializationError(
-            code=CodexMaterializationErrorCode.INCOMPATIBLE_CASE,
-            message="the selected Codex provider differs from the execution plan",
-        )
-    if (
-        attempt.execution_plan.reasoning_effort is not None
-        and materialized.effort != attempt.execution_plan.reasoning_effort
-    ):
-        raise CodexMaterializationError(
-            code=CodexMaterializationErrorCode.INCOMPATIBLE_CASE,
-            message="the selected Codex reasoning effort differs from the execution plan",
-        )
 
 
 def _worker_request(

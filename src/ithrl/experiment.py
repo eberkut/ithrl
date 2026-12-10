@@ -408,7 +408,9 @@ class SampledFamilyCollectionPlan(_ImmutableContract):
 
     kind: Literal["family-collection"] = "family-collection"
     family_digest: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
-    slot: Annotated[str, Field(pattern=r"^(?:discovery|member-[12]|cells-[12])$")]
+    slot: Annotated[
+        str, Field(pattern=r"^(?:discovery|member-[12]|cells-[12]|preservation|neighbor-[1-8])$")
+    ]
     mode: Literal["discovery", "member"]
     calibration: FamilySamplingPairTargets
     search: SamplingPairTargets

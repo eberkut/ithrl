@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from contextlib import suppress
-from hashlib import sha256
 from pathlib import Path
 
 from ithrl.context import content_digest
@@ -30,6 +29,7 @@ from ithrl.runner.copilot.materialize import (
     CopilotMaterialization,
     CopilotMaterializationError,
     CopilotMaterializationErrorCode,
+    copilot_materialization_digest,
     materialize_copilot_attempt,
 )
 from ithrl.runner.copilot.policy import (
@@ -138,13 +138,7 @@ class CopilotRunner:
         """Identify the reconstructed native inputs without starting Copilot."""
 
         materialized = self._materialize_candidate(attempt)
-        return content_digest(
-            {
-                "native_session_sha256": sha256(materialized.native_session).hexdigest(),
-                "session_id": materialized.session_id,
-                "system_message": materialized.system_message,
-            }
-        )
+        return copilot_materialization_digest(materialized)
 
     def _materialize_candidate(self, attempt: PreparedAttempt) -> CopilotMaterialization:
         try:

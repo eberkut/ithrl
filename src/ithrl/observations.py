@@ -889,6 +889,40 @@ class ObservationStore:
         self.initialize()
         return self._select("experiment_digest = ?", (experiment_digest,), read_only=False)
 
+    def compatible_observation_ids(
+        self, identity: ObservationIdentity, *, limit: int
+    ) -> frozenset[str]:
+        """Read a bounded exact-identity inventory without initializing the store.
+
+        Parent workflows compare this inventory with committed child progress;
+        omitted observations cannot be erased by restoring older child state.
+        """
+        if type(limit) is not int or not 1 <= limit <= 2 * MAX_SAMPLING_ATTEMPTS + 6:
+            raise ValueError("compatible observation inventory requires a bounded limit")
+        try:
+            with self._existing_read_connection(strict_layout=False) as connection:
+                rows = connection.execute(
+                    "SELECT observation_id FROM observations WHERE case_digest = ? "
+                    "AND experiment_digest = ? AND runner_fingerprint = ? "
+                    "AND execution_plan_digest = ? AND target_digest = ? "
+                    "AND algorithm_digest = ? LIMIT ?",
+                    (*_identity_parameters(identity), limit + 1),
+                )
+                identifiers: set[str] = set()
+                for (identifier,) in rows:
+                    if (
+                        len(identifiers) >= limit
+                        or not isinstance(identifier, str)
+                        or not 1 <= len(identifier) <= 128
+                    ):
+                        raise ObservationStoreError(
+                            "compatible observation inventory exceeds its bounds"
+                        )
+                    identifiers.add(identifier)
+                return frozenset(identifiers)
+        except (sqlite3.Error, FileNotFoundError):
+            raise ObservationStoreError("cannot verify compatible observation inventory") from None
+
     def read_snapshot(
         self, *, case_digest: str, experiment_digest: str, limit: int = 10_000
     ) -> tuple[Observation, ...]:

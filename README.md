@@ -29,12 +29,12 @@ uv tool install 'ithrl[all]'
 This installs all features. You can also use `pipx install 'ithrl[all]'` or, in an existing virtual
 environment, `python -m pip install 'ithrl[all]'`. For a smaller installation, use `ithrl` without
 extras, or select `'ithrl[fuzz]'` for context fuzzing, `'ithrl[compare]'` for context comparison,
-`'ithrl[alternatives]'` for bounded alternative discovery, or `'ithrl[interaction]'` for declared
-two-component interactions.
+`'ithrl[alternatives]'` for bounded alternative discovery, `'ithrl[interaction]'` for declared
+two-component interactions, or `'ithrl[ablation]'` for complete single-removal ablations.
 
 Tested on Python 3.12–3.14. Linux is required for native runners and for preparing or running
-alternative and interaction workflows. APIs and saved formats may change before 1.0; keep your
-source sessions and record the version used for each case.
+alternative, interaction and ablation workflows. APIs and saved formats may change before 1.0; keep
+your source sessions and record the version used for each case.
 
 ## Try it
 
@@ -74,11 +74,7 @@ the repository. The
 [installation guide](https://github.com/eberkut/ithrl/blob/main/docs/agent-skill.md) covers both
 routes and matching the skill to your installed CLI.
 
-After installation, try:
-
-> Use the ithrl skill to run the bundled local example and explain the result.
-
-For a saved session, provide its path and ask:
+Give the agent the debugging question and saved session path. For example:
 
 > Use the ithrl skill to prepare a context-removal experiment for this session. Show me the
 > experiment plan and provider-call budget before execution.
@@ -96,6 +92,7 @@ Choose a workflow for your debugging question:
 | Test a selected context change | `ithrl compare` | [Context comparison](https://github.com/eberkut/ithrl/blob/main/docs/comparison.md) |
 | Discover a bounded family of preserving contexts | `ithrl prepare alternatives`, then `ithrl alternatives` | [Alternative contexts](https://github.com/eberkut/ithrl/blob/main/docs/alternatives.md) |
 | Test an interaction between two declared context components | `ithrl prepare interaction`, then `ithrl interaction` | [Declared interactions](https://github.com/eberkut/ithrl/blob/main/docs/interactions.md) |
+| Test a frozen candidate's complete single-removal neighborhood | `ithrl prepare ablate`, then `ithrl ablate` | [Single-removal ablation](https://github.com/eberkut/ithrl/blob/main/docs/ablation.md) |
 | Inspect saved context, compaction or results without model calls | `ithrl inspect` | [Results and privacy](https://github.com/eberkut/ithrl/blob/main/docs/results.md) |
 | Estimate costs from recorded or hypothetical token usage | `ithrl cost` | [Token-cost estimates](https://github.com/eberkut/ithrl/blob/main/docs/results.md#estimate-token-costs) |
 
@@ -124,8 +121,9 @@ private.
 | Codex CLI rollouts | Final responses | Experimental native runner; [paragraph-removal measurements](https://github.com/eberkut/ithrl/blob/main/docs/measurements.md#ordinary-session-paragraph-removal) | Experimental prior-user text appends | Experimental final-response [context bundles](https://github.com/eberkut/ithrl/blob/main/docs/research/comparative-debugging.md) and [tool output text spans](https://github.com/eberkut/ithrl/blob/main/docs/research/tool-output-interventions.md) under their qualified profiles | Unqualified | Exact recorded-operation and captured-result comparisons across compaction |
 | Copilot CLI session events | Final responses and shell requests | Experimental final-response paragraph removal and denied `bash` runner | Experimental prior-user text appends for final-response targets | Experimental final-response and denied `bash` [context bundles](https://github.com/eberkut/ithrl/blob/main/docs/research/comparative-debugging.md); final-response [tool output text spans](https://github.com/eberkut/ithrl/blob/main/docs/research/tool-output-interventions.md) under their qualified profiles | Unqualified | Exact recorded-operation and captured-result comparisons across compaction |
 
-[Alternative discovery](https://github.com/eberkut/ithrl/blob/main/docs/alternatives.md) and
-[declared interactions](https://github.com/eberkut/ithrl/blob/main/docs/interactions.md) have
+[Alternative discovery](https://github.com/eberkut/ithrl/blob/main/docs/alternatives.md),
+[declared interactions](https://github.com/eberkut/ithrl/blob/main/docs/interactions.md) and
+[single-removal ablation](https://github.com/eberkut/ithrl/blob/main/docs/ablation.md) have
 provider-free validation only. Native reconstruction and existing comparison qualification do not
 qualify these family workflows.
 

@@ -26,9 +26,8 @@ from ithrl.interactions.engine import _Campaign
 from ithrl.interactions.storage import InteractionStateFile, replace_state
 from ithrl.mutation import TextAppend, TextMutation
 from ithrl.observations import ObservationStore
-from native_support.comparison import ComparisonFixture
+from native_support.comparison import ComparisonFixture, CountedFixtureRunner
 from native_support.interaction import campaign, run
-from unit.test_alternatives_authority import CountedFixtureRunner
 
 type Family = tuple[ComparisonFixture, InteractionProfile, InteractionStateFile, InteractionState]
 

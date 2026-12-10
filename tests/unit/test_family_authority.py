@@ -18,8 +18,8 @@ from ithrl.families.authority import (
 from ithrl.interactions.contracts import InteractionChild, InteractionError
 from ithrl.interactions.engine import _Campaign
 from ithrl.run_state import SamplingDispatchReservation
+from native_support.comparison import CountedFixtureRunner
 from native_support.interaction import campaign
-from unit.test_alternatives_authority import CountedFixtureRunner
 
 
 def _protected_source(root: Path) -> dict[Path, bytes]:

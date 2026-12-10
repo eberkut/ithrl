@@ -63,6 +63,19 @@ class OutputFormat(StrEnum):
     JSON = "json"
 
 
+type BoundaryCommand = Literal[
+    "extract",
+    "shrink",
+    "inspect",
+    "prepare",
+    "cost",
+    "alternatives",
+    "interaction",
+    "ablate",
+]
+type ErrorCommand = Literal["ithrl", "fuzz", BoundaryCommand]
+
+
 class _OutputEnvelope(BaseModel):
     """Strict envelope for the current CLI output format."""
 
@@ -135,6 +148,7 @@ class ErrorOutput(_OutputEnvelope):
         "cost",
         "alternatives",
         "interaction",
+        "ablate",
     ]
     status: Literal["error"] = "error"
     exit_code: int
@@ -374,17 +388,7 @@ class JsonAwareGroup(TyperGroup):
                 **extra,
             )
         except ClickException as error:
-            command: Literal[
-                "ithrl",
-                "extract",
-                "shrink",
-                "fuzz",
-                "inspect",
-                "prepare",
-                "cost",
-                "alternatives",
-                "interaction",
-            ] = "ithrl"
+            command: ErrorCommand = "ithrl"
             context = getattr(error, "ctx", None)
             subcommand = context.find_root().invoked_subcommand if context is not None else None
             if subcommand == "extract":
@@ -403,6 +407,8 @@ class JsonAwareGroup(TyperGroup):
                 command = "alternatives"
             elif subcommand == "interaction":
                 command = "interaction"
+            elif subcommand == "ablate":
+                command = "ablate"
             report = ErrorOutput(
                 command=command,
                 exit_code=error.exit_code,
@@ -442,9 +448,7 @@ def _requests_json(arguments: Sequence[str]) -> bool:
 
 
 def command_boundary(
-    command: Literal[
-        "extract", "shrink", "inspect", "prepare", "cost", "alternatives", "interaction"
-    ],
+    command: BoundaryCommand,
 ) -> Callable[[Callable[..., None]], Callable[..., None]]:
     """Convert uncaught command failures to the public error format."""
 
@@ -486,6 +490,18 @@ def command_boundary(
         return guarded
 
     return decorate
+
+
+def render_family_report(report: dict[str, Any], output_format: OutputFormat) -> None:
+    """Render public family report data with plain terminal values or sorted JSON."""
+    if output_format is OutputFormat.JSON:
+        print_plain(console, json.dumps(report, sort_keys=True), soft_wrap=True)
+        return
+    for key, value in report.items():
+        print_plain(
+            console,
+            f"{key.replace('_', ' ')}: {json.dumps(value) if isinstance(value, (dict, list)) else value}",
+        )
 
 
 def render(report: CommandOutput, output_format: OutputFormat) -> None:
@@ -854,9 +870,7 @@ def fail(
     message: str,
     code: ExitCode,
     output_format: OutputFormat,
-    command: Literal[
-        "extract", "shrink", "inspect", "prepare", "cost", "alternatives", "interaction"
-    ],
+    command: BoundaryCommand,
     error_code: str,
 ) -> Never:
     if output_format is OutputFormat.JSON:

@@ -1,0 +1,73 @@
+{
+  "audit_date": "2026-12-08",
+  "code_commit": "4c0f6543a11743a011ba79a65b9afb157b2f46fd",
+  "harnesses": {
+    "codex": {
+      "distinct_neighbor_outputs_seen": 3,
+      "fixed_unprotected_count": 150,
+      "materializable_neighbors_checked": 3,
+      "mutable_root_count": 37,
+      "profile_candidate_removed_count": 1,
+      "profile_candidate_text_edit_count": 0,
+      "profile_case_digest_matches": true,
+      "protected_count": 7,
+      "refusal_codes": [],
+      "saved_selection_matches_profile_candidate": false,
+      "saved_selection_removed_count": 1,
+      "saved_selection_text_edit_count": 1,
+      "selected_materialization": "original-and-profile-candidate-reconstructed",
+      "source_backed_mutable_count": 37,
+      "source_unchanged": true,
+      "structural_unique_closure_neighbors": 36,
+      "unsafe_closure_refusals": 0,
+      "reconstructed_potential_family_at_most_two": false,
+      "runner_admissible_neighbor_count": null,
+      "confirmed_preserving_reproducer": false,
+      "native_admission": "not-established-by-this-audit"
+    },
+    "copilot": {
+      "distinct_neighbor_outputs_seen": 3,
+      "fixed_unprotected_count": 48,
+      "materializable_neighbors_checked": 3,
+      "mutable_root_count": 172,
+      "profile_candidate_removed_count": 15,
+      "profile_candidate_text_edit_count": 0,
+      "profile_case_digest_matches": true,
+      "protected_count": 38,
+      "refusal_codes": [],
+      "saved_selection_matches_profile_candidate": false,
+      "saved_selection_removed_count": 1,
+      "saved_selection_text_edit_count": 0,
+      "selected_materialization": "original-and-profile-candidate-reconstructed",
+      "source_backed_mutable_count": 172,
+      "source_unchanged": true,
+      "structural_unique_closure_neighbors": 156,
+      "unsafe_closure_refusals": 1,
+      "reconstructed_potential_family_at_most_two": false,
+      "runner_admissible_neighbor_count": null,
+      "confirmed_preserving_reproducer": false,
+      "native_admission": "not-established-by-this-audit"
+    }
+  },
+  "issue100_selection_scope": {
+    "absence_claim": "standalone-json-descriptors-only",
+    "profiles_with_embedded_context_selections": "not-audited-for-selection-equivalence",
+    "standalone_selection_descriptors": "none-found"
+  },
+  "kind": "ordinary-minimality-source-inventory",
+  "method": "pure source reconstruction owners only; bounded at eight candidate outputs per harness; no runtime discovery, native process, network, detection, or provider call",
+  "schema_version": 1,
+  "selection_binding_scope": "recorded profile candidate used for pure reconstruction; separately saved selection mismatch is recorded per harness",
+  "scope": "dated private-source audit; sanitized counts and pure reconstruction, not runtime admission, behavioral preservation or qualification",
+  "additional_artifacts": {
+    "alternative_rehearsals": {
+      "paragraph_selection_descriptor_files": 35,
+      "context_removals_per_descriptor": 0,
+      "text_edits_per_descriptor": 1,
+      "source_binding_established_by_this_audit": false,
+      "confirmed_preserving_reproducer": false,
+      "complete_neighborhood_established": false
+    }
+  },
+  "public_reproduction_limit": "source artifacts remain private; the public study recomputes synthetic and numerical evidence, not this historical inventory"
+}

@@ -7,8 +7,8 @@ or repair graders.
 
 Research evidence does not establish product support. The
 [supported-inputs table](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs)
-defines current capabilities, and [native measurements](../measurements.md) record qualification
-for specific workloads and profiles.
+defines current capabilities, and [native measurements](../measurements.md) record outcomes, costs
+and qualification limits for specific workloads and profiles.
 
 | Study | Question and evidence |
 | --- | --- |
@@ -23,6 +23,7 @@ for specific workloads and profiles.
 | [Comparative debugging](comparative-debugging.md) | Source-bound contexts, directed fresh confirmation, constructed repair tasks and ordinary Codex/Copilot investigations, with costs and interpretation limits |
 | [Context ablation design](ablation-design.md) | Full-original and retained baselines, saved-selection admission, offline preparation contracts and costs, provider-free examples and bounded ordinary-workflow validation |
 | [Alternatives and interactions](alternatives-and-interactions.md) | Bounded preserving-context families, four-cell interaction, exact inference, recovery and conditional cost proposals |
+| [Single-removal minimality](single-removal-minimality.md) | Complete frozen neighborhoods, conjunctive inference, power/cost limits, a separate ordinary semantic-ablation result and the implementation contract |
 | [Localized tool output interventions](tool-output-interventions.md) | Source-bound field edits, native delivery controls, ordinary final-response confirmation, practical review and complete-study costs |
 
 ## Reproduce the synthetic studies
@@ -40,6 +41,9 @@ Source packages contain the models, configurations and reference results:
   constructed alternatives and interaction counterexamples, exact family inference/power, logical
   recovery checks and prospective complete-workflow budgets; no native execution or feature
   implementation.
+- [`research/minimality/`](https://github.com/eberkut/ithrl/tree/main/research/minimality): complete
+  dependency-valid neighborhoods, conjunctive minimality inference, independent numerical checks
+  and complete-phase power/cost comparisons for the single-removal claim.
 
 Each package documents its verification commands and coverage. They run without credentials or
 provider calls. Native measurements are reported separately;

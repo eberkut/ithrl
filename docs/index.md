@@ -23,6 +23,8 @@ Choose the task you want to complete:
 | Search for text appends that decrease the target's match rate | [Context fuzzing](fuzzing.md) |
 | Test whether a selected context change repairs or degrades behavior | [Context comparison](comparison.md) |
 | Discover structurally distinct preserving contexts without a provider | [Alternative contexts](alternatives.md) |
+| Test an interaction between two declared context components without a provider | [Declared interactions](interactions.md) |
+| Test a frozen candidate's complete single-removal neighborhood without a provider | [Single-removal ablation](ablation.md) |
 | Inspect compaction without model calls | [Recorded operations and captured results](results.md#inspect-recorded-compaction) |
 | Inspect saved results or estimate token costs | [Results and privacy](results.md) |
 | Use ithrl through a coding agent | [Agent skill](agent-skill.md) |

@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import json
 import ssl
+import subprocess
 import sys
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -15,6 +18,12 @@ import httpx
 import pytest
 
 from ithrl.runner.copilot import worker
+from ithrl.runner.copilot.protocol import CopilotProtocolError, parse_output
+from ithrl.runner.copilot.protocol.contracts import (
+    MAX_COMMAND_DESCRIPTION_LENGTH,
+    MAX_OUTPUT_LINE_BYTES,
+)
+from ithrl.runner.copilot.protocol.parser import physical_forward_count
 
 
 @pytest.mark.parametrize(
@@ -182,9 +191,9 @@ def test_explicit_reasoning_effort_reaches_sdk_resume_options(tmp_path: Path, ef
     request = {**_request(tmp_path), "reasoningEffort": effort}
     parsed = worker._parse_request(json.dumps(request).encode())
     options = worker._resume_options(parsed, on_event=None, on_permission_request=None)
-    assert options["reasoning_effort"] == effort
+    assert options["inference"]["reasoning_effort"] == effort
     original = worker._resume_options(_request(tmp_path), on_event=None, on_permission_request=None)
-    assert "reasoning_effort" not in original
+    assert "inference" not in original
 
 
 @pytest.mark.parametrize("effort", [None, "", "bad effort", "x" * 65])
@@ -364,19 +373,16 @@ def test_sdk_restore_options_clear_ambient_surfaces_and_preserve_system(
     request["target"] = target
     options = worker._resume_options(request, on_event=None, on_permission_request=None)
     assert options["model"] == "fixture-model"
-    assert options["available_tools"] == tools
+    assert options["tools"]["available_tools"] == tools
     assert options["system_message"] == {"mode": "replace", "content": request["systemMessage"]}
     assert options["continue_pending_work"] is options["allow_transcript_recovery"] is False
     assert options["suppress_resume_event"] is True
-    assert options["autopilot"] == {"continuation_enabled": False, "max_continues": 0}
-    for name in (
-        "enable_config_discovery",
-        "enable_managed_settings",
-        "request_extensions",
-        "request_canvas_renderer",
-    ):
-        assert options[name] is False
-    assert options["capi"]["enable_web_socket_responses"] is False
+    assert options["execution"]["autopilot"] == {"continuation_enabled": False, "max_continues": 0}
+    assert options["enable_config_discovery"] is False
+    assert options["github"]["fetch_managed_settings"] is False
+    assert options["extensions"]["enabled"] is False
+    assert options["canvases"]["request_renderer"] is False
+    assert options["github"]["capi"]["enable_web_socket_responses"] is False
 
 
 def test_session_auth_options_use_only_explicit_token_and_keep_managed_login_fallback(
@@ -385,17 +391,138 @@ def test_session_auth_options_use_only_explicit_token_and_keep_managed_login_fal
     monkeypatch.setenv("COPILOT_GITHUB_TOKEN", "ambient-fixture-token")
     request = _request(tmp_path)
     options = worker._resume_options(request, on_event=None, on_permission_request=None)
-    assert "github_token" not in options
-    assert "use_logged_in_user" not in options
+    assert "token" not in options["github"]
+    assert "use_logged_in_user" not in options["github"]
     explicit = worker._resume_options(
         request, on_event=None, on_permission_request=None, github_token="selected-fixture-token"
     )
-    assert explicit["github_token"] == "selected-fixture-token"
+    assert explicit["github"]["token"] == "selected-fixture-token"
     assert "ambient-fixture-token" not in repr(explicit)
     assert "selected-fixture-token" not in json.dumps(request)
     request["githubToken"] = "selected-fixture-token"
     with pytest.raises(worker.WorkerError, match="unsupported shape"):
         worker._parse_request(json.dumps(request).encode())
+
+
+@pytest.mark.parametrize("target", ["final-response", "shell-action"])
+def test_installed_sdk_serializes_controlled_resume_options_without_starting_runtime(
+    tmp_path: Path, target: str
+) -> None:
+    # Pytest imports this test directory as the top-level "copilot" package.
+    # A fresh isolated interpreter exercises the installed SDK without that alias.
+    result = subprocess.run(  # noqa: S603 - interpreter, script and fixture arguments are test-owned.
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            "import runpy, sys; from pathlib import Path; "
+            "runpy.run_path(sys.argv[1])['_assert_installed_sdk_resume_options']"
+            "(Path(sys.argv[2]), sys.argv[3])",
+            str(Path(__file__).resolve()),
+            str(tmp_path),
+            target,
+        ],
+        cwd=tmp_path,
+        env={"PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"},
+        capture_output=True,
+        timeout=20,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr.decode()
+
+
+def _assert_installed_sdk_resume_options(tmp_path: Path, target: str) -> None:
+    import copilot
+    from copilot import CopilotClient
+
+    request = {**_request(tmp_path), "target": target, "reasoningEffort": "low"}
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    class Rpc:
+        async def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+            calls.append((method, params))
+            return {"sessionId": "session-1", "success": True}
+
+    monkeypatch = pytest.MonkeyPatch()
+
+    class Client:
+        def __init__(self, **options: Any) -> None:
+            self.client = CopilotClient(**options)
+            monkeypatch.setattr(self.client, "_client", Rpc())
+
+        async def start(self) -> None:
+            pass  # The real SDK serializes into the in-memory RPC stub only.
+
+        async def stop(self) -> None:
+            pass
+
+        async def resume_session(self, session_id: str, **options: Any) -> None:
+            session = await self.client.resume_session(session_id, **options)
+            # Exercise the actual production callback and SDK response serializer.
+            # A dict return would fall back to user-not-available instead of reject.
+            await session._execute_permission_and_respond(
+                "permission-fixture", {}, options["permissions"]["on_request"]
+            )
+            raise worker.WorkerError("fixture stopped after permission serialization")
+
+    monkeypatch.setattr(copilot, "CopilotClient", Client)
+    native = Path(request["nativeSession"])
+    native.write_bytes(b"sanitized native fixture")
+    native.chmod(0o600)
+    output = io.StringIO()
+    with redirect_stdout(output):
+        assert (
+            asyncio.run(
+                worker._run_session(
+                    Path("/fixture/copilot"), request, github_token="selected-fixture-token"
+                )
+            )
+            == 70
+        )
+    completion = json.loads(output.getvalue().splitlines()[-1])
+    assert completion["permissions_denied"] == 1
+    assert completion["provider_calls_started"] == 0
+    assert [method for method, _params in calls] == [
+        "session.resume",
+        "session.options.update",
+        "session.permissions.handlePendingPermissionRequest",
+    ]
+    assert calls[-1][1] == {
+        "sessionId": "session-1",
+        "requestId": "permission-fixture",
+        "result": {"kind": "reject"},
+    }
+    payload = next(params for method, params in calls if method == "session.resume")
+    assert payload["model"] == "fixture-model"
+    assert payload["tools"]["availableTools"] == (
+        ["builtin:bash"] if target == "shell-action" else []
+    )
+    assert payload["inference"]["reasoningEffort"] == "low"
+    assert payload["github"]["token"] == "selected-fixture-token"
+    assert payload["github"]["fetchManagedSettings"] is False
+    assert payload["github"]["capi"]["enableWebSocketResponses"] is False
+    assert payload["policy"]["managedSettings"]["permissions"] == {
+        "disableBypassPermissionsMode": "disable",
+        "disableAssistedPermissionsMode": True,
+        "deny": ["Shell(*)"],
+        "allow": [],
+        "limitTo": [],
+    }
+    assert payload["hooks"]["enableRepositoryHooks"] is False
+    assert payload["instructions"]["onDemandDiscovery"] is False
+    assert payload["git"]["enableHostGitOperations"] is False
+    assert payload["github"]["telemetryEnabled"] is False
+    assert payload["state"]["enableCrossSessionStore"] is False
+    assert payload["skills"]["enabled"] is False
+    patch = calls[1][1]
+    assert patch["plugins"] == {"installed": []}
+    assert patch["skills"] == {"includedBuiltinSkills": []}
+    assert patch["instructions"] == {"skipCustomInstructions": True}
+    assert patch["git"] == {"coauthorEnabled": False}
+    assert payload["systemMessage"] == {"mode": "replace", "content": request["systemMessage"]}
+    assert payload["execution"]["autopilot"] == {"continuationEnabled": False, "maxContinues": 0}
+    assert payload["suppressResumeEvent"] is True
+    assert payload["continuePendingWork"] is payload["allowTranscriptRecovery"] is False
 
 
 def _outgoing(*, url: str = "https://api.githubcopilot.com/responses") -> httpx.Request:
@@ -412,7 +539,7 @@ def _context(**changes: object) -> SimpleNamespace:
 def _install_sdk(monkeypatch: pytest.MonkeyPatch, *, client: type[Any], handler: type[Any]) -> None:
     class Connection:
         @staticmethod
-        def for_stdio(**options: object) -> dict[str, object]:
+        def for_spawned_stdio(**options: object) -> dict[str, object]:
             return options
 
     monkeypatch.setitem(
@@ -428,8 +555,13 @@ def _install_sdk(monkeypatch: pytest.MonkeyPatch, *, client: type[Any], handler:
     )
     monkeypatch.setitem(
         sys.modules,
-        "copilot.generated.rpc",
-        SimpleNamespace(SendMessagesRequest=SimpleNamespace),
+        "copilot.rpc",
+        SimpleNamespace(
+            SendMessagesRequest=SimpleNamespace,
+            PermissionDecisionReject=lambda: SimpleNamespace(
+                kind="reject", to_dict=lambda: {"kind": "reject"}
+            ),
+        ),
     )
 
 
@@ -527,18 +659,49 @@ def test_model_catalogue_access_requires_the_managed_read_only_route() -> None:
         ("https://api.githubcopilot.com/models", "GET", b"", {}, False),
         ("https://api.githubcopilot.com/meta", "POST", b"", {}, False),
         ("https://api.githubcopilot.com/meta", "GET", b"private", {}, False),
-        ("https://api.githubcopilot.com/meta", "GET", b"", {"session_id": None}, False),
+        ("https://api.githubcopilot.com/meta", "GET", b"", {"session_id": None}, True),
         ("https://api.githubcopilot.com/meta", "GET", b"", {"session_id": "other"}, False),
         ("https://api.githubcopilot.com/meta", "GET", b"", {"parent_agent_id": "parent"}, False),
         ("https://api.githubcopilot.com/meta", "GET", b"", {"transport": "websocket"}, False),
     ],
 )
-def test_session_metadata_access_requires_strict_managed_route_and_selected_context(
+def test_model_metadata_access_requires_strict_managed_route_and_owned_context(
     url: str, method: str, content: bytes, changes: dict[str, object], allowed: bool
 ) -> None:
     assert (
-        worker._is_session_metadata_request(
+        worker._is_model_metadata_request(
             httpx.Request(method, url, content=content), _context(**changes), session_id="session-1"
+        )
+        is allowed
+    )
+
+
+@pytest.mark.parametrize(
+    ("expected_session", "changes", "allowed"),
+    [
+        (None, {"session_id": None}, True),
+        (None, {}, False),
+        (None, {"session_id": "other"}, False),
+        ("session-1", {}, True),
+        ("session-1", {"session_id": None}, True),
+        ("session-1", {"session_id": "other"}, False),
+        (None, {"session_id": None, "agent_id": "agent"}, False),
+        (None, {"session_id": None, "agent_invocation_id": "invocation"}, False),
+        ("session-1", {"session_id": None, "agent_id": "agent"}, False),
+        ("session-1", {"session_id": None, "agent_invocation_id": "invocation"}, False),
+        (None, {"session_id": None, "parent_agent_id": "parent"}, False),
+        ("session-1", {"parent_agent_id": "parent"}, False),
+        ("session-1", {"agent_id": "agent", "agent_invocation_id": "invocation"}, True),
+    ],
+)
+def test_model_metadata_context_is_global_or_exactly_selected_without_subagents(
+    expected_session: str | None, changes: dict[str, object], allowed: bool
+) -> None:
+    assert (
+        worker._is_model_metadata_request(
+            httpx.Request("GET", "https://api.githubcopilot.com/meta"),
+            _context(**changes),
+            session_id=expected_session,
         )
         is allowed
     )
@@ -605,7 +768,7 @@ def test_catalogue_recovery_is_bounded_and_never_replays_inference(
 
     class Client:
         def __init__(self, **options: Any) -> None:
-            recorded["handler"] = options["request_handler"]
+            recorded["handler"] = options["models"]["request_handler"]
 
         async def start(self) -> None:
             pass
@@ -614,7 +777,7 @@ def test_catalogue_recovery_is_bounded_and_never_replays_inference(
             recorded["stopped"] = True
 
         async def resume_session(self, session_id: str, **options: Any) -> Session:
-            recorded["on_event"] = options["on_event"]
+            recorded["on_event"] = options["events"]["on_event"]
             return Session()
 
     class Handler:
@@ -683,15 +846,23 @@ def test_catalogue_recovery_is_bounded_and_never_replays_inference(
     [
         ("one", 1, 1, None),
         ("two", 2, 1, None),
-        ("third", 2, 0, "session-metadata-failed"),
+        ("three", 3, 1, None),
+        ("fourth", 3, 0, "session-metadata-failed"),
+        ("global", 1, 1, None),
+        ("global-own-three", 3, 1, None),
+        ("global-own-fourth", 3, 0, "session-metadata-failed"),
         ("connection", 1, 0, "session-metadata-connection"),
         ("certificate", 1, 0, "session-metadata-tls"),
         ("policy-refused", 0, 0, "managed-policy-unverified"),
+        ("global-policy-refused", 0, 0, "managed-policy-unverified"),
         ("wrong-session", 0, 0, "native-context-unverified"),
+        ("global-agent", 0, 0, "native-context-unverified"),
+        ("global-invocation", 0, 0, "native-context-unverified"),
         ("unknown-get", 0, 0, "native-context-unverified"),
         ("missing-model", 1, 0, "native-context-unverified"),
         ("wrong-system", 1, 0, "native-context-unverified"),
         ("after-inference", 1, 1, "session-metadata-failed"),
+        ("global-after-inference", 1, 1, "session-metadata-failed"),
         ("second-inference", 1, 1, "inference-request-refused"),
     ],
 )
@@ -722,18 +893,33 @@ def test_metadata_precedes_context_proof_with_independent_bounded_accounting(
             assert message.messages == []
             handler = recorded["handler"]
             metadata = httpx.Request("GET", "https://api.enterprise.githubcopilot.com/meta")
-            context = _context(session_id="other") if scenario == "wrong-session" else _context()
+            context = (
+                _context(session_id=None)
+                if scenario.startswith("global")
+                else _context(session_id="other")
+                if scenario == "wrong-session"
+                else _context()
+            )
+            if scenario == "global-agent":
+                context.agent_id = "agent"
+            if scenario == "global-invocation":
+                context.agent_invocation_id = "invocation"
             if scenario == "unknown-get":
                 metadata = httpx.Request("GET", "https://api.githubcopilot.com/unknown")
             pending = asyncio.create_task(handler.send_request(metadata, context))
             await asyncio.sleep(0)
             assert recorded["metadata"] == recorded["inference"] == 0
-            emit(_permission_event(scenario != "policy-refused"))
+            emit(_permission_event(not scenario.endswith("policy-refused")))
             await pending
-            if scenario in {"two", "third"}:
+            if scenario in {"two", "three", "fourth"}:
                 await handler.send_request(metadata, context)
-            if scenario == "third":
+            if scenario in {"three", "fourth"}:
                 await handler.send_request(metadata, context)
+            if scenario.startswith("global-own"):
+                await handler.send_request(metadata, _context())
+                await handler.send_request(metadata, context)
+            if scenario in {"fourth", "global-own-fourth"}:
+                await handler.send_request(metadata, _context())
             emit(
                 {
                     "type": "system.message",
@@ -752,7 +938,7 @@ def test_metadata_precedes_context_proof_with_independent_bounded_accounting(
                 assert recorded["inference"] == 0
                 emit({"type": "assistant.idle", "data": {}})
             await inference
-            if scenario == "after-inference":
+            if scenario in {"after-inference", "global-after-inference"}:
                 await handler.send_request(metadata, context)
             if scenario == "second-inference":
                 await handler.send_request(_outgoing(), _context())
@@ -762,7 +948,7 @@ def test_metadata_precedes_context_proof_with_independent_bounded_accounting(
     class Client:
         def __init__(self, **options: Any) -> None:
             assert "github_token" not in options
-            recorded["handler"] = options["request_handler"]
+            recorded["handler"] = options["models"]["request_handler"]
 
         async def start(self) -> None:
             pass
@@ -771,9 +957,9 @@ def test_metadata_precedes_context_proof_with_independent_bounded_accounting(
             recorded["stopped"] = True
 
         async def resume_session(self, session_id: str, **options: Any) -> Session:
-            assert options["github_token"] == token
+            assert options["github"]["token"] == token
             assert options["suppress_resume_event"] is True
-            recorded["on_event"] = options["on_event"]
+            recorded["on_event"] = options["events"]["on_event"]
             return Session()
 
     class Handler:
@@ -805,6 +991,179 @@ def test_metadata_precedes_context_proof_with_independent_bounded_accounting(
     assert complete["failure_code"] == reason
     assert recorded["stopped"] is True
     assert native.read_bytes() == b'{"type":"session.start"}\n'
+
+
+def _sized_commands_notification(character: str, size: int) -> dict[str, Any]:
+    commands: list[dict[str, str]] = []
+    document: dict[str, Any] = {
+        "type": "commands.changed",
+        "id": "fixture-event",
+        "timestamp": "fixture-time",
+        "data": {"commands": commands},
+    }
+
+    def encoded_size() -> int:
+        return len(json.dumps(document, ensure_ascii=False, separators=(",", ":")).encode())
+
+    character_bytes = len(json.dumps(character, ensure_ascii=False).encode()) - 2
+    while True:
+        commands.append(
+            {"name": "fixture", "description": character * MAX_COMMAND_DESCRIPTION_LENGTH}
+        )
+        excess = encoded_size() - size
+        if excess >= 0:
+            remove_characters = (excess + character_bytes - 1) // character_bytes
+            commands[-1]["description"] = character * (
+                MAX_COMMAND_DESCRIPTION_LENGTH - remove_characters
+            )
+            document["id"] += "a" * (size - encoded_size())
+            assert encoded_size() == size
+            assert worker._valid_commands_changed(document["data"])
+            return document
+
+
+@pytest.mark.parametrize(
+    ("kind", "data", "native_error", "late", "allowed"),
+    [
+        ("commands.changed", {"commands": []}, False, False, True),
+        (
+            "commands.changed",
+            {"commands": [{"name": "fixture", "description": "Passive fixture availability"}]},
+            False,
+            False,
+            True,
+        ),
+        ("commands.changed", {"commands": []}, True, False, True),
+        ("commands.changed", {"commands": [], "execute": True}, False, False, False),
+        ("commands.future", {"commands": []}, False, False, False),
+        ("commands.changed", {"commands": []}, False, True, False),
+        (
+            "commands.changed",
+            {"commands": [{"name": "fixture", "description": "\ud800"}]},
+            False,
+            False,
+            False,
+        ),
+        *(
+            pytest.param(
+                "commands.changed",
+                (character, MAX_OUTPUT_LINE_BYTES + offset),
+                False,
+                False,
+                offset <= 0,
+                id=f"{label}-line-limit-{offset:+}",
+            )
+            for label, character in (("utf8", "\U0001f600"), ("escaped", "\x00"))
+            for offset in (-1, 0, 1)
+        ),
+    ],
+)
+def test_sdk_passive_commands_notification_preserves_startup_or_native_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    kind: str,
+    data: dict[str, object] | tuple[str, int],
+    native_error: bool,
+    late: bool,
+    allowed: bool,
+) -> None:
+    notification: dict[str, object]
+    if isinstance(data, tuple):
+        notification = _sized_commands_notification(*data)
+        expected_error = "line-limit" if data[1] > MAX_OUTPUT_LINE_BYTES else None
+        data = notification["data"]
+    else:
+        notification = {"type": kind, "data": data}
+        expected_error = "invalid-sequence" if late else "invalid-command-metadata"
+    if kind != "commands.changed":
+        expected_error = "unsupported-event"
+    assert worker._MAX_OUTPUT_LINE_BYTES == MAX_OUTPUT_LINE_BYTES
+    request = _request(tmp_path)
+    native = Path(request["nativeSession"])
+    native.write_bytes(b'{"type":"session.start"}\n')
+    native.chmod(0o600)
+    recorded: dict[str, Any] = {"forwards": 0}
+
+    class Session:
+        def __init__(self) -> None:
+            self.rpc = self
+
+        async def send_messages(self, message: SimpleNamespace) -> SimpleNamespace:
+            assert message.messages == []
+            callback = recorded["on_event"]
+
+            def emit(document: dict[str, object]) -> None:
+                callback(SimpleNamespace(to_dict=lambda: document))
+
+            emit(_permission_event())
+            emit({"type": "system.message", "data": {"content": request["systemMessage"]}})
+            if late:
+                emit({"type": "assistant.turn_start", "data": {"turnId": "fixture-turn"}})
+            emit(notification)
+            if native_error:
+                emit(
+                    {
+                        "type": "session.error",
+                        "data": {
+                            "errorType": "query",
+                            "message": "private fixture model unavailable",
+                        },
+                    }
+                )
+            else:
+                emit({"type": "model.call_start", "data": {"model": request["model"]}})
+                if allowed:
+                    await recorded["handler"].send_request(_outgoing(), _context())
+                else:
+                    with pytest.raises(worker.WorkerError):
+                        await recorded["handler"].send_request(_outgoing(), _context())
+                emit({"type": "assistant.idle", "data": {}})
+            return SimpleNamespace(message_ids=[])
+
+    class Client:
+        def __init__(self, **options: Any) -> None:
+            recorded["handler"] = options["models"]["request_handler"]
+
+        async def start(self) -> None:
+            pass
+
+        async def stop(self) -> None:
+            recorded["stopped"] = True
+
+        async def resume_session(self, session_id: str, **options: Any) -> Session:
+            recorded["on_event"] = options["events"]["on_event"]
+            return Session()
+
+    class Handler:
+        async def send_request(self, outgoing: httpx.Request, context: object) -> httpx.Response:
+            recorded["forwards"] += 1
+            return httpx.Response(200, request=outgoing, content=b"{}")
+
+    _install_sdk(monkeypatch, client=Client, handler=Handler)
+    successful = allowed and not native_error
+    assert asyncio.run(worker._run_session(Path("/fixture/copilot"), request)) == (
+        0 if successful else 70
+    )
+    output = capsys.readouterr().out.encode()
+    events = [json.loads(line) for line in output.splitlines()]
+    complete = events[-1]
+    assert complete["success"] is successful
+    assert complete["provider_calls_started"] == recorded["forwards"] == int(successful)
+    assert recorded["stopped"] is True
+    assert any(event["type"] == kind and event["data"] == data for event in events)
+    if not successful:
+        with pytest.raises(CopilotProtocolError) as refused:
+            parse_output(
+                output,
+                expected="final-response",
+                native_session=native.read_bytes(),
+                system_message=request["systemMessage"],
+                expected_model=request["model"],
+            )
+        assert refused.value.code == ("session-error" if native_error else expected_error)
+        assert "private" not in str(refused.value)
+        assert physical_forward_count(output) == 0
 
 
 @pytest.mark.parametrize(
@@ -874,7 +1233,9 @@ def test_sdk_worker_empty_batch_adds_no_messages_and_emits_native_events(
             outgoing = _outgoing()
             dispatch = (
                 asyncio.create_task(
-                    recorded["client"]["request_handler"].send_request(outgoing, _context())
+                    recorded["client"]["models"]["request_handler"].send_request(
+                        outgoing, _context()
+                    )
                 )
                 if forwards
                 else None
@@ -882,7 +1243,9 @@ def test_sdk_worker_empty_batch_adds_no_messages_and_emits_native_events(
             await asyncio.sleep(0)
             assert recorded.get("physical_forwards", 0) == 0
             options = recorded["resume"]
-            options["on_event"](SimpleNamespace(to_dict=lambda: _permission_event(policy_verified)))
+            options["events"]["on_event"](
+                SimpleNamespace(to_dict=lambda: _permission_event(policy_verified))
+            )
             await asyncio.sleep(0)
             proof_events = []
             if native_context != "missing-system":
@@ -919,12 +1282,12 @@ def test_sdk_worker_empty_batch_adds_no_messages_and_emits_native_events(
             if forwards and policy_verified and context_verified:
                 if event_kind == "shell-followup-race":
                     with pytest.raises(worker.WorkerError):
-                        await recorded["client"]["request_handler"].send_request(
+                        await recorded["client"]["models"]["request_handler"].send_request(
                             outgoing, _context()
                         )
                 for _ in range(forwards - 1):
                     with pytest.raises(worker.WorkerError):
-                        await recorded["client"]["request_handler"].send_request(
+                        await recorded["client"]["models"]["request_handler"].send_request(
                             outgoing, _context()
                         )
 
@@ -985,7 +1348,7 @@ def test_sdk_worker_empty_batch_adds_no_messages_and_emits_native_events(
                         )
                 if event_kind in {"tool.execution_complete", "shell-two", "shell-32"}:
                     with pytest.raises(worker.WorkerError):
-                        await recorded["client"]["request_handler"].send_request(
+                        await recorded["client"]["models"]["request_handler"].send_request(
                             outgoing, _context()
                         )
                     emit("session.error", {})
@@ -1015,7 +1378,7 @@ def test_sdk_worker_empty_batch_adds_no_messages_and_emits_native_events(
         async def resume_session(self, session_id: str, **options: Any) -> Session:
             recorded["resume"] = options
             recorded["session_id"] = session_id
-            return Session(options["on_event"])
+            return Session(options["events"]["on_event"])
 
     class Handler:
         async def send_request(self, request: object, context: object) -> httpx.Response:
@@ -1027,7 +1390,14 @@ def test_sdk_worker_empty_batch_adds_no_messages_and_emits_native_events(
     assert recorded["messages"] == []
     assert recorded["session_id"] == "session-1"
     assert recorded["client"]["mode"] == "empty"
-    permissions = recorded["resume"]["managed_settings"].permissions
+    assert recorded["client"]["runtime"] == {
+        "path": "/fixture/copilot",
+        "args": request["commandFlags"],
+        "base_directory": f"{worker._SANDBOX_ROOT}/copilot-home",
+        "working_directory": request["workspace"],
+    }
+    assert recorded["client"]["observability"] == {"log_level": "error"}
+    permissions = recorded["resume"]["policy"]["managed_settings"].permissions
     assert permissions.disable_bypass_permissions_mode == "disable"
     assert permissions.disable_assisted_permissions_mode is True
     assert permissions.deny == ["Shell(*)"]

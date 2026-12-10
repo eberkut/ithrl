@@ -3,17 +3,24 @@
 For reduction and fuzzing, open `summary.json` in the printed result directory. Read the phase
 outcomes, actual edits and usage together: a confirmed behavioral result can have incomplete search
 coverage or retain the entire original context. For `compare`, inspect the reported `result_path`
-as described under [context comparison](#inspect-a-context-comparison).
+as described under [context comparison](#inspect-a-context-comparison). For alternative, interaction
+and ablation results, use the [family inspection links](#saved-files) below.
 
 This page explains saved evidence, statistical claims, accounting and private inspection. For
 execution procedures, use [reduction](reduction.md), [fuzzing](fuzzing.md),
-[comparison](comparison.md) or [alternative contexts](alternatives.md). All `inspect` commands
-below read evidence without provider calls.
+[comparison](comparison.md), [alternative contexts](alternatives.md),
+[declared interactions](interactions.md) or [single-removal ablation](ablation.md). All `inspect`
+commands below read evidence without provider calls.
 
 ## Saved files
 
-Reduction results contain the files below; fuzzing and comparison use the workflow-specific files
-described in their sections.
+Reduction results contain the files below. Fuzzing and comparison use the workflow-specific files
+described in their sections. Alternative, interaction and ablation families publish private
+`CASE/results/RUN_ID.json` snapshots. Read them with
+[alternative inspection](#inspect-alternative-contexts),
+[interaction inspection](interactions.md#calibrate-review-and-confirm) or
+[ablation inspection](#inspect-single-removal-ablations). Their canonical parent and child run state
+remains necessary for continuation; use the corresponding workflow guide to resume a family.
 
 | File | Contents |
 | --- | --- |
@@ -407,6 +414,33 @@ resolved observations. Keep it private even though the normal report omits that 
 The canonical parent and child state remain necessary for
 [resume](alternatives.md#resume-and-retain-private-evidence); a copied result grants no execution
 authority.
+
+## Inspect single-removal ablations
+
+Use `ithrl inspect ablate RUN --format json` for the canonical run directory or its private
+`CASE/results/RUN_ID.json` snapshot. Inspection validates the removal domain against the containing
+source case without a harness or observation database. For a copied snapshot elsewhere, supply
+`--case CASE`. Native ablation remains unqualified; the
+[ablation guide](ablation.md) owns the provider-free walkthrough and interpretation.
+
+The report includes the frozen candidate, every effective neighbor, root digests and aliases,
+exclusions, calibration and final counts, historical selection status and conservative charges.
+`selection_profile_compatible` describes the earlier result's compatibility with the current
+profile; it does not supply fresh preservation evidence. Raw context IDs and source content stay
+in the private profile and snapshot.
+
+`minimality-confirmed` releases one complete-neighborhood conjunction: candidate preservation
+relative to the full immutable original and every eligible neighbor below that same preservation
+criterion. Each child has its own fresh original observations. `confirmed: null` withholds all
+inferential diagnostics when the family is incomplete, ineligible or outside its clocks.
+`confirmed: false` on a complete family remains `unresolved`; it establishes neither nonminimality
+nor preservation by a neighbor. Displayed marginal bounds and numerical gates are diagnostics,
+not separately confirmed component findings or a simultaneous confidence region.
+
+Keep the canonical parent and child state and recorded store for continuation. The private
+snapshot supports offline inspection but cannot replace dispatch state or authorize a new run.
+The [research method](research/single-removal-minimality.md#fresh-confirmation-and-error-control)
+defines the conjunctive error statement and its assumptions.
 
 ## Budgets and resume
 

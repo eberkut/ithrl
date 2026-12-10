@@ -24,6 +24,7 @@ $ ithrl [OPTIONS] COMMAND [ARGS]...
 * `shrink`: Find a smaller context that preserves the...
 * `alternatives`: Discover alternative contexts, review...
 * `interaction`: Calibrate four declared contexts, review,...
+* `ablate`: Calibrate a frozen candidate and its...
 * `inspect`: Inspect saved sessions, cases and reports...
 * `prepare`: Prepare private experiment configurations...
 
@@ -375,6 +376,92 @@ $ ithrl interaction resume [OPTIONS] {run}
 * `--format <human|json>`: [default: human]
 * `--help`: Show this message and exit.
 
+## `ithrl ablate`
+
+Calibrate a frozen candidate and its complete removal neighborhood, then confirm minimality.
+
+**Usage**:
+
+```console
+$ ithrl ablate [OPTIONS] COMMAND [ARGS]...
+```
+
+**Options**:
+
+* `--help`: Show this message and exit.
+
+**Commands**:
+
+* `calibrate`: Calibrate every frozen original/context...
+* `confirm`: Approve the reviewed frozen family and...
+* `resume`: Continue an interrupted authorized phase;...
+
+### `ithrl ablate calibrate`
+
+Calibrate every frozen original/context pair, then stop for whole-family review.
+
+Each arm requires three eligible observations. Every original and the selected
+candidate require at least two matches; neighbors may have zero. Calibration
+contributes no final confirmation samples.
+
+**Usage**:
+
+```console
+$ ithrl ablate calibrate [OPTIONS] {plan}
+```
+
+**Arguments**:
+
+* `plan <path>`: Private plan directory from prepare ablate.  [required]
+
+**Options**:
+
+* `--dry-run`: Validate recorded facts and show the budget without detection or creating a run.
+* `--acknowledge-model-execution`: Approve this command&#x27;s bounded native model execution.
+* `--observation-store <path>`: Private SQLite store outside protected inputs.
+* `--format <human|json>`: [default: human]
+* `--help`: Show this message and exit.
+
+### `ithrl ablate confirm`
+
+Approve the reviewed frozen family and open its final confirmation once.
+
+**Usage**:
+
+```console
+$ ithrl ablate confirm [OPTIONS] {run}
+```
+
+**Arguments**:
+
+* `run <path>`: Canonical ablation run directory.  [required]
+
+**Options**:
+
+* `--acknowledge-model-execution`: Approve opening this frozen family&#x27;s confirmation once.
+* `--format <human|json>`: [default: human]
+* `--help`: Show this message and exit.
+
+### `ithrl ablate resume`
+
+Continue an interrupted authorized phase; never open confirmation at review.
+
+**Usage**:
+
+```console
+$ ithrl ablate resume [OPTIONS] {run}
+```
+
+**Arguments**:
+
+* `run <path>`: Canonical ablation run directory.  [required]
+
+**Options**:
+
+* `--acknowledge-model-execution`: Approve continuation within the already authorized phase.
+* `--format <human|json>`: [default: human]
+* `--help`: Show this message and exit.
+
 ## `ithrl inspect`
 
 Inspect saved sessions, cases and reports without running a harness.
@@ -393,6 +480,7 @@ $ ithrl inspect [OPTIONS] COMMAND [ARGS]...
 
 * `alternatives`: Inspect published alternative evidence...
 * `interaction`: Inspect published interaction evidence...
+* `ablate`: Validate the removal domain against source...
 * `costs`: Inspect a saved token-cost report.
 * `comparison`: Inspect a saved context comparison.
 * `tool`: List captured tool output fields or...
@@ -437,6 +525,29 @@ $ ithrl inspect interaction [OPTIONS] {run}
 **Options**:
 
 * `--cell <11|10|01|00>`: Show one frozen cell (11, 10, 01 or 00).
+* `--format <human|json>`: [default: human]
+* `--help`: Show this message and exit.
+
+### `ithrl inspect ablate`
+
+Validate the removal domain against source without a harness or observation database.
+
+Canonical run and result paths supply their containing case. For a copied
+result elsewhere, supply --case explicitly; recorded paths grant no authority.
+
+**Usage**:
+
+```console
+$ ithrl inspect ablate [OPTIONS] {run}
+```
+
+**Arguments**:
+
+* `run <path>`: Canonical run directory or saved ablation result JSON.  [required]
+
+**Options**:
+
+* `--case <path>`: Source case for a copied snapshot outside its case directory.
 * `--format <human|json>`: [default: human]
 * `--help`: Show this message and exit.
 
@@ -612,6 +723,7 @@ $ ithrl prepare [OPTIONS] COMMAND [ARGS]...
 * `compare`: Prepare one source-bound ablation without...
 * `alternatives`: Prepare bounded alternative discovery...
 * `interaction`: Prepare a declared interaction without...
+* `ablate`: Prepare a complete frozen single-removal...
 
 ### `ithrl prepare shrink`
 
@@ -766,6 +878,44 @@ $ ithrl prepare interaction [OPTIONS] {case}
 * `--freshness <int range>`: Complete family confirmation freshness window in seconds.  [x&gt;=1]
 * `--max-provider-calls <int range>`: [x&gt;=0]
 * `--max-wall-time <int range>`: Entire family wall allowance in seconds.  [x&gt;=1]
+* `--inter-attempt-delay <int range>`: Global pacing in seconds; defaults to zero.  [x&gt;=0]
+* `--format <human|json>`: [default: human]
+* `--help`: Show this message and exit.
+
+### `ithrl prepare ablate`
+
+Prepare a complete frozen single-removal family without starting a harness.
+
+Exactly one selection source is required. Earlier preservation is provenance,
+never execution authority or new confirmation evidence. Statistical settings
+and complete-family budgets have no implicit values.
+
+**Usage**:
+
+```console
+$ ithrl prepare ablate [OPTIONS] {case}
+```
+
+**Arguments**:
+
+* `case <path>`: Immutable source case directory.  [required]
+
+**Options**:
+
+* `--profile <path>`: Recorded comparison profile supplying execution facts.  [required]
+* `--output <path>`: New private immutable plan directory.  [required]
+* `--selection <path>`: Private saved context selection; preservation is unconfirmed.
+* `--result <path>`: Saved deterministic or sampled reduction supplying a selection.
+* `--settings <path>`: Optional reusable ablation TOML; explicit options override it.
+* `--margin <float range>`: Original-relative preservation tolerance.  [0&lt;=x&lt;=1]
+* `--alpha <float range>`: Error allocation for the single conjunction claim.  [0&lt;=x&lt;=1]
+* `--original-samples <int range>`: Fresh original observations in every final pair.  [x&gt;=1]
+* `--candidate-samples <int range>`: Final observations of the frozen candidate.  [x&gt;=1]
+* `--neighbor-samples <int range>`: Final observations of each distinct neighbor.  [x&gt;=1]
+* `--seed <int range>`: [x&gt;=0]
+* `--freshness <int range>`: One complete-family confirmation window in seconds.  [x&gt;=1]
+* `--max-provider-calls <int range>`: [x&gt;=0]
+* `--max-wall-time <int range>`: Entire family elapsed allowance in seconds.  [x&gt;=1]
 * `--inter-attempt-delay <int range>`: Global pacing in seconds; defaults to zero.  [x&gt;=0]
 * `--format <human|json>`: [default: human]
 * `--help`: Show this message and exit.

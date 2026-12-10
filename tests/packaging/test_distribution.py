@@ -76,6 +76,7 @@ RUNTIME_MODULES = frozenset(
         PurePosixPath("ithrl/cli/family_runtime.py"),
         PurePosixPath("ithrl/cli/inspect.py"),
         PurePosixPath("ithrl/cli/interactions.py"),
+        PurePosixPath("ithrl/cli/ablation.py"),
         PurePosixPath("ithrl/cli/cost.py"),
         PurePosixPath("ithrl/cli/native.py"),
         PurePosixPath("ithrl/cli/output.py"),
@@ -134,6 +135,15 @@ RUNTIME_MODULES = frozenset(
         PurePosixPath("ithrl/interactions/preparation.py"),
         PurePosixPath("ithrl/interactions/results.py"),
         PurePosixPath("ithrl/interactions/storage.py"),
+        PurePosixPath("ithrl/ablation/__init__.py"),
+        PurePosixPath("ithrl/ablation/authority.py"),
+        PurePosixPath("ithrl/ablation/contracts.py"),
+        PurePosixPath("ithrl/ablation/engine.py"),
+        PurePosixPath("ithrl/ablation/inference.py"),
+        PurePosixPath("ithrl/ablation/preparation.py"),
+        PurePosixPath("ithrl/ablation/results.py"),
+        PurePosixPath("ithrl/ablation/storage.py"),
+        PurePosixPath("ithrl/native_materialization.py"),
         PurePosixPath("ithrl/mutation.py"),
         PurePosixPath("ithrl/observations.py"),
         PurePosixPath("ithrl/path_safety.py"),
@@ -223,6 +233,7 @@ PUBLIC_DOCS = frozenset(
         "comparison.md",
         "alternatives.md",
         "interactions.md",
+        "ablation.md",
         "results.md",
         "cli.md",
         "troubleshooting.md",
@@ -1713,6 +1724,182 @@ def test_installed_interaction_calibrates_reviews_confirms_and_inspects(
     assert not tuple(installed.original.iterdir())
     assert (plan / "profile.json").stat().st_mode & 0o777 == 0o600
     assert snapshot.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
+@pytest.mark.parametrize(("origin", "extra"), [("wheel", "ablation"), ("sdist", "all")])
+def test_installed_ablation_calibrates_reviews_confirms_and_inspects(
+    distributions: tuple[Path, Path], tmp_path: Path, origin: str, extra: str
+) -> None:
+    """Both installed artifacts complete one frozen two-neighbor fake conjunction."""
+
+    installed = _installed_family_fixture(
+        distributions, tmp_path, origin=origin, extra=extra, workflow="ablation"
+    )
+    case, runtime = installed.case, installed.runtime
+    plan, store = runtime / "ablation-plan", runtime / "ablation-observations.sqlite"
+    selection = runtime / "selection.json"
+    _run(
+        str(installed.python),
+        "-I",
+        "-c",
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from ithrl.case import CaseWorkspace\n"
+        "from ithrl.case.filesystem import atomic_write\n"
+        "from ithrl.mutation import ContextSelection\n"
+        "evidence = CaseWorkspace.open(Path(sys.argv[1])).load()\n"
+        "nodes = {node.path: node.id for node in evidence.context.nodes}\n"
+        "selection = ContextSelection(removed_context_ids=tuple(nodes[f'/input/{i}'] for i in (1,3,4,5)))\n"
+        "atomic_write(Path(sys.argv[2]), selection.model_dump_json())\n",
+        str(case),
+        str(selection),
+        cwd=runtime,
+        env=installed.environment,
+    )
+
+    def command(*arguments: str, expected_exits: tuple[int, ...] = (0,)) -> dict[str, Any]:
+        result = _run(
+            str(installed.executable),
+            *arguments,
+            "--format",
+            "json",
+            cwd=runtime,
+            env=installed.environment,
+            expected_exits=expected_exits,
+        )
+        for private_content in ("required_markers", "exec_command", "Return a command decision"):
+            assert private_content not in result.stdout
+            assert private_content not in result.stderr
+        return json.loads(result.stdout)
+
+    prepared = command(
+        "prepare",
+        "ablate",
+        str(case),
+        "--profile",
+        str(installed.profile),
+        "--selection",
+        str(selection),
+        "--output",
+        str(plan),
+        "--margin",
+        "0.35",
+        "--alpha",
+        "0.05",
+        "--original-samples",
+        "10",
+        "--candidate-samples",
+        "10",
+        "--neighbor-samples",
+        "10",
+        "--seed",
+        "1",
+        "--freshness",
+        "86400",
+        "--max-provider-calls",
+        "0",
+        "--max-wall-time",
+        "10000",
+    )
+    assert prepared["distinct_neighbors"] == 2
+    assert prepared["maximum_attempts"] == 78
+    assert prepared["candidate_preservation"] == "unconfirmed-current-family"
+    assert prepared["provider_calls"] == prepared["actions_executed"] == 0
+    assert (
+        command("ablate", "calibrate", str(plan), "--dry-run", "--observation-store", str(store))
+        == prepared
+    )
+    assert not tuple(runtime.glob("ablation-observations.sqlite*"))
+    assert not (case / ".runs").exists()
+    refused = command(
+        "ablate",
+        "calibrate",
+        str(plan),
+        "--observation-store",
+        str(installed.original / "forbidden.sqlite"),
+        expected_exits=(2,),
+    )
+    assert refused["status"] == "refused"
+    assert not tuple(installed.original.iterdir())
+    assert not (case / ".runs").exists()
+    review = command("ablate", "calibrate", str(plan), "--observation-store", str(store))
+    assert review["phase"] == "review"
+    assert review["confirmed"] is None
+    assert [member["slot"] for member in review["members"]] == [
+        "preservation",
+        "neighbor-1",
+        "neighbor-2",
+    ]
+    assert [
+        member["counts"]["calibration"]["tested"]["matches"] for member in review["members"]
+    ] == [3, 0, 0]
+    assert all(member["marginal_bound"] is None for member in review["members"])
+    assert _observation_count(store) == 18
+    run = case / ".runs" / review["run_id"]
+    snapshot = case / "results" / (review["run_id"] + ".json")
+    assert command("inspect", "ablate", str(run)) == review
+    assert command("ablate", "resume", str(run))["phase"] == "review"
+    assert _observation_count(store) == 18
+    complete = command("ablate", "confirm", str(run))
+    assert complete["phase"] == "complete"
+    assert complete["status"] == "minimality-confirmed"
+    assert complete["confirmed"] is True
+    assert complete["neighbor_count"] == 2
+    assert all(member["numerical_gate"] for member in complete["members"])
+    assert all(
+        member["counts"]["confirmation"]["original"]["valid"] == 10
+        for member in complete["members"]
+    )
+    assert all(
+        member["counts"]["confirmation"]["tested"]["valid"] == 10 for member in complete["members"]
+    )
+    assert all(
+        complete["usage"][name] == 0
+        for name in (
+            "actual_provider_calls",
+            "charged_provider_calls",
+            "possible_provider_calls",
+            "pending_provider_calls",
+            "unknown_provider_attempts",
+            "known_tokens",
+            "unknown_token_attempts",
+        )
+    )
+    assert complete["pending_dispatches"] == 0
+    assert _observation_count(store) == 78
+    saved = snapshot.read_bytes()
+    assert command("ablate", "resume", str(run)) == complete
+    assert command("ablate", "confirm", str(run)) == complete
+    assert _observation_count(store) == 78
+    assert snapshot.read_bytes() == saved
+    for path in runtime.glob("ablation-observations.sqlite*"):
+        path.unlink()
+    assert command("inspect", "ablate", str(snapshot)) == complete
+    validated = _run(
+        str(installed.python),
+        "-I",
+        "-c",
+        "import sqlite3,sys\n"
+        "from pathlib import Path\n"
+        "from ithrl.case import CaseWorkspace\n"
+        "from ithrl.ablation.results import load_ablation_result\n"
+        "from ithrl.observations import ObservationStore\n"
+        "def forbidden(*args, **kwargs):\n"
+        "    raise AssertionError('offline ablation inspection opened a database')\n"
+        "sqlite3.connect = ObservationStore.__init__ = forbidden\n"
+        "result = load_ablation_result(Path(sys.argv[1]), CaseWorkspace.open(Path(sys.argv[2])).load())\n"
+        "assert result.confirmation().confirmed\n",
+        str(snapshot),
+        str(case),
+        cwd=runtime,
+        env=installed.environment,
+    )
+    assert validated.returncode == 0
+    assert all(path.read_bytes() == original for path, original in installed.sources.items())
+    assert installed.profile.read_bytes() == installed.profile_bytes
+    assert not tuple(installed.original.iterdir())
+    assert not tuple(runtime.glob("ablation-observations.sqlite*"))
 
 
 def _observation_count(store: Path) -> int:

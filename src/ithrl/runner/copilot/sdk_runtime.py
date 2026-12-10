@@ -51,7 +51,7 @@ class SDKRuntime:
         library = library.resolve(strict=True) if library.is_file() else None
         packages: set[Path] = set()
         files: set[Path] = set()
-        pending = ["github-copilot-sdk"]
+        pending = ["microsoft-copilot-sdk"]
         seen: set[str] = set()
         while pending:
             distribution = importlib.metadata.distribution(pending.pop())

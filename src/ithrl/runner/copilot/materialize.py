@@ -6,6 +6,7 @@ import copy
 import json
 from dataclasses import dataclass, field
 from enum import StrEnum
+from hashlib import sha256
 from typing import Never
 
 from ithrl.adapters import AdapterError
@@ -328,4 +329,15 @@ def _ambiguous(message: str) -> Never:
     raise CopilotMaterializationError(
         CopilotMaterializationErrorCode.AMBIGUOUS_BOUNDARY,
         message,
+    )
+
+
+def copilot_materialization_digest(materialized: CopilotMaterialization) -> str:
+    """Identity of the reconstructed inputs, shared by offline and runtime admission."""
+    return content_digest(
+        {
+            "native_session_sha256": sha256(materialized.native_session).hexdigest(),
+            "session_id": materialized.session_id,
+            "system_message": materialized.system_message,
+        }
     )

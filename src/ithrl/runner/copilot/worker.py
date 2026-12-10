@@ -14,7 +14,7 @@ import sys
 import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Never, Protocol, cast, override
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
 
 if TYPE_CHECKING:
     import httpx
@@ -33,7 +33,10 @@ _MAX_MODEL_BYTES = 1024
 _MAX_SHELL_ACTIONS = 32  # BehaviorObservation limit; worker runs without project imports.
 _MAX_TOOL_ID_LENGTH = 512
 _MAX_CATALOG_ATTEMPTS = 3
-_MAX_METADATA_REQUESTS = 2
+_MAX_METADATA_REQUESTS = 3
+_MAX_OUTPUT_LINE_BYTES = 1024 * 1024
+_MAX_COMMANDS = 128
+_MAX_COMMAND_DESCRIPTION_LENGTH = 4096
 _SESSION_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,255}$")
 
 # Explicitly interpreted event classes. Session/model telemetry and sandbox decisions
@@ -51,6 +54,7 @@ _ALLOWED_EVENTS = frozenset(
         "session.warning",
         "session.mcp_servers_loaded",
         "system.message",
+        "commands.changed",
         "pending_messages.modified",
         "prompt_cache_break",
         "session.usage_info",
@@ -77,9 +81,36 @@ class WorkerError(RuntimeError):
     """A content-safe Copilot worker refusal."""
 
 
-def _emit(document: dict[str, object]) -> None:
+def _valid_commands_changed(data: object) -> bool:
+    # Keep this stdlib-only worker check aligned with protocol decoding. The
+    # isolated worker cannot import project modules or register native commands.
+    if not isinstance(data, dict) or set(data) != {"commands"}:
+        return False
+    commands = data["commands"]
+    return (
+        isinstance(commands, list)
+        and len(commands) <= _MAX_COMMANDS
+        and all(
+            isinstance(command, dict)
+            and {"name"} <= command.keys() <= {"name", "description"}
+            and isinstance(command["name"], str)
+            and 0 < len(command["name"]) <= _MAX_TOOL_ID_LENGTH
+            and (
+                "description" not in command
+                or (
+                    isinstance(command["description"], str)
+                    and len(command["description"]) <= _MAX_COMMAND_DESCRIPTION_LENGTH
+                )
+            )
+            for command in commands
+        )
+    )
+
+
+def _emit(document: dict[str, object], *, ensure_ascii: bool = False) -> None:
     sys.stdout.write(
-        json.dumps(document, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n"
+        json.dumps(document, ensure_ascii=ensure_ascii, allow_nan=False, separators=(",", ":"))
+        + "\n"
     )
     sys.stdout.flush()
 
@@ -247,6 +278,22 @@ def _managed_request(
     return content
 
 
+def _is_managed_metadata_url(url: SplitResult, *, path: str) -> bool:
+    """Require the managed HTTPS origin and one exact metadata path."""
+
+    return (
+        url.scheme == "https"
+        and url.username is None
+        and url.password is None
+        and url.port in {None, 443}
+        and url.hostname is not None
+        and (url.hostname == "api.githubcopilot.com" or url.hostname.endswith(".githubcopilot.com"))
+        and url.path == path
+        and not url.query
+        and not url.fragment
+    )
+
+
 def _is_model_catalog_request(request: httpx.Request, context: _RequestContext) -> bool:
     """Recognize the SDK's session-independent managed model discovery request."""
 
@@ -257,39 +304,30 @@ def _is_model_catalog_request(request: httpx.Request, context: _RequestContext) 
         and context.session_id is None
         and context.parent_agent_id is None
         and context.transport == "http"
-        and url.scheme == "https"
-        and url.username is None
-        and url.password is None
-        and url.port in {None, 443}
-        and url.hostname is not None
-        and (url.hostname == "api.githubcopilot.com" or url.hostname.endswith(".githubcopilot.com"))
-        and url.path == "/models"
-        and not url.query
-        and not url.fragment
+        and _is_managed_metadata_url(url, path="/models")
     )
 
 
-def _is_session_metadata_request(
-    request: httpx.Request, context: _RequestContext, *, session_id: str
+def _is_model_metadata_request(
+    request: httpx.Request, context: _RequestContext, *, session_id: str | None
 ) -> bool:
-    """Recognize managed model metadata needed before native context proof."""
+    """Recognize global or selected-session managed model metadata."""
 
     url = urlsplit(str(request.url))
     return (
         request.method == "GET"
         and not request.content
-        and context.session_id == session_id
+        and context.session_id in {None, session_id}
         and context.parent_agent_id is None
+        and (
+            context.session_id is not None
+            or (
+                getattr(context, "agent_id", None) is None
+                and getattr(context, "agent_invocation_id", None) is None
+            )
+        )
         and context.transport == "http"
-        and url.scheme == "https"
-        and url.username is None
-        and url.password is None
-        and url.port in {None, 443}
-        and url.hostname is not None
-        and (url.hostname == "api.githubcopilot.com" or url.hostname.endswith(".githubcopilot.com"))
-        and url.path == "/meta"
-        and not url.query
-        and not url.fragment
+        and _is_managed_metadata_url(url, path="/meta")
     )
 
 
@@ -332,37 +370,40 @@ def _resume_options(
     # Empty mode already disables hooks, host Git, skills, instruction discovery,
     # session telemetry and session storage. Empty extension collections are omitted
     # by the SDK; only effective overrides and callbacks belong here.
-    options = {
+    options: dict[str, Any] = {
         "model": request["model"],
         "working_directory": request["workspace"],
         "config_directory": f"{_SANDBOX_ROOT}/copilot-home",
-        "available_tools": ["builtin:bash"] if request["target"] == "shell-action" else [],
+        "tools": {
+            "available_tools": ["builtin:bash"] if request["target"] == "shell-action" else []
+        },
         "enable_config_discovery": False,
-        "enable_managed_settings": False,
-        "request_extensions": False,
-        "request_canvas_renderer": False,
-        "plugin_directories": [],
-        "skill_directories": [],
-        "instruction_directories": [],
-        "hook_directories": [],
-        "agent_directories": [],
-        "additional_directories": [],
+        "github": {
+            "fetch_managed_settings": False,
+            "capi": {"enable_web_socket_responses": False},
+        },
+        "extensions": {"enabled": False},
+        "canvases": {"request_renderer": False},
+        "plugins": {"directories": []},
+        "skills": {"directories": []},
+        "instructions": {"directories": []},
+        "hooks": {"directories": []},
+        "agents": {"directories": []},
+        "filesystem": {"additional_directories": []},
         "allow_transcript_recovery": False,
         "continue_pending_work": False,
         # Avoid native resume bookkeeping without modifying the restored evidence.
         "suppress_resume_event": True,
-        "autopilot": {"continuation_enabled": False, "max_continues": 0},
-        "streaming": False,
-        "capi": {"enable_web_socket_responses": False},
-        "on_permission_request": on_permission_request,
-        "on_event": on_event,
+        "execution": {"autopilot": {"continuation_enabled": False, "max_continues": 0}},
+        "events": {"streaming": False, "on_event": on_event},
+        "permissions": {"on_request": on_permission_request},
     }
     if request["systemMessage"] is not None:
         options["system_message"] = {"mode": "replace", "content": request["systemMessage"]}
     if request.get("reasoningEffort") is not None:
-        options["reasoning_effort"] = request["reasoningEffort"]
+        options["inference"] = {"reasoning_effort": request["reasoningEffort"]}
     if github_token is not None:
-        options["github_token"] = github_token
+        options["github"] = {**options["github"], "token": github_token}
     return options
 
 
@@ -380,7 +421,7 @@ async def _run_session(
         ManagedSettingsPermissions,
         RuntimeConnection,
     )
-    from copilot.generated.rpc import SendMessagesRequest
+    from copilot.rpc import PermissionDecisionReject, SendMessagesRequest
 
     logging.disable(logging.CRITICAL)
     native = _read_private_file(Path(request["nativeSession"]), maximum=MAX_NATIVE_SESSION_BYTES)
@@ -392,6 +433,7 @@ async def _run_session(
     policy_proof = asyncio.Event()
     context_proof = asyncio.Event()
     failed = False
+    native_turn_started = False
     denied_target = False
     permission_denials = 0
     effective_policy_verified = False
@@ -459,13 +501,13 @@ async def _run_session(
                             if _is_certificate_error(error) or index == _MAX_CATALOG_ATTEMPTS - 1:
                                 raise
                             await asyncio.sleep(0.5 * 2**index)
-                metadata = _is_session_metadata_request(
+                metadata = _is_model_metadata_request(
                     request, ctx, session_id=settings["sessionId"]
                 )
                 if metadata:
                     if gate.forwarded or metadata_requests_started >= _MAX_METADATA_REQUESTS:
-                        raise WorkerError("Copilot exceeded its session metadata request limit")
-                    # Session metadata precedes model.call_start on cold resume.
+                        raise WorkerError("Copilot exceeded its model metadata request limit")
+                    # Global and session metadata share one pre-inference ceiling.
                     # Each GET is forwarded once; only /models permits recovery.
                     metadata_requests_started += 1
                     return await super().send_request(request, ctx)
@@ -511,20 +553,13 @@ async def _run_session(
                         else "inference-request"
                     )
                     failure_reason = _failure_reason(error)
-                    if catalog:
+                    if catalog or metadata:
                         if _is_certificate_error(error):
-                            failure_code = "model-catalog-tls"
+                            failure_code = f"{failure_stage}-tls"
                         elif isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout)):
-                            failure_code = "model-catalog-connection"
+                            failure_code = f"{failure_stage}-connection"
                         else:
-                            failure_code = "model-catalog-failed"
-                    elif metadata:
-                        if _is_certificate_error(error):
-                            failure_code = "session-metadata-tls"
-                        elif isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout)):
-                            failure_code = "session-metadata-connection"
-                        else:
-                            failure_code = "session-metadata-failed"
+                            failure_code = f"{failure_stage}-failed"
                     elif not effective_policy_verified:
                         failure_code = "managed-policy-unverified"
                     elif not system_message_verified or not model_verified:
@@ -546,15 +581,16 @@ async def _run_session(
             done.set()
             raise WorkerError("Copilot WebSocket inference is forbidden")
 
-    def deny_permission(*_arguments: Any, **_keywords: Any) -> dict[str, str]:
+    def deny_permission(*_arguments: Any, **_keywords: Any) -> PermissionDecisionReject:
         nonlocal permission_denials
         permission_denials += 1
-        return {"kind": "reject"}
+        return PermissionDecisionReject()
 
     def on_event(event: Any) -> None:
         nonlocal failed, effective_policy_verified, denied_target
         nonlocal system_message_verified, model_verified
         nonlocal failure_stage, failure_reason, failure_code
+        nonlocal native_turn_started
         document = event.to_dict()
         if denied_target and document.get("type") not in {
             "assistant.message",
@@ -569,14 +605,36 @@ async def _run_session(
             policy_proof.set()
             context_proof.set()
             return
-        _emit(_project_native_event(document))
+        data = document.get("data", {})
+        ensure_ascii = False
+        if kind == "commands.changed":
+            try:
+                serialized = json.dumps(
+                    document, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+                ).encode("utf-8")
+                line_valid = len(serialized) <= _MAX_OUTPUT_LINE_BYTES
+            except UnicodeError:
+                # Preserve the invalid native string privately without letting
+                # an unencodable notification escape the fail-closed callback.
+                line_valid = False
+                ensure_ascii = True
+            if native_turn_started or not line_valid or not _valid_commands_changed(data):
+                failed = True
+                failure_stage = "native-context"
+                failure_reason = "Copilot returned invalid passive command metadata"
+                failure_code = "invalid-command-metadata"
+                done.set()
+                policy_proof.set()
+                context_proof.set()
+        _emit(_project_native_event(document), ensure_ascii=ensure_ascii)
         if kind not in _ALLOWED_EVENTS and not kind.startswith(("model.", "session.")):
             failed = True
             done.set()
             policy_proof.set()
             context_proof.set()
             return
-        data = document.get("data", {})
+        if kind in {"assistant.turn_start", "model.call_start"}:
+            native_turn_started = True
         if kind == "system.message" and request["systemMessage"] is not None:
             system_message_verified = (
                 isinstance(data, dict) and data.get("content") == request["systemMessage"]
@@ -692,14 +750,15 @@ async def _run_session(
             context_proof.set()
 
     client = CopilotClient(
-        connection=RuntimeConnection.for_stdio(
-            path=os.fspath(executable), args=request["commandFlags"]
+        runtime=RuntimeConnection.for_spawned_stdio(
+            path=os.fspath(executable),
+            args=request["commandFlags"],
+            base_directory=f"{_SANDBOX_ROOT}/copilot-home",
+            working_directory=request["workspace"],
         ),
         mode="empty",
-        base_directory=f"{_SANDBOX_ROOT}/copilot-home",
-        working_directory=request["workspace"],
-        request_handler=OneRequest(),
-        log_level="error",
+        models={"request_handler": OneRequest()},
+        observability={"log_level": "error"},
     )
     try:
         await client.start()
@@ -712,15 +771,17 @@ async def _run_session(
         )
         # Native history can carry prior grants. Host managed policy composes
         # restrictively with them and applies before any tool permission callback.
-        options["managed_settings"] = ManagedSettings(
-            permissions=ManagedSettingsPermissions(
-                disable_bypass_permissions_mode="disable",
-                disable_assisted_permissions_mode=True,
-                deny=["Shell(*)"],
-                allow=[],
-                limit_to=[],
+        options["policy"] = {
+            "managed_settings": ManagedSettings(
+                permissions=ManagedSettingsPermissions(
+                    disable_bypass_permissions_mode="disable",
+                    disable_assisted_permissions_mode=True,
+                    deny=["Shell(*)"],
+                    allow=[],
+                    limit_to=[],
+                )
             )
-        )
+        }
         session = await client.resume_session(request["sessionId"], **options)
         stage = "send-messages"
         sent = await session.rpc.send_messages(SendMessagesRequest(messages=[]))

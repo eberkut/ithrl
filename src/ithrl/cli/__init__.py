@@ -23,6 +23,8 @@ from ithrl.case import (
     UnsafeCasePathError,
 )
 from ithrl.case.filesystem import read_safe_text
+from ithrl.cli.ablation import app as ablation_app
+from ithrl.cli.ablation import prepare_ablation as prepare_ablation_command
 from ithrl.cli.alternatives import app as alternatives_app
 from ithrl.cli.alternatives import prepare_alternatives as prepare_alternatives_command
 from ithrl.cli.compare import compare as compare_command
@@ -93,8 +95,10 @@ app.command()(cost_command)
 preparation_app.command("compare")(prepare_compare_command)
 preparation_app.command("alternatives")(prepare_alternatives_command)
 preparation_app.command("interaction")(prepare_interaction_command)
+preparation_app.command("ablate")(prepare_ablation_command)
 app.add_typer(alternatives_app, name="alternatives")
 app.add_typer(interaction_app, name="interaction")
+app.add_typer(ablation_app, name="ablate")
 app.add_typer(inspect_app, name="inspect")
 app.add_typer(preparation_app, name="prepare")
 

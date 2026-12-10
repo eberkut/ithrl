@@ -42,9 +42,10 @@ from ithrl.cli.output import (
     JsonAwareGroup,
     OutputFormat,
     command_boundary,
-    console,
     fail,
-    print_plain,
+)
+from ithrl.cli.output import (
+    render_family_report as _render,
 )
 from ithrl.cli.paths import reserved_native_paths
 from ithrl.comparison.results import validate_comparison_source
@@ -68,17 +69,6 @@ app = typer.Typer(
 )
 
 _RUN_ID = re.compile(r"alternatives-[0-9a-f]{32}\Z")
-
-
-def _render(report: dict[str, Any], output_format: OutputFormat) -> None:
-    if output_format is OutputFormat.JSON:
-        print_plain(console, json.dumps(report, sort_keys=True), soft_wrap=True)
-        return
-    for key, value in report.items():
-        print_plain(
-            console,
-            f"{key.replace('_', ' ')}: {json.dumps(value) if isinstance(value, (dict, list)) else value}",
-        )
 
 
 def _draft_report(profile: AlternativesProfile) -> dict[str, Any]:

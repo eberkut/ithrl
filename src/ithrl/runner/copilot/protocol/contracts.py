@@ -18,6 +18,8 @@ MAX_EVENT_DEPTH = 32
 MAX_EVENT_ITEMS = 8192
 MAX_ID_LENGTH = 512
 MAX_MODEL_LENGTH = 256
+MAX_COMMANDS = 128
+MAX_COMMAND_DESCRIPTION_LENGTH = 4096
 
 SUPPORTED_EVENTS = frozenset(
     {
@@ -34,6 +36,7 @@ SUPPORTED_EVENTS = frozenset(
         "pending_messages.modified",
         "prompt_cache_break",
         "system.message",
+        "commands.changed",
         "assistant.idle",
         "assistant.message",
         "assistant.reasoning",
@@ -67,6 +70,7 @@ STARTUP_EVENTS = frozenset(
         "session.indexed_search",
         "session.managed_settings_resolved",
         "system.message",
+        "commands.changed",
     }
 )
 

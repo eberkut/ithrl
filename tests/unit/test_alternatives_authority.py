@@ -8,7 +8,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal, cast, override
+from typing import Literal, cast
 
 import pytest
 
@@ -27,7 +27,6 @@ from ithrl.alternatives.storage import AlternativesStateFile, replace_state
 from ithrl.case import CaseWorkspace
 from ithrl.case.filesystem import file_identity
 from ithrl.context import content_digest
-from ithrl.execution import CapabilityProfile
 from ithrl.execution.budget import SamplingAttemptCost, sampling_attempt_cost
 from ithrl.experiment import SampledFamilyCollectionPlan
 from ithrl.observations import (
@@ -40,27 +39,7 @@ from ithrl.run_state import SampledFinalSelection, SampledRunStateFile
 from ithrl.runner import Candidate, prepare_candidate
 from ithrl.sampling import collect_sampling_block
 from ithrl.synthetic import extract_inference
-from native_support.comparison import FIXTURE, ComparisonFixture, CountingRunner, _fixture
-
-
-class CountedFixtureRunner(CountingRunner):
-    """Recorded provider costs for admission tests; never execute a native request."""
-
-    @property
-    @override
-    def capability_profile(self) -> CapabilityProfile:
-        return CapabilityProfile.model_validate(
-            {
-                **super().capability_profile.model_dump(),
-                "runner_type": "codex",
-                "deterministic": False,
-                "provider_transport": "required",
-                "provider_calls_per_attempt": 1,
-                "provider": "fixture-provider",
-                "endpoint": "https://example.invalid/responses",
-                "protected_state_enforcement": "preventive",
-            }
-        )
+from native_support.comparison import FIXTURE, ComparisonFixture, CountedFixtureRunner, _fixture
 
 
 def _family(

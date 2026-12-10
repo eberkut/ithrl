@@ -366,9 +366,11 @@ sys.path.insert(0, {f"{SANDBOX_ROOT}/runner/sdk-packages"!r})
 from copilot import CopilotClient, RuntimeConnection
 async def main():
     client = CopilotClient(
-        connection=RuntimeConnection.for_stdio(path={f"{SANDBOX_ROOT}/runner/copilot"!r}, args={list(target_policy(target).command_flags)!r}),
-        mode="empty", base_directory={f"{SANDBOX_ROOT}/copilot-home"!r},
-        working_directory={f"{SANDBOX_ROOT}/workspace"!r}, log_level="error")
+        runtime=RuntimeConnection.for_spawned_stdio(
+            path={f"{SANDBOX_ROOT}/runner/copilot"!r}, args={list(target_policy(target).command_flags)!r},
+            base_directory={f"{SANDBOX_ROOT}/copilot-home"!r},
+            working_directory={f"{SANDBOX_ROOT}/workspace"!r}),
+        mode="empty", observability={{"log_level": "error"}})
     try:
         await client.start()
         result = await client.ping("ithrl-credential-free-protocol")

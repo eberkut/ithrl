@@ -20,7 +20,7 @@ def _distribution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         return tmp_path / entry
 
     distribution = SimpleNamespace(
-        metadata={"Name": "github-copilot-sdk"},
+        metadata={"Name": "microsoft-copilot-sdk"},
         requires=(),
         files=(PackagePath("fixture_sdk/__init__.py"),),
         locate_file=locate_file,
@@ -67,6 +67,9 @@ def test_runtime_detects_modified_dependency_content(
 ) -> None:
     module = _distribution(tmp_path, monkeypatch)
     runtime = sdk_runtime.SDKRuntime()
+    distribution = sdk_runtime.importlib.metadata.distribution
+    assert isinstance(distribution, Mock)
+    distribution.assert_called_once_with("microsoft-copilot-sdk")
     runtime.assert_unchanged()
     assert str(module.parent) in runtime.mounts("/fixture-state")
     module.write_text("value = 2\n")

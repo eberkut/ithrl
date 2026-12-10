@@ -18,8 +18,8 @@ from ithrl.interactions.engine import _Campaign, snapshot_interaction
 from ithrl.interactions.results import InteractionEvidence, load_interaction_result
 from ithrl.interactions.storage import InteractionStateFile
 from ithrl.run_state import SampledRunStateFile
+from native_support.comparison import CountedFixtureRunner
 from native_support.interaction import campaign, run
-from unit.test_alternatives_authority import CountedFixtureRunner
 
 
 def test_process_loss_keeps_unresolved_dispatch_and_never_redispatches_it(tmp_path: Path) -> None:
