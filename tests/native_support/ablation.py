@@ -27,9 +27,9 @@ def campaign(
     *,
     runner: CountingRunner | None = None,
     redundant: bool = False,
-    original_samples: int = 8,
-    candidate_samples: int = 20,
-    neighbor_samples: int = 8,
+    original_samples: int = 5,
+    candidate_samples: int = 11,
+    neighbor_samples: int = 5,
     margin: float = 0.2,
     wall_seconds: int = 1000,
     freshness_seconds: int = 1000,
@@ -44,9 +44,11 @@ def campaign(
     selection = ContextSelection(
         removed_context_ids=tuple(nodes[f"/input/{index}"] for index in (1, 3, 4, 5))
     )
+    # Small attainable synthetic counts exercise real lifecycle and recovery;
+    # independent numerical tests and the CLI lifecycle retain alpha=0.05 coverage.
     config = AblationConfiguration(
         margin=margin,
-        alpha=0.05,
+        alpha=0.2,
         original_samples=original_samples,
         candidate_samples=candidate_samples,
         neighbor_samples=neighbor_samples,
