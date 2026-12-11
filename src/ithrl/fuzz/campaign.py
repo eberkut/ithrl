@@ -461,8 +461,10 @@ async def _run_fuzz_campaign_owned(
             mutation=mutation,
             on_progress=partial(on_progress, len(progress.trials)) if on_progress else None,
         )
-        if collected.stop_reason == "unresolved-dispatch":
-            return _result(state_file, store, clock(), "unresolved-dispatch")
+        if collected.stop_reason == "unresolved-dispatch" or (
+            collected.stop_reason == "clock-precedes-progress" and not collected.evidence.complete
+        ):
+            return _result(state_file, store, clock(), collected.stop_reason)
         if plan.role == "confirmation":
             # Reconciliation may have recovered the last owned observation after
             # the execution deadline. Complete eligible evidence still has its

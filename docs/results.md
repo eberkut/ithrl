@@ -325,8 +325,10 @@ path. Normal output shows mutation type, byte count and digest without payload t
 means what ithrl supplies; the harness may add context. Keep results and the database private.
 
 Fuzz resume keeps configuration, source, profile, store, limits and accounting, and rechecks native
-identity. It never redispatches unresolved attempts, changes final selection or repeats completed
-confirmation. `--dry-run --resume` inspects state without starting a harness. Follow the
+identity. An unfinished block stopped by `clock-precedes-progress` remains resumable once the frozen
+pause has elapsed, within its original freshness and budgets. Resume never redispatches unresolved
+attempts, changes final selection or repeats completed confirmation. `--dry-run --resume` inspects
+state without starting a harness. Follow the
 [fuzz resume guidance](troubleshooting.md#fuzz-setup-and-resume) for the command; native execution
 requires `--acknowledge-model-execution`.
 
