@@ -1055,7 +1055,6 @@ class ObservationStore:
 
     def _existing_read_layout(self) -> dict[Path, tuple[int, ...]]:
         validate_directory_chain(self.path.parent)
-        _reject_symlink_components(self.path)
         paths = (
             self.path,
             *(
@@ -1071,6 +1070,10 @@ class ObservationStore:
                 if path == self.path:
                     raise
                 continue
+            if path == self.path and stat.S_ISLNK(metadata.st_mode):
+                raise ObservationStoreError(
+                    f"observation database path contains a symbolic link: {path.absolute()}"
+                )
             if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
                 raise ObservationStoreError("observation reads require single-link regular files")
             if os.name == "posix" and (
