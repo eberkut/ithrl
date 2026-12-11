@@ -1973,39 +1973,45 @@ def test_expired_wall_allowance_proposes_executable_extension_for_same_block(
     operator_case.assert_sources_unchanged()
 
 
-@pytest.mark.parametrize(
-    "override", ["workspace", "attempt", "experiment", "budget", "candidates", "per-attempt"]
-)
-def test_resume_mismatch_refuses_without_dispatch(
-    operator_case: OperatorCase, override: str
-) -> None:
+def test_resume_mismatch_refuses_without_dispatch(operator_case: OperatorCase) -> None:
     completed = _invoke(operator_case.command())
     assert completed.exit_code == ExitCode.SUCCESS, completed.output
     report = _json(completed)
     calls = len(operator_case.runner.calls)
-    extras = {
+    root = Path(report["run_state_path"])
+    before = {
+        path: path.read_bytes()
+        for path in (
+            root / "sampled-state.json",
+            root / "cli-session.json",
+            operator_case.store_path,
+        )
+    }
+    overrides = {
         "workspace": ["--original-workspace", str(operator_case.workspace.root)],
         "attempt": ["--attempt-timeout", "2"],
         "experiment": ["--experiment", str(operator_case.experiment_path)],
         "budget": ["--max-provider-calls", "99"],
         "candidates": ["--max-candidates", "19"],
         "per-attempt": ["--max-provider-calls-per-attempt", "2"],
-    }[override]
-    resumed = _invoke(
-        [
-            "shrink",
-            report["run_state_path"],
-            "--resume",
-            "--acknowledge-model-execution",
-            "--format",
-            "json",
-            *extras,
-        ]
-    )
-    assert resumed.exit_code == ExitCode.USAGE, resumed.output
-    assert _json(resumed)["provider_calls"] == 0
-    assert len(operator_case.runner.calls) == calls
-    operator_case.assert_sources_unchanged()
+    }
+    for binding, extras in overrides.items():
+        resumed = _invoke(
+            [
+                "shrink",
+                report["run_state_path"],
+                "--resume",
+                "--acknowledge-model-execution",
+                "--format",
+                "json",
+                *extras,
+            ]
+        )
+        assert resumed.exit_code == ExitCode.USAGE, (binding, resumed.output)
+        assert _json(resumed)["provider_calls"] == 0, binding
+        assert len(operator_case.runner.calls) == calls, binding
+        assert {path: path.read_bytes() for path in before} == before, binding
+        operator_case.assert_sources_unchanged()
 
 
 def test_per_attempt_provider_call_limit_is_terminal_budget_exhaustion(
