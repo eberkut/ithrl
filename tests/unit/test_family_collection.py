@@ -24,6 +24,7 @@ from ithrl.observations import (
     sampling_schedule,
 )
 from ithrl.run_state import (
+    FamilyAdmission,
     RunStateError,
     SampledFinalSelection,
     SampledRunStateFile,
@@ -122,7 +123,7 @@ class ParentAuthority:
         assert plan.procedure == self.procedure
         assert now.tzinfo is not None
 
-    def admit(self, **kwargs: Any) -> str | None:
+    def admit(self, **kwargs: Any) -> FamilyAdmission:
         self.validate(
             state_file=kwargs["state_file"],
             store=kwargs["store"],
@@ -130,7 +131,9 @@ class ParentAuthority:
             now=kwargs["now"],
         )
         self.admissions += 1
-        return "family-budget" if self.admissions == self.refuse_at else None
+        if self.admissions == self.refuse_at:
+            return FamilyAdmission("family-budget")
+        return FamilyAdmission(pacing_delay_seconds=self.pacing_delay(now=kwargs["now"]))
 
     def pacing_delay(self, *, now: Any) -> float:
         assert now.tzinfo is not None

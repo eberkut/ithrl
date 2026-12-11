@@ -230,8 +230,13 @@ class AlternativesState(Contract):
         if self.discovery.slot != "discovery":
             raise ValueError("discovery requires its canonical slot")
         children = (self.discovery, *self.members)
-        if any(child.procedure.family_digest != self.family_digest for child in children):
-            raise ValueError("children must bind their exact parent family")
+        family_digest: str | None = None
+        for child in children:
+            child_family_digest = child.procedure.family_digest
+            if family_digest is None:
+                family_digest = self.family_digest
+            if child_family_digest != family_digest:
+                raise ValueError("children must bind their exact parent family")
         if len({child.run_id for child in children}) != len(children):
             raise ValueError("child run identities must be distinct")
         if len(self.trials) > self.profile.configuration.max_proposals:

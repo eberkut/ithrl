@@ -425,7 +425,7 @@ def test_parent_admission_reserves_both_children_and_all_future_pacing(tmp_path:
                         now=owned.state.started_at + timedelta(seconds=elapsed),
                         remaining_attempts=6,
                         attempt_cost=owned.cost,
-                    )
+                    ).refusal
                     == expected
                 )
     assert fixture.runner.attempts == []

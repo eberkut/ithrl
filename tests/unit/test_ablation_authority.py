@@ -191,7 +191,7 @@ def test_admission_reserves_the_complete_family_before_dispatch(
                     now=timestamp,
                     remaining_attempts=6,
                     attempt_cost=cost,
-                )
+                ).refusal
                 == expected
             )
 
@@ -235,7 +235,7 @@ def test_reviewed_confirmation_requires_every_selection_and_the_exact_receipt(
                     now=now(),
                     remaining_attempts=len(plan.schedule),
                     attempt_cost=owner.cost,
-                )
+                ).refusal
                 == "ablation-confirmation-not-ready"
             )
             parent.write(replace_state(frozen, calibration_review_digest="f" * 64))

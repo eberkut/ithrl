@@ -388,7 +388,7 @@ def test_unresolved_request_retains_its_full_possible_charge_and_blocks_both_chi
                     now=result.recorded_at,
                     remaining_attempts=6,
                     attempt_cost=owned.cost,
-                )
+                ).refusal
                 == "interaction-unresolved-dispatch"
             )
     assert len(fixture.runner.attempts) == 1

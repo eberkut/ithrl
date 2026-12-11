@@ -297,8 +297,9 @@ at review and never repeats completed confirmation.
 
 A family owns one elapsed clock and one complete-family confirmation clock. Waiting for review
 consumes the elapsed budget; creating another child or resuming renews neither clock. Parent
-authority reserves all mandatory remaining work before dispatch and rechecks admission after
-pacing. Lock ordering is parent, child, then observation store. Committed child intents survive
+authority reserves all mandatory remaining work before dispatch. One fresh family read supplies both
+admission and pacing; admission runs again after waiting and attempt preparation, before reserving a
+dispatch. Lock ordering is parent, child, then observation store. Committed child intents survive
 interrupted creation; exact reservations reconcile recorded observations without replay. Directory
 entries are synced before dispatch so the ledgers remain reachable after a crash.
 

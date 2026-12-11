@@ -413,6 +413,7 @@ class AblationState(Contract):
         ):
             raise ValueError("ablation phase requires every child initialization committed")
         suffix = self.run_id.removeprefix("ablation-")
+        family_digest: str | None = None
         for child, (slot, candidate, digest) in zip(self.members, expected, strict=True):
             if (
                 child.slot != slot
@@ -422,9 +423,11 @@ class AblationState(Contract):
                 or child.reference_materialization_digest
                 != self.profile.original_materialization_digest
                 or child.materialization_digest != digest
-                or child.procedure
-                != ablation_collection_plan(self.profile, self.family_digest, child.slot)
             ):
+                raise ValueError("ablation child differs from its frozen complete family")
+            if family_digest is None:
+                family_digest = self.family_digest
+            if child.procedure != ablation_collection_plan(self.profile, family_digest, slot):
                 raise ValueError("ablation child differs from its frozen complete family")
         final = bool(self.confirmation_plans)
         if (

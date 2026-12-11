@@ -301,6 +301,7 @@ class InteractionState(Contract):
         if not self.observation_store.is_absolute() or ".." in self.observation_store.parts:
             raise ValueError("interaction observation store must be absolute")
         suffix = self.run_id.removeprefix("interaction-")
+        family_digest: str | None = None
         for index, child in enumerate(self.members):
             slot: InteractionSlot = "cells-1" if index == 0 else "cells-2"
             if (
@@ -308,9 +309,11 @@ class InteractionState(Contract):
                 or child.run_id != f"int-{suffix}-{slot}"
                 or child.reference != self.profile.cells[2 * index].candidate
                 or child.candidate != self.profile.cells[2 * index + 1].candidate
-                or child.procedure
-                != interaction_collection_plan(self.profile, self.family_digest, slot)
             ):
+                raise ValueError("interaction child differs from the frozen four-cell mapping")
+            if family_digest is None:
+                family_digest = self.family_digest
+            if child.procedure != interaction_collection_plan(self.profile, family_digest, slot):
                 raise ValueError("interaction child differs from the frozen four-cell mapping")
         if (
             len(
