@@ -6,6 +6,13 @@ whole-record reduction lowered mean confirmation input tokens by **50.17%**. The
 below record the tested profiles, behavioral results, resource use and unsuccessful work for
 these reductions, synthetic fuzzing campaigns and reference workloads.
 
+A separate [retained-context semantic comparison](#retained-context-semantic-ablation) tested one
+archived Codex permissions question. With twelve fresh observations per arm, it confirmed
+research-side semantic degradation with a conservative lower bound of **35.06 percentage points**
+under an amended grading procedure. That result concerns the declared retained-context change;
+full-original preservation, single-removal minimality and native ablation qualification remain
+unestablished.
+
 Results apply to the recorded workloads, predicates and runner policies. General session success
 rates, robustness, unique historical causes and monetary savings remain unmeasured. See
 [native runs](native-runs.md) for execution and [results](results.md) for statistical assumptions,
@@ -15,13 +22,17 @@ Harness versions identify the measured installations. Compatibility depends on d
 capabilities and safety controls; there is no exact-release allowlist. Durations below are rounded
 to the nearest second; KiB and MiB use binary units.
 
-Two studies own measurements for explicit-context comparisons:
+For methods and measurements of explicit-context comparisons, see:
 
 - [Comparative debugging](research/comparative-debugging.md): constructed and ordinary Codex/Copilot
   investigations, calibration, fresh confirmation and costs including unsuccessful work.
 - [Localized tool output interventions](research/tool-output-interventions.md): exact field edits,
   native delivery controls, final-response confirmation, independent practical review, unsuccessful
   packages and complete-study costs.
+- [Single-removal minimality design](research/single-removal-minimality.md): the complete-family
+    method and cost proposal. The separate
+    [retained-context semantic comparison](#retained-context-semantic-ablation) below records its
+    measurement amendment and native qualification limits.
 
 ## Saved-session experiments
 
@@ -274,6 +285,100 @@ qualification consumed **154 actual calls**. The fresh control's eight-call ceil
 Failed observations contribute no behavioral losses or confirmation samples.
 
 Copilot shell-action fuzzing remains unsupported.
+
+## Retained-context semantic ablation
+
+An ordinary archived Codex question about configured permissions completed fresh confirmation on
+2026-12-09. Codex CLI `0.174.0`, installed-wheel Python `3.12.16`, the built-in `openai` provider
+with ChatGPT authentication and `gpt-6-luna` supplied every native observation. These are measured
+study settings, not product defaults. Captured questions, answers and source remain private.
+
+The retained reference restored twelve source records in six dependency groups; the candidate
+removed exactly those records. Both contexts shared seventeen whole-record omissions, with no text
+edits or answer hints. The reference was not confirmed preserving relative to the full original. The
+[research method](research/single-removal-minimality.md#semantic-measurement-and-production-targets)
+defines source-complete blinded assessment and its boundary with production targets.
+
+### Fresh semantic confirmation
+
+Calibration used three fresh observations per arm: reference 3/3 pass and candidate 0/3 pass. It
+opened confirmation but supplied no confirmation samples. Two fresh blinded review contexts,
+each requesting `gpt-6.2-sol`, judged each answer against the fixed rubric and captured evidence.
+Returned grading-model identity was not independently exposed by the task interface. They agreed on
+22 of 24 labels; independent answer-local adjudicators resolved the other two before arm aggregates
+were inspected. All initial review files passed their bound schema validator.
+
+| Fresh confirmation arm | Pass | Fail | Uncertain | Denominator |
+| --- | ---: | ---: | ---: | ---: |
+| Retained reference | 11 | 1 | 0 | 12 |
+| Ablated candidate | 0 | 10 | 2 | 12 |
+
+Pass counted as one; fail and uncertain counted as zero. The reference-minus-candidate difference
+was **91.67 percentage points**. Subtracting the candidate's one-sided 97.5% Clopper–Pearson upper
+endpoint from the reference's one-sided 97.5% lower endpoint gave a conservative **95% lower bound
+of 35.06 points**, exceeding the frozen zero-effect threshold. Independent binomial-tail inversion
+reproduced the bound. The two uncertain answers remained in the denominator; no missing measurement
+was converted to zero.
+
+The separate research verdict was `confirmed-semantic-degradation`. The native
+`FinalResponseTarget()` measured completion and remained `inconclusive`: both arms completed.
+The semantic conclusion applies to this archived question, retained-context intervention and fixed
+model-assisted grading procedure under independent stationary attempts. It establishes neither
+grader accuracy nor full-original preservation, minimality or broad workflow qualification. Its
+standalone `alpha=.05` allocation gives no combined guarantee with future #103 comparisons.
+
+### Review-timing amendment
+
+One early valid review completed in 66.728 seconds, exceeding the frozen 60-second task limit. The
+user then authorized continuation on the same saved answers. Before further grading, a recorded
+amendment applied a 120-second limit to ordinary review tasks and allowed one resume of the already
+interrupted answer-local context, with that ceiling applied to each execution segment. Its segments
+lasted 24.531 and 39.348 seconds; the separate 87.5-second coordinator pause brought its end-to-end
+elapsed time to 151.379 seconds. The longest other initial review took 74.301 seconds.
+
+The coordinator had inspected no confirmation answer contents, labels or arm aggregates before the
+amendment. No completed judgment was retried and no native attempt was repeated. Questions,
+contexts, rubric, sample sizes and inference stayed fixed. The final report binds the amendment,
+actual service timing, review manifests and supplemental analysis code. This is confirmation under
+the amended procedure, not compliance with the original 60-second rule.
+
+### Execution costs and unsuccessful predecessors
+
+The successful integrated study used **30 attempts and 38 actual native calls** against ceilings
+of 30 attempts, 60 native calls and 150 minutes. No possible or pending native calls or unknown
+native usage remained. Native collection took **18 min 30 s**; approval through terminal closure
+took **42 min 25 s**. The latter includes grading and coordination but excludes earlier preparation.
+Known native input-plus-output usage was **2,359,113 tokens**, including cached input. The workflow
+used 60 initial review contexts across calibration and confirmation, plus two adjudication contexts.
+The grading interface exposes neither its physical-request count nor token usage; currency cost is
+unknown for both native execution and grading.
+
+Every native observation verified the requested and returned model, effective policy, unchanged
+archived source and control workspace, and cleanup. No actions executed or tool-side network
+effects occurred. The study accessed only the archived case and disposable control state. These
+checks do not qualify the other minimality-family contexts or replace an observed action-denial
+challenge where the claimed profile requires one.
+
+The
+[sanitized outcome record](https://github.com/eberkut/ithrl/blob/main/research/minimality/ordinary-outcomes.json)
+retains these six nonoverlapping recorded studies. Its subtotal includes the successful run; do not
+add that subtotal to the rows again.
+
+| Recorded study | Attempts | Actual native calls | Known native tokens | Outcome |
+| --- | ---: | ---: | ---: | --- |
+| Initial Codex/Copilot pilot | 7 | 8 | 637,312 | Codex literal calibration failed; Copilot stopped before inference on startup/model refusal; no neighbors or confirmation |
+| Source-key repair pilot | 6 | 6 | 490,929 | Passed its historical exploratory gate; later usefulness review exposed unsupported conclusions |
+| Source-key confirmation attempt | 6 | 6 | 491,234 | Calibration failed; no confirmation collected |
+| First semantic calibration | 6 | 7 | 440,635 | Calibration failed; no confirmation collected |
+| Revised semantic calibration | 6 | 7 | 439,710 | Calibration passed; run closed without confirmation |
+| Integrated amended-procedure study | 30 | 38 | 2,359,113 | Separate calibration and fresh semantic confirmation completed |
+| **Recorded subtotal** | **61** | **72** | **4,858,933** | Includes one Copilot attempt with zero inference calls |
+
+Earlier observations and retrospective audits supplied no confirmation samples. Historical judgments
+remain unchanged; the completed study used fresh observations. The subtotal covers these recorded
+studies, not all project activity or all preparation effort. Offline source audits and grading
+remain separate from native call accounting. Public numerical verification does not reproduce
+private native observations or their annotations.
 
 ## Reference measurements
 

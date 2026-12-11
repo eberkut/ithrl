@@ -99,6 +99,26 @@ class CountingRunner(FakeRunner):
         )
 
 
+class CountedFixtureRunner(CountingRunner):
+    """Recorded provider costs for admission tests; never execute a native request."""
+
+    @property
+    @override
+    def capability_profile(self) -> CapabilityProfile:
+        return CapabilityProfile.model_validate(
+            {
+                **super().capability_profile.model_dump(),
+                "runner_type": "codex",
+                "deterministic": False,
+                "provider_transport": "required",
+                "provider_calls_per_attempt": 1,
+                "provider": "fixture-provider",
+                "endpoint": "https://example.invalid/responses",
+                "protected_state_enforcement": "preventive",
+            }
+        )
+
+
 @dataclass
 class ComparisonFixture:
     evidence: CaseEvidence

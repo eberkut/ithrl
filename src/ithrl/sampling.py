@@ -336,8 +336,9 @@ async def _collect_sampling_block_owned(
             if block.counts_for(arm).valid < plan.targets_for(arm).required_valid
         }
         remaining = sum(arm in unfinished for arm in plan.schedule[position:])
+        parent_delay = 0.0
         if family_authority is not None:
-            reason = family_authority.admit(
+            admission = family_authority.admit(
                 state_file=state_file,
                 store=store,
                 plan=plan,
@@ -345,11 +346,11 @@ async def _collect_sampling_block_owned(
                 remaining_attempts=remaining,
                 attempt_cost=cost,
             )
-            if reason is not None:
-                return SamplingCollectionResult(block, usage, reason)
+            if admission.refusal is not None:
+                return SamplingCollectionResult(block, usage, admission.refusal)
+            parent_delay = admission.pacing_delay_seconds
         initial_pause = sampling_pacing_delay(state, store, now)
         if family_authority is not None:
-            parent_delay = family_authority.pacing_delay(now=now)
             if not isfinite(parent_delay) or parent_delay < 0:
                 raise ValueError("family pacing delay must be finite nonnegative seconds")
             initial_pause = max(initial_pause, parent_delay)
@@ -372,7 +373,8 @@ async def _collect_sampling_block_owned(
             return SamplingCollectionResult(block, usage, "unsafe-prior-attempt")
         # Owned progress cannot change during read-only lookup. Time spent in
         # that lookup pays down the same pause; it does not start another one.
-        delay = max(0.0, initial_pause - (clock() - now).total_seconds())
+        pacing_ready_at = now + timedelta(seconds=initial_pause)
+        delay = max(0.0, (pacing_ready_at - clock()).total_seconds())
         if delay:
             # Wait before publishing any reservation. Cancellation leaves no dispatch to replay.
             snapshot = None
@@ -393,7 +395,7 @@ async def _collect_sampling_block_owned(
         )
         snapshot = None
         if family_authority is not None:
-            reason = family_authority.admit(
+            admission = family_authority.admit(
                 state_file=state_file,
                 store=store,
                 plan=plan,
@@ -401,8 +403,9 @@ async def _collect_sampling_block_owned(
                 remaining_attempts=remaining,
                 attempt_cost=cost,
             )
-            if reason is not None:
-                return SamplingCollectionResult(block, refreshed, reason)
+            if admission.refusal is not None:
+                return SamplingCollectionResult(block, refreshed, admission.refusal)
+        remaining_pause = max(0.0, (pacing_ready_at - reserved_at).total_seconds())
         reason = _budget_reason(
             state,
             plan,
@@ -410,12 +413,14 @@ async def _collect_sampling_block_owned(
             remaining,
             cost,
             active,
-            initial_pause_seconds=max(0.0, initial_pause - (reserved_at - now).total_seconds()),
+            initial_pause_seconds=remaining_pause,
         )
         if reason is not None:
             return SamplingCollectionResult(block, refreshed, reason)
         if not plan.frozen_at <= reserved_at < plan.expires_at:
             return SamplingCollectionResult(block, refreshed, "freshness-expired")
+        if remaining_pause:
+            return SamplingCollectionResult(block, refreshed, "clock-precedes-progress")
         if not active:
             state = state_file.admit_block(store, plan)
             active = True

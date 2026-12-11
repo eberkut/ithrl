@@ -87,7 +87,7 @@ def test_post_execution_report_failure_preserves_durable_or_unknown_accounting(
     from ithrl.cli.interactions import _execute
     from ithrl.cli.output import ExitCode, OutputFormat
     from ithrl.runner import RunResult
-    from unit.test_alternatives_authority import CountedFixtureRunner
+    from native_support.comparison import CountedFixtureRunner
 
     class RecordedCalls(CountedFixtureRunner):
         @override
@@ -425,7 +425,7 @@ def test_parent_admission_reserves_both_children_and_all_future_pacing(tmp_path:
                         now=owned.state.started_at + timedelta(seconds=elapsed),
                         remaining_attempts=6,
                         attempt_cost=owned.cost,
-                    )
+                    ).refusal
                     == expected
                 )
     assert fixture.runner.attempts == []

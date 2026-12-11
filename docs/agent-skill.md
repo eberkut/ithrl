@@ -3,9 +3,15 @@
 The `ithrl` skill guides an agent through session inspection, experiments and result interpretation
 using the public guides and CLI. The agent invoking it need not be Codex or Copilot.
 
-Install ithrl first, following the
-[installation instructions](https://github.com/eberkut/ithrl/blob/main/README.md#install).
-Choose one of the routes below for the skill. Neither installer installs or upgrades the ithrl CLI.
+Give the agent the debugging question and any known saved session, case or result path. It starts
+with metadata, selects the relevant decision and chooses inspection or a controlled intervention.
+For an experiment it checks that the target measures the question, freezes the context change and
+statistical settings, and shows the provider, protection policy and complete budget. Its conclusion
+states what the evidence establishes, the costs and limits, and the next supported action.
+
+If the CLI is absent, follow the
+[installation instructions](https://github.com/eberkut/ithrl/blob/main/README.md#install) first.
+Choose one of the routes below for the skill; neither installer installs or upgrades the ithrl CLI.
 
 ## From a Python project environment
 
@@ -48,11 +54,11 @@ skill directory. A pinned tag or commit selects skill content; it does not verif
 
 ## Verify and update
 
-Both routes copy the same skill and its references. After installation, ask the agent to use the
-ithrl skill for the [local example](https://github.com/eberkut/ithrl/blob/main/README.md#try-it),
-or for inspection of a saved result. Installing or activating the skill grants no provider-call
-approval. Native execution still requires review of the provider, safety policy and call/time
-limits described in [native runs](native-runs.md).
+Both routes copy the same skill and its references. Ask the agent to investigate a specific decision
+in a saved session, inspect an existing result or prepare a controlled context intervention.
+Installing or activating it grants no provider-call approval. Native execution
+still requires review of the provider, safety policy and call/time limits described in
+[native runs](native-runs.md).
 
 Use one installer per destination. Before an update, identify the existing copy and preserve any
 local changes. Library Skills refuses to replace a real directory; remove only a known,

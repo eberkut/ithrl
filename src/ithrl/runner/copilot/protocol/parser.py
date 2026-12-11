@@ -177,6 +177,7 @@ def parse_output(
         in {
             "managed-policy-unverified",
             "native-context-unverified",
+            "invalid-command-metadata",
             "inference-request-refused",
             "model-catalog-connection",
             "model-catalog-tls",

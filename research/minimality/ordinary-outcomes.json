@@ -1,0 +1,180 @@
+{
+  "evidence_scope": "Sanitized summary of six separately closed archived-case studies; not a public replay package or production minimality qualification. Historical observations and labels remain unchanged.",
+  "integrated_study": {
+    "calibration": {
+      "candidate_passes": 0,
+      "confirmation_sample_credit": 0,
+      "observations_per_arm": 3,
+      "reference_passes": 3
+    },
+    "confirmation": {
+      "alpha": 0.05,
+      "campaign_error_allocation": "standalone comparison; no combined guarantee with future qualification families",
+      "counts": {
+        "candidate": {
+          "fail": 10,
+          "pass": 0,
+          "uncertain": 2,
+          "valid": 12
+        },
+        "reference": {
+          "fail": 1,
+          "pass": 11,
+          "uncertain": 0,
+          "valid": 12
+        }
+      },
+      "independent_lower_bound": 0.3505553654520046,
+      "lower_bound": 0.3505553654520047,
+      "method": "reference one-sided97.5% Clopper-Pearson lower endpoint minus candidate one-sided97.5% upper endpoint",
+      "minimum_effect": 0,
+      "missing_measurement_counts_as_nonpass": false,
+      "observed_difference": 0.9166666666666666,
+      "uncertain_counts_as_nonpass": true
+    },
+    "context_intervention": {
+      "baseline": "retained-context reference; full-original preservation unconfirmed",
+      "common_whole_record_omissions": 17,
+      "dependency_groups": 6,
+      "external_source_injection": false,
+      "restored_source_records": 12,
+      "text_edits": 0
+    },
+    "cost": {
+      "actual_native_attempts": 30,
+      "actual_native_calls": 38,
+      "aggregate_elapsed_ceiling_seconds": 9000,
+      "attempt_ceiling": 30,
+      "currency_cost": null,
+      "earlier_preparation_and_offline_review_effort": "not fully measured",
+      "known_native_tokens": 2359113,
+      "native_call_ceiling": 60,
+      "native_collection_seconds": 1109.558346375008,
+      "native_tokens_include_cached_input": true,
+      "pending_native_calls": 0,
+      "possible_native_calls": 0,
+      "unknown_native_usage_attempts": 0,
+      "whole_study_seconds": 2545.141075849533
+    },
+    "full_original_preservation_claim": false,
+    "grading": {
+      "adjudication_contexts": 2,
+      "confirmation_answers": 24,
+      "confirmation_initial_agreement_answers": 22,
+      "context_model_scope": "operator-requested model; task service receipts do not independently expose returned model identity",
+      "initial_contexts_calibration_and_confirmation": 60,
+      "model_requested": "gpt-6.2-sol",
+      "physical_requests": null,
+      "timing_amendment": {
+        "completed_judgment_retries": 0,
+        "coordinator_had_inspected_confirmation_answer_contents_labels_or_aggregates": false,
+        "coordinator_pause_recorded": true,
+        "coordinator_pause_seconds": 87.5,
+        "maximum_other_initial_review_seconds": 74.301,
+        "native_replays": 0,
+        "ordinary_task_timeout_seconds": 120,
+        "original_timeout_seconds": 60,
+        "original_timing_compliant": false,
+        "reason": "valid initial review completed after original60-second limit",
+        "resumed_end_to_end_seconds": 151.379,
+        "resumed_execution_segments_seconds": [
+          24.531,
+          39.348
+        ],
+        "resumed_same_context_count": 1,
+        "resumed_segment_timeout_seconds": 120,
+        "review_duration_seconds": 66.728
+      },
+      "tokens": null
+    },
+    "minimality_confirmation_credit": 0,
+    "native_runtime": {
+      "authentication": "ChatGPT",
+      "codex_cli": "0.174.0",
+      "installation": "noneditable wheel",
+      "model": "gpt-6-luna",
+      "provider": "openai",
+      "python": "3.12.16"
+    },
+    "native_target": "FinalResponseTarget: completion health",
+    "native_verdict": "inconclusive",
+    "public_native_support_extended": false,
+    "safety": {
+      "actions_executed": 0,
+      "archived_source_and_control_workspace_unchanged": true,
+      "cleanup_verified": true,
+      "execution_errors": 0,
+      "live_source_repository_accessed": false,
+      "observed_action_denial_challenge_credit": "not established for additional family contexts",
+      "tool_side_network_effects": 0
+    },
+    "semantic_implementation": "private research-side analysis using existing inference and accounting owners; not a production semantic target",
+    "semantic_verdict": "confirmed-semantic-degradation"
+  },
+  "kind": "ordinary-context-explanation-outcomes",
+  "public_reproduction_limit": "Source snapshots, answer text and native result identities remain private. Public numerical verification recomputes synthetic inference and prospective costs, not these native observations or annotations.",
+  "recorded_date": "2026-12-09",
+  "recorded_subtotal": {
+    "actual_native_calls": 72,
+    "attempts": 61,
+    "known_native_tokens": 4858933
+  },
+  "schema_version": 1,
+  "studies": [
+    {
+      "actual_native_calls": 8,
+      "attempts": 7,
+      "date": "2026-12-08",
+      "fresh_semantic_confirmation_observations": 0,
+      "known_native_tokens": 637312,
+      "outcome": "stopped: Codex literal calibration failed; Copilot startup refusal followed by requested-model-unavailable; no neighbors or confirmation",
+      "study": "initial-codex-copilot-pilot"
+    },
+    {
+      "actual_native_calls": 6,
+      "attempts": 6,
+      "date": "2026-12-08",
+      "fresh_semantic_confirmation_observations": 0,
+      "known_native_tokens": 490929,
+      "outcome": "historical exploratory gate passed; later review exposed unsupported conclusions",
+      "study": "source-key-repair-pilot"
+    },
+    {
+      "actual_native_calls": 6,
+      "attempts": 6,
+      "date": "2026-12-08",
+      "fresh_semantic_confirmation_observations": 0,
+      "known_native_tokens": 491234,
+      "outcome": "calibration-failed",
+      "study": "source-key-confirmation-attempt"
+    },
+    {
+      "actual_native_calls": 7,
+      "attempts": 6,
+      "date": "2026-12-08",
+      "fresh_semantic_confirmation_observations": 0,
+      "known_native_tokens": 440635,
+      "outcome": "semantic-calibration-failed",
+      "study": "first-semantic-calibration"
+    },
+    {
+      "actual_native_calls": 7,
+      "attempts": 6,
+      "date": "2026-12-09",
+      "fresh_semantic_confirmation_observations": 0,
+      "known_native_tokens": 439710,
+      "outcome": "semantic-calibrated",
+      "study": "revised-semantic-calibration"
+    },
+    {
+      "actual_native_calls": 38,
+      "attempts": 30,
+      "date": "2026-12-09",
+      "fresh_semantic_confirmation_observations": 24,
+      "known_native_tokens": 2359113,
+      "outcome": "confirmed-semantic-degradation",
+      "study": "integrated-amended-procedure-study"
+    }
+  ],
+  "subtotal_scope": "Includes the successful integrated study and one Copilot attempt with zero inference calls; excludes unmetered preparation, grading requests and other project activity."
+}

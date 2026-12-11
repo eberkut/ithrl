@@ -8,6 +8,7 @@ from typing import Annotated, Any
 
 import typer
 
+from ithrl.cli.ablation import inspect_ablation
 from ithrl.cli.alternatives import inspect_alternatives
 from ithrl.cli.interactions import inspect_interaction
 from ithrl.cli.output import (
@@ -29,6 +30,7 @@ app = typer.Typer(
 
 app.command("alternatives")(inspect_alternatives)
 app.command("interaction")(inspect_interaction)
+app.command("ablate")(inspect_ablation)
 
 
 @app.command("costs")

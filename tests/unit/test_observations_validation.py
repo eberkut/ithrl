@@ -112,6 +112,23 @@ def test_existing_store_validation_reads_schema_without_writes(
     assert _layout(tmp_path) == before
 
 
+@pytest.mark.parametrize("dangling", [False, True])
+def test_existing_store_rejects_a_relative_database_symlink_without_following_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, dangling: bool
+) -> None:
+    target = tmp_path / "target.sqlite3"
+    if not dangling:
+        ObservationStore(target).initialize()
+    linked = tmp_path / "linked.sqlite3"
+    linked.symlink_to(target)
+    before = _layout(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ObservationStoreError) as error:
+        ObservationStore(Path(linked.name)).validate_existing()
+    assert str(error.value) == f"observation database path contains a symbolic link: {linked}"
+    assert _layout(tmp_path) == before
+
+
 @pytest.mark.parametrize(
     "kind",
     ["missing", "missing-parent", "empty", "non-database", "corrupt-sqlite", "foreign-schema"],

@@ -802,7 +802,11 @@ def test_sdk_protocol_probe_is_isolated_and_uses_public_client_lifecycle(
     _REAL_SDK_PROTOCOL_PROBE(_runtime(_fake_copilot(tmp_path)), {}, workspace, "final-response")
     assert len(observed) == 1
     source = observed[0]
-    assert "RuntimeConnection.for_stdio(path='/tmp/ithrl-state/runner/copilot', args=[])" in source
+    assert "runtime=RuntimeConnection.for_spawned_stdio(" in source
+    assert "path='/tmp/ithrl-state/runner/copilot', args=[]" in source
+    assert "base_directory='/tmp/ithrl-state/copilot-home'" in source
+    assert "working_directory='/tmp/ithrl-state/workspace'" in source
+    assert 'observability={"log_level": "error"}' in source
     assert "await client.start()" in source
     assert 'await client.ping("ithrl-credential-free-protocol")' in source
     assert "finally:\n        await client.stop()" in source

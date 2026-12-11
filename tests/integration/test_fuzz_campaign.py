@@ -48,6 +48,7 @@ def campaign(
     limit: int = 384,
     stale_text: str = "irrelevant\n\nSTALE",
     confirmation_samples: int = 7,
+    pacing_seconds: int = 0,
 ) -> CampaignParts:
     evidence, prepared, config, runner, state, store, _ = setup(
         tmp_path,
@@ -55,6 +56,7 @@ def campaign(
         screen_attempts=3,
         limit=limit,
         confirmation_samples=confirmation_samples,
+        pacing_seconds=pacing_seconds,
     )
     calibration = run_sampled_calibration(evidence=evidence, prepared=prepared, store=store)
     assert calibration.outcome == "measurable"
@@ -155,6 +157,65 @@ def test_error_stops_campaign_without_becoming_unchanged_or_redrawn(tmp_path: Pa
     calls = len(parts[3].calls)
     assert run(parts).outcome is FuzzOutcome.INCOMPLETE
     assert len(parts[3].calls) == calls
+
+
+@pytest.mark.parametrize("phase", ["discovery", "confirmation"])
+def test_short_pacing_wait_resumes_the_same_frozen_block_without_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    parts = campaign(tmp_path, pacing_seconds=5)
+    _, _, _, runner, state, store = parts
+    current = datetime.now(UTC) + timedelta(seconds=5)
+    shortened = False
+    hold_wait = False
+
+    def clock() -> datetime:
+        nonlocal current
+        current += timedelta(microseconds=1)
+        return current
+
+    async def wait(seconds: float) -> None:
+        nonlocal current, shortened
+        if hold_wait:
+            return
+        current += timedelta(seconds=seconds)
+        if not shortened and runner.calls[-1].phase == phase:
+            current -= timedelta(milliseconds=1)
+            shortened = True
+
+    monkeypatch.setattr("ithrl.sampling.asyncio.sleep", wait)
+    stopped = run(parts, clock=clock)
+    assert shortened
+    assert stopped.outcome is FuzzOutcome.INCOMPLETE
+    assert stopped.stop_reason == "clock-precedes-progress"
+    with state.acquire_lock(store):
+        saved = state.load(store)
+        assert saved.fuzz_progress is not None
+        assert saved.fuzz_progress.terminal is None
+        assert saved.pending is None
+        partial = state.evidence(store)[-1]
+        assert partial.plan.role == phase
+        assert len(partial.attempts) == 1
+    calls = tuple(runner.calls)
+    reopened = (*parts[:4], SampledRunStateFile.open(state.path), store)
+    hold_wait = True
+    repeated = run(reopened, clock=clock)
+    assert repeated.stop_reason == "clock-precedes-progress"
+    assert tuple(runner.calls) == calls
+    hold_wait = False
+    current += timedelta(milliseconds=1)
+    complete = run(reopened, clock=clock)
+    assert complete.outcome is FuzzOutcome.CONFIRMED_CHANGE
+    with reopened[4].acquire_lock(store):
+        block = next(b for b in reopened[4].evidence(store) if b.plan == partial.plan)
+        assert block.attempts[:1] == partial.attempts
+    assert tuple(runner.calls[: len(calls)]) == calls
+    identifiers = [attempt.attempt_id for attempt in runner.calls]
+    assert len(identifiers) == len(set(identifiers))
+    assert complete.usage.actual_provider_calls == len(identifiers)
+    assert complete.usage.pending_provider_calls == 0
+    assert run(reopened, clock=clock).outcome is FuzzOutcome.CONFIRMED_CHANGE
+    assert len(runner.calls) == len(identifiers)
 
 
 def test_frozen_generation_tampering_refuses_before_dispatch(tmp_path: Path) -> None:

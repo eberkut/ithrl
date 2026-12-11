@@ -27,11 +27,12 @@ classifiers = [
 dependencies = [
   "filelock>=3.32.4",
   "genai-prices==0.2.5",
-  "github-copilot-sdk==1.0.35",
   "jsonschema>=4.25",
+  "microsoft-copilot-sdk==2.0.9",
   "packaging>=24.2",
   "platformdirs>=4.3",
   "pydantic>=2.12",
+  "referencing>=0.37",
   "rich>=14",
   "typer>=0.16",
 ]
@@ -47,7 +48,10 @@ ithrl = "ithrl.cli:app"
 
 [project.optional-dependencies]
 all = [
-    "ithrl[alternatives,compare,fuzz,interaction]",
+    "ithrl[ablation,alternatives,compare,fuzz,interaction]",
+]
+ablation = [
+    "scipy>=1.18",
 ]
 alternatives = [
     "scipy>=1.18",
@@ -137,6 +141,7 @@ include = [
   "/docs/comparison.md",
   "/docs/alternatives.md",
   "/docs/interactions.md",
+  "/docs/ablation.md",
   "/docs/results.md",
   "/docs/index.md",
   "/docs/cli.md",

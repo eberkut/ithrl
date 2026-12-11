@@ -7,8 +7,11 @@ from typing import cast
 
 from ithrl.context import validate_json_limits
 from ithrl.runner.copilot.protocol.contracts import (
+    MAX_COMMAND_DESCRIPTION_LENGTH,
+    MAX_COMMANDS,
     MAX_EVENT_DEPTH,
     MAX_EVENT_ITEMS,
+    MAX_ID_LENGTH,
     MAX_OUTPUT_BYTES,
     MAX_OUTPUT_EVENTS,
     MAX_OUTPUT_LINE_BYTES,
@@ -65,6 +68,8 @@ def decode_line(line: bytes) -> dict[str, object]:
         raise CopilotProtocolError(
             "subagent-event", "Copilot returned a subagent event in the selected turn"
         )
+    if event_type == "commands.changed":
+        _validate_commands_changed(event_data(event))
     return event
 
 
@@ -75,6 +80,38 @@ def event_data(event: dict[str, object]) -> dict[str, object]:
     if not isinstance(data, dict):
         raise CopilotProtocolError("invalid-event", "Copilot returned an invalid event payload")
     return cast(dict[str, object], data)
+
+
+def _validate_commands_changed(data: dict[str, object]) -> None:
+    commands = data.get("commands")
+    if (
+        set(data) != {"commands"}
+        or not isinstance(commands, list)
+        or len(commands) > MAX_COMMANDS
+        or any(
+            not isinstance(command, dict)
+            or not {"name"} <= command.keys() <= {"name", "description"}
+            or not isinstance(command["name"], str)
+            or not 0 < len(command["name"]) <= MAX_ID_LENGTH
+            or (
+                "description" in command
+                and (
+                    not isinstance(command["description"], str)
+                    or len(command["description"]) > MAX_COMMAND_DESCRIPTION_LENGTH
+                )
+            )
+            for command in commands
+        )
+    ):
+        raise CopilotProtocolError(
+            "invalid-command-metadata", "Copilot returned invalid passive command metadata"
+        )
+    try:
+        json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except UnicodeError:
+        raise CopilotProtocolError(
+            "invalid-command-metadata", "Copilot returned invalid passive command metadata"
+        ) from None
 
 
 def _reject_json_constant(_value: str) -> None:

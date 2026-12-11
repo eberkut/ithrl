@@ -7,8 +7,9 @@ import json
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
-from typing import Literal, cast, override
+from typing import Literal, cast
 
 import pytest
 
@@ -27,7 +28,6 @@ from ithrl.alternatives.storage import AlternativesStateFile, replace_state
 from ithrl.case import CaseWorkspace
 from ithrl.case.filesystem import file_identity
 from ithrl.context import content_digest
-from ithrl.execution import CapabilityProfile
 from ithrl.execution.budget import SamplingAttemptCost, sampling_attempt_cost
 from ithrl.experiment import SampledFamilyCollectionPlan
 from ithrl.observations import (
@@ -40,27 +40,7 @@ from ithrl.run_state import SampledFinalSelection, SampledRunStateFile
 from ithrl.runner import Candidate, prepare_candidate
 from ithrl.sampling import collect_sampling_block
 from ithrl.synthetic import extract_inference
-from native_support.comparison import FIXTURE, ComparisonFixture, CountingRunner, _fixture
-
-
-class CountedFixtureRunner(CountingRunner):
-    """Recorded provider costs for admission tests; never execute a native request."""
-
-    @property
-    @override
-    def capability_profile(self) -> CapabilityProfile:
-        return CapabilityProfile.model_validate(
-            {
-                **super().capability_profile.model_dump(),
-                "runner_type": "codex",
-                "deterministic": False,
-                "provider_transport": "required",
-                "provider_calls_per_attempt": 1,
-                "provider": "fixture-provider",
-                "endpoint": "https://example.invalid/responses",
-                "protected_state_enforcement": "preventive",
-            }
-        )
+from native_support.comparison import FIXTURE, ComparisonFixture, CountedFixtureRunner, _fixture
 
 
 def _family(
@@ -208,6 +188,8 @@ def _collect(
     authority: FamilyAuthority,
     plan: SamplingBlockPlan,
     child: FamilyChild,
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ):
     prepared = replace(fixture.prepared, identity=plan.original_identity)
     return asyncio.run(
@@ -220,6 +202,7 @@ def _collect(
             state_file=file,
             store=fixture.store,
             family_authority=authority,
+            clock=clock,
         )
     )
 
@@ -241,7 +224,7 @@ def _admit(
             now=now,
             remaining_attempts=remaining_attempts,
             attempt_cost=authority.cost,
-        )
+        ).refusal
 
 
 def test_parent_lock_is_required_before_child_authority(tmp_path: Path) -> None:
@@ -376,8 +359,9 @@ def _selected_state(
     *,
     members: int = 2,
     failed_calibration: bool = False,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ):
-    selected_at = datetime.now(UTC)
+    selected_at = clock()
     children = tuple(
         child_factory(
             cast(Slot, f"member-{index + 1}"),
@@ -408,9 +392,10 @@ def _selected_family(
     *,
     members: int = 2,
     failed_calibration: bool = False,
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
 ):
     state = _selected_state(
-        state, child_factory, members=members, failed_calibration=failed_calibration
+        state, child_factory, members=members, failed_calibration=failed_calibration, clock=clock
     )
     children = state.members
     parent.write(state)
@@ -419,14 +404,14 @@ def _selected_family(
     calibration = []
     for child in children:
         file = parent.ensure_child(state, child, fixture.store, cost=cost)
-        plan = _plan(state, child, "calibration", now=datetime.now(UTC))
-        result = _collect(fixture, file, authority, plan, child)
+        plan = _plan(state, child, "calibration", now=clock())
+        result = _collect(fixture, file, authority, plan, child, clock=clock)
         assert result.complete
         calibration.append(result.evidence.model_dump(mode="json"))
         with file.acquire_lock(fixture.store):
             file.archive_block(fixture.store)
         files.append(file)
-    opened = datetime.now(UTC)
+    opened = clock()
     plans = tuple(_plan(state, child, "confirmation", now=opened) for child in children)
     state = replace_state(
         state,
@@ -570,17 +555,57 @@ def test_global_pacing_uses_latest_observation_across_sibling_children(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fixture, parent, state, cost, child = _family(tmp_path, delay=2)
+    current = state.started_at
+    pauses: list[float] = []
 
-    async def no_wait(_delay: float) -> None:
-        return None
+    def clock() -> datetime:
+        return current
 
-    monkeypatch.setattr("ithrl.sampling.asyncio.sleep", no_wait)
+    async def wait(delay: float) -> None:
+        nonlocal current
+        pauses.append(delay)
+        current += timedelta(seconds=delay)
+
+    monkeypatch.setattr("ithrl.sampling.asyncio.sleep", wait)
     with parent.acquire_lock():
-        _state, authority, files = _selected_family(fixture, parent, state, cost, child)
-        with files[-1].acquire_lock(fixture.store):
-            latest = files[-1].evidence(fixture.store)[-1].attempts[-1].observation.recorded_at
-        assert authority.pacing_delay(now=latest + timedelta(seconds=1)) == 1.0
-        assert authority.pacing_delay(now=latest + timedelta(seconds=3)) == 0.0
+        selected, authority, files = _selected_family(
+            fixture, parent, state, cost, child, clock=clock
+        )
+        times = []
+        for file in files:
+            with file.acquire_lock(fixture.store):
+                times.extend(
+                    item.observation.recorded_at
+                    for item in file.evidence(fixture.store)[-1].attempts
+                )
+        latest = times[-1]
+        assert selected.selected_at is not None
+        for file, plan in zip(files, selected.confirmation_plans, strict=True):
+            with file.acquire_lock(fixture.store):
+                file.select_family_candidate(
+                    fixture.store,
+                    SampledFinalSelection(
+                        checkpoint_digest=selected.selection_digest,
+                        selected_at=selected.selected_at,
+                        plan=plan,
+                    ),
+                    authority=authority,
+                    now=current,
+                )
+        with files[0].acquire_lock(fixture.store):
+            for offset, expected in ((1, 1.0), (3, 0.0)):
+                decision = authority.admit(
+                    state_file=files[0],
+                    store=fixture.store,
+                    plan=selected.confirmation_plans[0],
+                    now=latest + timedelta(seconds=offset),
+                    remaining_attempts=len(selected.confirmation_plans[0].schedule),
+                    attempt_cost=cost,
+                )
+                assert decision.refusal is None
+                assert decision.pacing_delay_seconds == expected
+    assert pauses == [2.0] * (len(times) - 1)
+    assert all((right - left).total_seconds() == 2 for left, right in pairwise(times))
 
 
 def test_member_calibration_requires_archived_complete_earlier_member(tmp_path: Path) -> None:

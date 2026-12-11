@@ -3,9 +3,9 @@
 ## Match the installed CLI
 
 The installed skill carries this reference file, not a copy of the repository's `docs` directory.
-If ithrl is absent and the user requested installation or first use, follow the public
-[installation instructions](https://github.com/eberkut/ithrl/blob/main/README.md#install), then
-verify `ithrl --version`. Consult the relevant command's `--help`.
+If ithrl is absent, treat CLI installation as a prerequisite and follow the public
+[installation instructions](https://github.com/eberkut/ithrl/blob/main/README.md#install) within the
+user's authorization. Verify `ithrl --version` and consult the relevant command's `--help`.
 
 For a released version, replace
 `VERSION` in `https://github.com/eberkut/ithrl/blob/vVERSION/` with that version, then append the
@@ -19,13 +19,14 @@ The skill installer does not install or upgrade ithrl.
 
 | Task | Guide path under the matching source ref |
 | --- | --- |
-| Supported inputs and a local walkthrough | `README.md` |
+| Supported inputs and installation | `README.md` |
 | Select evidence, extract a case and check native prerequisites | `docs/native-runs.md` |
 | Prepare and execute context removal | `docs/reduction.md` |
 | Configure and run text-append fuzzing | `docs/fuzzing.md` |
 | Prepare an ablation or compare two explicit contexts | `docs/comparison.md` |
 | Discover and confirm a bounded family of preserving contexts | `docs/alternatives.md` |
 | Test a declared two-component probability-scale interaction | `docs/interactions.md` |
+| Test a frozen candidate's complete single-removal neighborhood | `docs/ablation.md` |
 | Select an exact tool output text span | `docs/comparison.md#select-tool-output-text` |
 | Inspect results, resume work and estimate token costs | `docs/results.md` |
 | Resolve reported failures | `docs/troubleshooting.md` |
@@ -57,10 +58,18 @@ proposing native execution.
 
 Read the matching release's Native runs guide to select session, decision and target IDs. When
 selection is incomplete, non-interactive extraction reports available IDs without exposing session
-text. Save the case in a new private directory; extraction refuses overwrite. Extraction predicates
-must match the saved decision. A comparison can then declare a prospective predicate in the same
-target category while preserving that decision. Prefer a specific behavior the developer cares
-about over exact prose matching when wording can vary. Changing the predicate after observing
+text. For an explicit saved source, start with `ithrl extract SESSION --output CASE --format json`,
+then add its reported `--decision` and `--target` IDs as needed. For a harness session store, follow
+the guide's non-interactive `--harness` and `--session` selection instead. Treat failed or
+incomplete discovery as missing evidence, not proof that no session or decision exists. Save the
+case in a new private directory; extraction refuses overwrite.
+
+Extraction predicates must match the saved decision. A comparison can then declare a prospective
+predicate in the same target category while preserving that decision. Choose a specific observable
+behavior the developer cares about; exact response matching is fragile when wording can vary.
+Check that representative useful and materially wrong outputs receive the intended labels. If the
+available predicate cannot distinguish them, narrow the claim or choose another supported grading
+approach rather than treating word presence as correctness. Changing the predicate after observing
 outcomes starts a different experiment.
 
 Check the supported-inputs table for the source harness and target. Passive compaction evidence
@@ -162,9 +171,10 @@ plan to retry a failure.
 ## Discover alternative contexts
 
 Read the matching source ref's Alternative contexts guide and install the `alternatives` extra.
-Native alternatives remain unqualified; use its provider-free walkthrough for execution. Existing
-qualified reduction or comparison profiles do not qualify this workflow. Preparation and result
-publication require Linux with atomic no-replace rename support.
+Native alternatives remain unqualified. Prepare and inspect within the user's scope; native
+collection requires an explicitly authorized bounded qualification investigation. Existing qualified
+reduction or comparison profiles do not qualify this workflow. Preparation and result publication
+require Linux with atomic no-replace rename support.
 
 Prepare with `ithrl prepare alternatives CASE --profile PROFILE --output PLAN`, supplying the
 guide's explicit margin, family alpha, original/candidate sample counts, seed, freshness and
@@ -192,9 +202,10 @@ minimality, exhaustive discovery or preservation of their combined removals.
 ## Test declared interactions
 
 Read the matching source ref's Declared interactions guide and install the `interaction` extra.
-Native interactions remain unqualified; use the guide's provider-free walkthrough for execution.
-Existing reduction or comparison qualification does not qualify this workflow. Preparation and
-result publication require Linux with atomic no-replace rename support.
+Native interactions remain unqualified. Prepare and inspect within the user's scope; native
+collection requires an explicitly authorized bounded qualification investigation. Existing reduction
+or comparison qualification does not qualify this workflow. Preparation and result publication
+require Linux with atomic no-replace rename support.
 
 Use `ithrl prepare interaction CASE --profile PROFILE --output PLAN`, with repeated
 `--component-a ID` and `--component-b ID` options naming complete disjoint whole-record groups.
@@ -218,6 +229,51 @@ archived, eligible final observations in all four cells before reporting an inte
 `J=p11-p10-p01+p00`; the lower bound concerns the frozen direction of J. An unresolved result
 establishes neither no interaction nor its opposite, and a confirmed contrast alone does not
 identify a historical cause, individual necessity or a logical AND/OR mechanism.
+
+## Test single-removal ablations
+
+Read the matching source ref's Ablation guide and install the `ablation` extra. Native ablations
+remain unqualified. Prepare and inspect within the user's scope; native collection requires an
+explicitly authorized bounded qualification investigation. Preparing and publishing results requires
+Linux with atomic no-replace rename support.
+
+1. Prepare with `ithrl prepare ablate CASE --profile PROFILE --output PLAN`, supplying exactly one
+   candidate source: `--selection SELECTION` or `--result RESULT`. Supply explicit margin, family
+   alpha, original/candidate/neighbor final counts, seed, freshness and complete call/time ceilings;
+   preparation freezes them. A source-bound unconfirmed selection is admissible. Earlier
+   preservation and profile compatibility are provenance, not new sample credit; the recorded
+   comparison profile supplies execution facts. Keep the fixed decision input retained and unedited,
+   with at most one supported frozen paragraph removal. The target is the frozen executable
+   behavior; research-side semantic judgments supply neither a production target nor fresh
+   minimality samples.
+2. Check the prepared neighborhood and dry run before calibration. Preparation derives every
+   eligible whole-record removal and its dependency closure, deduplicates reconstructed inputs and
+   retains all root aliases and exclusions. Require one to eight distinct neighbors; do not
+   truncate a larger domain or protect extra records to obtain a smaller test. Inspect the frozen
+   settings and conservative budget with `ithrl ablate calibrate PLAN --dry-run --format json`.
+3. Run `ithrl ablate calibrate PLAN --observation-store STORE --format json` only within existing
+   authorization. Use a private store outside the case, plan directory and protected workspace.
+   Native collection requires `--acknowledge-model-execution` and the separately approved
+   qualification limits. Every arm needs three eligible observations; every original and the
+   selected candidate need at least two matches, while neighbors may have zero. Successful
+   calibration stops at `review` without final sample credit.
+4. Inspect the complete family with `ithrl inspect ablate RUN --format json`. Review the candidate,
+   neighbors, all aliases and exclusions, calibration counts and conservative charges before
+   confirmation. A copied snapshot outside its source case requires `--case CASE` to validate the
+   complete removal domain.
+5. Open fresh confirmation with `ithrl ablate confirm RUN --format json` only within authorization;
+   native execution requires the acknowledgement flag. Every pair gets separate fresh original
+   observations under one elapsed clock and one whole-family confirmation deadline. Do not change
+   the candidate, drop a failed neighbor, replace attempts or renew clocks. Continue interruptions
+   with `ithrl ablate resume RUN --format json`; active native continuation requires the
+   acknowledgement flag. Resume preserves the phase and never opens confirmation at review or
+   repeats completed confirmation.
+
+Report the minimality conjunction only after the complete archived eligible family passes candidate
+preservation and every neighbor's strict non-preservation. Partial, ineligible or late families
+release no bounds or gates; marginal diagnostics cannot become independently confirmed findings.
+Use the main skill's result contract and the matched guide to interpret unresolved outcomes and
+the claim's limits. Keep raw IDs, source content and private snapshots out of shared summaries.
 
 ## Interpret results and costs
 

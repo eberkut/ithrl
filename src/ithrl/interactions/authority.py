@@ -22,7 +22,7 @@ from ithrl.interactions.contracts import InteractionChild, InteractionError, Int
 from ithrl.interactions.preparation import validate_interaction_profile
 from ithrl.interactions.storage import InteractionStateFile, initial_child_state
 from ithrl.observations import ObservationStore, SamplingBlockPlan
-from ithrl.run_state import SampledRunStateFile
+from ithrl.run_state import FamilyAdmission, SampledRunStateFile
 
 
 class InteractionAuthority:
@@ -182,16 +182,6 @@ class InteractionAuthority:
     ) -> None:
         self._bound(state_file=state_file, store=store, plan=plan, now=now)
 
-    def pacing_delay(self, *, now: datetime) -> float:
-        state = self._state(self.store)
-        return family_pacing_delay(
-            self._runs(state),
-            now=now,
-            delay=state.profile.configuration.limits.inter_attempt_delay_seconds,
-            error=InteractionError,
-            prefix="interaction",
-        )
-
     def admit(
         self,
         *,
@@ -201,12 +191,12 @@ class InteractionAuthority:
         now: datetime,
         remaining_attempts: int,
         attempt_cost: SamplingAttemptCost,
-    ) -> str | None:
+    ) -> FamilyAdmission:
         state, runs, child = self._bound(state_file=state_file, store=store, plan=plan, now=now)
         if attempt_cost != self.cost:
             raise InteractionError("interaction-attempt-cost-mismatch")
         if any(run.state.pending is not None for run in runs):
-            return "interaction-unresolved-dispatch"
+            return FamilyAdmission("interaction-unresolved-dispatch")
         refusal = previous_members_refusal(
             state.members,
             runs,
@@ -215,7 +205,7 @@ class InteractionAuthority:
             prefix="interaction",
         )
         if refusal is not None:
-            return refusal
+            return FamilyAdmission(refusal)
         if plan.role == "confirmation":
             refusal = final_selections_refusal(
                 state.members,
@@ -226,8 +216,19 @@ class InteractionAuthority:
                 prefix="interaction",
             )
             if refusal is not None:
-                return refusal
-        return self._capacity(state, runs, now=now)
+                return FamilyAdmission(refusal)
+        refusal = self._capacity(state, runs, now=now)
+        if refusal is not None:
+            return FamilyAdmission(refusal)
+        return FamilyAdmission(
+            pacing_delay_seconds=family_pacing_delay(
+                runs,
+                now=now,
+                delay=state.profile.configuration.limits.inter_attempt_delay_seconds,
+                error=InteractionError,
+                prefix="interaction",
+            )
+        )
 
     def _capacity(
         self,

@@ -33,6 +33,7 @@ nav:
   - Context comparison: comparison.md
   - Alternative contexts: alternatives.md
   - Declared interactions: interactions.md
+  - Single-removal ablation: ablation.md
   - Results and privacy: results.md
   - CLI reference: cli.md
   - Troubleshooting: troubleshooting.md
@@ -57,6 +58,7 @@ nav:
           - Comparative debugging design: research/comparative-debugging.md
           - Context ablation design: research/ablation-design.md
           - Alternatives and interactions: research/alternatives-and-interactions.md
+          - Single-removal minimality: research/single-removal-minimality.md
           - Tool output interventions: research/tool-output-interventions.md
       - Roadmap: https://github.com/eberkut/ithrl/blob/main/ROADMAP.md
 # Navigation alone does not restrict which files MkDocs publishes.
@@ -70,6 +72,7 @@ exclude_docs: |
   !/comparison.md
   !/alternatives.md
   !/interactions.md
+  !/ablation.md
   !/results.md
   !/cli.md
   !/troubleshooting.md

@@ -9,7 +9,13 @@ import pytest
 from ithrl.runner.contracts import TokenUsage, ToolCall
 from ithrl.runner.copilot import worker
 from ithrl.runner.copilot.protocol import CopilotProtocolError, parse_output
-from ithrl.runner.copilot.protocol.contracts import MAX_OUTPUT_EVENTS, MAX_OUTPUT_LINE_BYTES
+from ithrl.runner.copilot.protocol.contracts import (
+    MAX_COMMAND_DESCRIPTION_LENGTH,
+    MAX_COMMANDS,
+    MAX_ID_LENGTH,
+    MAX_OUTPUT_EVENTS,
+    MAX_OUTPUT_LINE_BYTES,
+)
 from ithrl.runner.copilot.protocol.parser import parse_output_free_timeout, physical_forward_count
 
 MODEL = "fixture-model"
@@ -821,6 +827,95 @@ def test_startup_events_cannot_restart_an_active_turn() -> None:
     with pytest.raises(CopilotProtocolError) as refused:
         _parse(events)
     assert refused.value.code == "invalid-sequence"
+
+
+@pytest.mark.parametrize(
+    "commands",
+    [
+        [],
+        [{"name": "fixture", "description": "Passive fixture availability"}],
+        [{"name": "f" * MAX_ID_LENGTH}],
+        [{"name": "fixture", "description": "d" * MAX_COMMAND_DESCRIPTION_LENGTH}],
+        [{"name": "fixture"}] * MAX_COMMANDS,
+    ],
+)
+def test_passive_commands_notification_does_not_change_successful_turn(
+    commands: list[dict[str, str]],
+) -> None:
+    events = _events()
+    events.insert(3, _event("commands.changed", commands=commands))
+    assert _parse(events) == _parse(_events())
+    assert worker._valid_commands_changed({"commands": commands}) is True
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {},
+        {"commands": None},
+        {"commands": "fixture"},
+        {"commands": [None]},
+        {"commands": [{}]},
+        {"commands": [{"name": ""}]},
+        {"commands": [{"name": 1}]},
+        {"commands": [{"name": "f" * (MAX_ID_LENGTH + 1)}]},
+        {"commands": [{"name": "fixture", "description": None}]},
+        {
+            "commands": [
+                {"name": "fixture", "description": "d" * (MAX_COMMAND_DESCRIPTION_LENGTH + 1)}
+            ]
+        },
+        {"commands": [{"name": "fixture"}] * (MAX_COMMANDS + 1)},
+        {"commands": [], "execute": True},
+        {"commands": [{"name": "fixture", "arguments": {"command": "private-fixture"}}]},
+    ],
+)
+def test_passive_commands_notification_refuses_malformed_or_extended_metadata(
+    data: dict[str, object],
+) -> None:
+    events = _events()
+    events.insert(3, {"type": "commands.changed", "data": data})
+    with pytest.raises(CopilotProtocolError) as refused:
+        _parse(events)
+    assert refused.value.code == "invalid-command-metadata"
+    assert worker._valid_commands_changed(data) is False
+    assert "private-fixture" not in str(refused.value)
+
+
+@pytest.mark.parametrize(
+    ("kind", "agent_id", "position", "code"),
+    [
+        ("commands.future", None, 3, "unsupported-event"),
+        ("commands.execute", None, 3, "unsupported-event"),
+        ("commands.changed", "fixture-agent", 3, "subagent-event"),
+        ("commands.changed", None, 8, "invalid-sequence"),
+    ],
+)
+def test_passive_commands_notification_grants_no_other_event_or_lifecycle_support(
+    kind: str, agent_id: str | None, position: int, code: str
+) -> None:
+    events = _events()
+    events.insert(position, {"type": kind, "data": {"commands": []}, "agentId": agent_id})
+    with pytest.raises(CopilotProtocolError) as refused:
+        _parse(events)
+    assert refused.value.code == code
+
+
+def test_passive_commands_notification_preserves_preinference_native_error() -> None:
+    complete = _complete()
+    complete.update(success=False, provider_calls_started=0, request_sha256=None)
+    events = [
+        _input(),
+        _event("commands.changed", commands=[]),
+        _event("session.error", errorType="query", message="private fixture model unavailable"),
+        complete,
+    ]
+    with pytest.raises(CopilotProtocolError) as refused:
+        _parse(events)
+    assert refused.value.code == "session-error"
+    assert str(refused.value) == "Copilot reported a native session error"
+    output = b"".join(json.dumps(event).encode() + b"\n" for event in events)
+    assert physical_forward_count(output) == 0
 
 
 def test_denial_drain_retains_bounded_continuation_lifecycle_without_more_dispatch() -> None:

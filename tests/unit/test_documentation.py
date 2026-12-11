@@ -28,6 +28,7 @@ SITE_PAGES = frozenset(
         "comparison.md",
         "alternatives.md",
         "interactions.md",
+        "ablation.md",
         "results.md",
         "cli.md",
         "troubleshooting.md",

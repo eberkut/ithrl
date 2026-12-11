@@ -243,7 +243,7 @@ def test_review_and_every_child_selection_precede_final_admission(tmp_path: Path
                     now=datetime.now(UTC),
                     remaining_attempts=len(final.schedule),
                     attempt_cost=owned.cost,
-                )
+                ).refusal
                 == "interaction-confirmation-not-ready"
             )
             changed = _plan(final, frozen_at=final.frozen_at + timedelta(microseconds=1))
@@ -278,7 +278,7 @@ def test_later_child_does_not_dispatch_before_earlier_calibration(tmp_path: Path
                     now=datetime.now(UTC),
                     remaining_attempts=6,
                     attempt_cost=owned.cost,
-                )
+                ).refusal
                 == "interaction-earlier-member-incomplete"
             )
     assert fixture.runner.attempts == []

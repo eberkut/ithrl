@@ -674,6 +674,14 @@ class _SampledRunSnapshot:
     usage: SampledRunUsage
 
 
+@dataclass(frozen=True, slots=True)
+class FamilyAdmission:
+    """Refusal and remaining pause derived from one fresh parent read."""
+
+    refusal: str | None = None
+    pacing_delay_seconds: float = 0.0
+
+
 class FamilyCollectionAuthority(Protocol):
     """Trusted parent authority held across child collection; data alone grants no dispatch."""
 
@@ -695,15 +703,13 @@ class FamilyCollectionAuthority(Protocol):
         now: datetime,
         remaining_attempts: int,
         attempt_cost: SamplingAttemptCost,
-    ) -> str | None:
+    ) -> FamilyAdmission:
         """Validate the current binding and admit one complete remaining block.
 
         Repeat all authority checks at each call, including after pacing. The
-        collector invokes this atomically without a separate validation read.
+        collector uses the same decision for pacing before any wait or callback.
         """
         ...
-
-    def pacing_delay(self, *, now: datetime) -> float: ...
 
 
 class SampledRunStateFile:

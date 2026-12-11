@@ -148,6 +148,7 @@ def test_adapter_layers_do_not_depend_on_execution_or_network_modules() -> None:
         "ithrl.case",
         "ithrl.cli",
         "ithrl.execution",
+        "ithrl.native_materialization",
         "ithrl.observations",
         "ithrl.reduce",
         "ithrl.runner",
@@ -169,6 +170,7 @@ def test_case_layer_does_not_depend_on_harness_or_execution_modules() -> None:
         "ithrl.adapters",
         "ithrl.cli",
         "ithrl.execution",
+        "ithrl.native_materialization",
         "ithrl.observations",
         "ithrl.reduce",
         "ithrl.runner",
@@ -207,6 +209,7 @@ def test_shared_domain_layers_do_not_depend_on_concrete_harnesses() -> None:
                     "ithrl.adapters.copilot",
                     "ithrl.runner.codex",
                     "ithrl.runner.copilot",
+                    "ithrl.native_materialization",
                 )
             )
         }, source
@@ -214,7 +217,12 @@ def test_shared_domain_layers_do_not_depend_on_concrete_harnesses() -> None:
 
 def test_runner_core_does_not_depend_on_adapters_cli_or_workflow() -> None:
     package = Path(__file__).parents[2] / "src" / "ithrl" / "runner"
-    forbidden = ("ithrl.adapters", "ithrl.cli", "ithrl.workflow")
+    forbidden = (
+        "ithrl.adapters",
+        "ithrl.cli",
+        "ithrl.native_materialization",
+        "ithrl.workflow",
+    )
 
     for source in (*package.glob("*.py"), *(package / "runtime").glob("*.py")):
         _assert_no_forbidden_imports(source, forbidden)
@@ -224,7 +232,7 @@ def test_concrete_runners_do_not_depend_on_ui_or_concrete_adapters() -> None:
     package = Path(__file__).parents[2] / "src" / "ithrl" / "runner"
 
     for harness in ("codex", "copilot"):
-        forbidden = ("ithrl.cli", "ithrl.workflow")
+        forbidden = ("ithrl.cli", "ithrl.native_materialization", "ithrl.workflow")
         for source in (package / harness).glob("*.py"):
             tree = ast.parse(source.read_text(encoding="utf-8"))
             imported = _imported_modules(tree)
@@ -241,6 +249,20 @@ def test_concrete_runners_do_not_depend_on_ui_or_concrete_adapters() -> None:
                 if module.startswith("ithrl.adapters.")
                 and not module.startswith(("ithrl.adapters.contracts", "ithrl.adapters.registry"))
             }, source
+
+
+def test_native_materialization_composition_only_selects_pure_harness_owners() -> None:
+    source = Path(__file__).parents[2] / "src" / "ithrl" / "native_materialization.py"
+    imported = _imported_modules(ast.parse(source.read_text(encoding="utf-8")))
+    assert {module for module in imported if module.startswith("ithrl.runner.")} == {
+        "ithrl.runner.contracts",
+        "ithrl.runner.codex.materialize",
+        "ithrl.runner.copilot.materialize",
+    }
+    _assert_no_forbidden_imports(
+        source,
+        ("ithrl.cli", "ithrl.workflow", "httpx", "requests", "socket", "subprocess", "urllib"),
+    )
 
 
 def test_workflow_has_no_concrete_runner_selection_branch() -> None:

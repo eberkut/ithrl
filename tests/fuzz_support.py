@@ -93,6 +93,7 @@ def setup(
     limit: int = 384,
     calls_per_attempt: int = 1,
     max_wall_time_seconds: int = 10_000,
+    pacing_seconds: int = 0,
     max_tokens: int | None = None,
     screen_valid: int = 8,
     screen_attempts: int = 18,
@@ -175,6 +176,7 @@ def setup(
                 max_candidate_comparisons=14,
                 confirmation_provider_calls=bounds.confirmation_provider_calls,
                 confirmation_runner_seconds=bounds.confirmation_runner_seconds,
+                inter_attempt_delay_seconds=pacing_seconds,
             ),
         ),
     )

@@ -161,6 +161,154 @@ def test_rejects_changed_action_denial_shape(tmp_path: Path) -> None:
         verify_schema_bundle(schema)
 
 
+@pytest.mark.parametrize("union", [False, True])
+@pytest.mark.parametrize(
+    "change",
+    [None, "success", "content", "extra-required", "discriminant", "invalid-schema"],
+)
+def test_dynamic_tool_schema_accepts_the_exact_denial(
+    tmp_path: Path, union: bool, change: str | None
+) -> None:
+    schema = _bundle(tmp_path)
+    # Reduced from the 0.174.0 content/structured/error union. Older servers
+    # expose the content-item object directly instead.
+    content: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "contentItems": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "type": {"enum": ["inputText"]},
+                        "text": {"type": "string"},
+                    },
+                    "required": ["type", "text"],
+                },
+            },
+            "success": {"type": "boolean"},
+        },
+        "required": ["contentItems", "success"],
+    }
+    document: dict[str, Any] = content
+    if union:
+        document = {
+            "anyOf": [
+                {"$ref": "#/definitions/DynamicToolCallContentItems"},
+                {"required": ["structuredContent", "success"]},
+                {"required": ["errorMessage", "success"]},
+            ],
+            "definitions": {"DynamicToolCallContentItems": content},
+            "oneOf": [
+                {"required": ["contentItems"]},
+                {"required": ["structuredContent"]},
+                {"required": ["errorMessage"]},
+            ],
+        }
+    properties = cast(dict[str, Any], content["properties"])
+    if change == "success":
+        properties["success"] = {"const": True}
+    elif change == "content":
+        properties["contentItems"]["items"]["properties"]["type"] = {"enum": ["inputImage"]}
+    elif change == "extra-required":
+        content["required"].append("newRequired")
+    elif change == "discriminant":
+        document["not"] = {"required": ["contentItems"]}
+    elif change == "invalid-schema":
+        properties["success"] = {"type": 123}
+    _write(schema / "DynamicToolCallResponse.json", document)
+
+    if change is None:
+        assert len(verify_schema_bundle(schema)) == 64
+    else:
+        with pytest.raises(CodexSchemaError, match="dynamic tool"):
+            verify_schema_bundle(schema)
+
+
+@pytest.mark.parametrize("union", [False, True])
+@pytest.mark.parametrize("fields", [[], ["contentItems"], ["success"]])
+def test_dynamic_tool_response_requires_declared_denial_fields(
+    tmp_path: Path, union: bool, fields: list[str]
+) -> None:
+    schema = _bundle(tmp_path)
+    document: dict[str, Any] = {"properties": {field: {} for field in fields}}
+    if union:
+        document = {
+            "anyOf": [{"$ref": "#/definitions/DynamicToolCallContentItems"}],
+            "definitions": {"DynamicToolCallContentItems": document},
+        }
+    _write(schema / "DynamicToolCallResponse.json", document)
+    with pytest.raises(CodexSchemaError, match="dynamic tool"):
+        verify_schema_bundle(schema)
+
+
+def test_dynamic_tool_union_requires_the_declared_content_branch(tmp_path: Path) -> None:
+    schema = _bundle(tmp_path)
+    path = schema / "DynamicToolCallResponse.json"
+    _write(
+        path,
+        {
+            "anyOf": [{}],
+            "definitions": {"DynamicToolCallContentItems": _load(path)},
+        },
+    )
+    with pytest.raises(CodexSchemaError, match="dynamic tool content reference"):
+        verify_schema_bundle(schema)
+
+
+@pytest.mark.parametrize("document_name", ["ClientRequest.json", "DynamicToolCallResponse.json"])
+@pytest.mark.parametrize("dialect", [[], {}])
+def test_schema_dialect_must_have_a_valid_type(
+    tmp_path: Path, document_name: str, dialect: object
+) -> None:
+    schema = _bundle(tmp_path)
+    path = schema / document_name
+    document = _load(path)
+    document["$schema"] = dialect
+    _write(path, document)
+
+    with pytest.raises(CodexSchemaError, match="schema is invalid"):
+        verify_schema_bundle(schema)
+
+
+@pytest.mark.parametrize("response", [False, True])
+@pytest.mark.parametrize(
+    "reference",
+    [
+        "https://example.invalid/schema",
+        "file:///private/schema",
+        "#/definitions/Missing",
+        "#/invalidSchema",
+        "#",
+    ],
+)
+def test_schema_references_are_local_resolvable_and_acyclic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, response: bool, reference: str
+) -> None:
+    import urllib.request
+
+    def reject_retrieval(*args: object, **kwargs: object) -> None:
+        pytest.fail("schema verification attempted external retrieval")
+
+    monkeypatch.setattr(urllib.request, "urlopen", reject_retrieval)
+    schema = _bundle(tmp_path)
+    if response:
+        path = schema / "DynamicToolCallResponse.json"
+        document = _load(path)
+        document["$ref"] = reference
+    else:
+        path = schema / "ClientRequest.json"
+        document = _load(path)
+        document["definitions"]["ThreadStartParams"]["properties"]["cwd"] = {"$ref": reference}
+        if reference == "#":
+            document["$ref"] = reference
+    document["invalidSchema"] = 7
+    _write(path, document)
+
+    with pytest.raises(CodexSchemaError, match="schema reference is unsupported"):
+        verify_schema_bundle(schema)
+
+
 @pytest.mark.parametrize(
     ("definition", "property_name"),
     [
