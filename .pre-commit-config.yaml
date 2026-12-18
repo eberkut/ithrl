@@ -7,7 +7,7 @@ repos:
       - id: ruff-format
 
   - repo: https://github.com/rvben/rumdl-pre-commit
-    rev: bbae6c7d03f733058116f922c835a7fd500ce30a # frozen: v0.3.10
+    rev: 10e90d8bc9f1e08f45b243a79d7340e6d8df4020 # frozen: v0.3.11
     hooks:
       - id: rumdl-fmt
       - id: rumdl
