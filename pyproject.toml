@@ -26,7 +26,7 @@ classifiers = [
 ]
 dependencies = [
   "filelock>=3.32.4",
-  "genai-prices==0.2.5",
+  "genai-prices==0.3.0",
   "jsonschema>=4.25",
   "microsoft-copilot-sdk==2.0.9",
   "packaging>=24.2",
@@ -88,9 +88,9 @@ dev = [
   "PyYAML>=6",
   "radon==6.0.1",
   "ruff==0.17.6",
-  "rumdl==0.3.10",
+  "rumdl==0.3.11",
   "scipy-stubs>=1.18",
-  "ty==1.0.0",
+  "ty==1.2.0",
   "types-jsonschema>=4.25",
   "types-PyYAML>=6",
 ]
