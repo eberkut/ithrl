@@ -160,11 +160,11 @@ commit metadata; raw profiles and private-workflow inputs do not belong in these
 
 ## Workflow and dependency checks
 
-For GitHub Actions or Dependabot changes, use the jactionlint release pinned in
+For GitHub Actions or Dependabot changes, use the arbitre release pinned in
 [CI](.github/workflows/ci.yml):
 
 ```bash
-jactionlint --no-online --strict-exit
+arbitre --no-online --strict-exit
 ```
 
 CI uses its default correctness/security profile, with online lookups and automatic fixes disabled.

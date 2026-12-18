@@ -95,8 +95,8 @@ Use the locked `uv` environment: `uv sync --locked --all-groups --all-extras`.
 `CONTRIBUTING.md` owns the [CI check sequence](CONTRIBUTING.md#checks); use those entrypoints
 rather than maintaining a separate validation procedure.
 
-For workflow or Dependabot changes, use the jactionlint release pinned in
-`.github/workflows/ci.yml`: `jactionlint --no-online --strict-exit`. Keep its network checks and
+For workflow or Dependabot changes, use the arbitre release pinned in
+`.github/workflows/ci.yml`: `arbitre --no-online --strict-exit`. Keep its network checks and
 automatic fixes opt-in. For dependency changes, run the locked-dependency audit documented in
 `CONTRIBUTING.md` on Python 3.12–3.14; it audits a hashed export from `uv.lock` without resolving
 a new plan. Keep audit tooling in the optional `audit` dependency group. Review vulnerability
