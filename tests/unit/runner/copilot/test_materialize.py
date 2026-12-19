@@ -1069,6 +1069,50 @@ def test_tool_span_refuses_removed_parent_and_forged_source_identity(tmp_path: P
     assert caught.value.code is CopilotMaterializationErrorCode.CHANGED_EVIDENCE
 
 
+@pytest.mark.parametrize(
+    "source", ["hostInstructionsBefore", "hostInstructionsAfter", "skill.invoked"]
+)
+def test_removing_last_instruction_source_cannot_enable_fresh_guidance(
+    tmp_path: Path, source: str
+) -> None:
+    records = _history_records()
+    if source == "skill.invoked":
+        records.insert(8, _record(12, source, {"content": "Fixture skill.", "name": "fixture"}))
+        kind = source
+    else:
+        records[1]["data"][source] = [
+            {"messageId": "fixture", "role": "developer", "content": "Fixture guidance."}
+        ]
+        kind = "user.message"
+    evidence = _evidence(tmp_path, records)
+    node = next(node for node in evidence.context.nodes if node.kind == kind)
+    materialize_copilot_attempt(_attempt(evidence))
+    with pytest.raises(CopilotMaterializationError, match="instruction context") as caught:
+        materialize_copilot_attempt(_attempt(evidence, node.id))
+    assert caught.value.code == CopilotMaterializationErrorCode.UNSUPPORTED_CONTEXT
+
+
+@pytest.mark.parametrize("keep_instructions", [False, True])
+def test_prior_user_removal_preserves_guidance_eligibility(
+    tmp_path: Path, keep_instructions: bool
+) -> None:
+    records = _history_records()
+    if keep_instructions:
+        for index in (1, 8):
+            records[index]["data"]["hostInstructionsBefore"] = [
+                {
+                    "messageId": f"fixture-{index}",
+                    "role": "developer",
+                    "content": "Fixture guidance.",
+                }
+            ]
+    evidence = _evidence(tmp_path, records)
+    prior = next(node for node in evidence.context.nodes if node.kind == "user.message")
+    candidate = materialize_copilot_attempt(_attempt(evidence, prior.id))
+    assert b"Private historical prompt." not in candidate.native_session
+    assert (b"fixture-8" in candidate.native_session) is keep_instructions
+
+
 def test_restored_instruction_update_is_not_treated_as_fresh_runtime_guidance(
     tmp_path: Path,
 ) -> None:
