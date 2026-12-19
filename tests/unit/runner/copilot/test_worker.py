@@ -1645,6 +1645,21 @@ def test_restored_post_rejects_changed_delivery(change: str) -> None:
         )
 
 
+def test_restored_request_verifies_nested_reasoning_effort() -> None:
+    body = _replay_body()
+    body["reasoning"] = {"effort": "low"}
+    request = httpx.Request("POST", "https://api.githubcopilot.com/responses", json=body)
+    restored = worker._RestoredInput(
+        (_REPLAY_SYSTEM, _REPLAY_GUIDANCE, _REPLAY_TASK), body["input"][3:]
+    )
+    assert (
+        worker._managed_request(
+            request, _context(), session_id="session-1", reasoning_effort="low", restored=restored
+        )
+        == request.content
+    )
+
+
 def test_restored_arguments_preserve_model_visible_number_spelling() -> None:
     body = _replay_body()
     _, call = worker._restored_call(
@@ -1670,6 +1685,7 @@ def test_restored_arguments_preserve_model_visible_number_spelling() -> None:
         "replay-extra",
         "replay-arguments",
         "replay-result",
+        "replay-result-before-model",
         "replay-order",
         "replay-subagent",
         "replay-custom",
@@ -1789,7 +1805,7 @@ def test_initial_runtime_guidance_is_checked_by_worker_and_host_parser(
             body["input"].append(body["input"][-1])
         elif change == "replay-arguments":
             body["input"][3]["arguments"] = '{"path":"other"}'
-        elif change == "replay-result":
+        elif change in ("replay-result", "replay-result-before-model"):
             body["input"][-1]["output"] = "Stale result."
         elif change == "replay-order":
             body["input"][-2:] = reversed(body["input"][-2:])
@@ -1821,7 +1837,14 @@ def test_initial_runtime_guidance_is_checked_by_worker_and_host_parser(
                     update()
             if change != "late":
                 emit("assistant.turn_start", turnId="fixture-turn")
-            emit("model.call_start", turnId="fixture-turn", model=request["model"])
+
+            def start_model() -> None:
+                emit("model.call_start", turnId="fixture-turn", model=request["model"])
+
+            if change == "replay-result-before-model":
+                asyncio.get_running_loop().call_soon(start_model)
+            else:
+                start_model()
             permitted = change in ("valid", "replay", "after-forward", "after-denial")
             if permitted:
                 await recorded["handler"].send_request(outgoing, _context())
@@ -1870,6 +1893,9 @@ def test_initial_runtime_guidance_is_checked_by_worker_and_host_parser(
             else:
                 with pytest.raises(worker.WorkerError):
                     await recorded["handler"].send_request(outgoing, _context())
+                if bad_delivery:
+                    await asyncio.sleep(0)  # Deliver any queued model notification after refusal.
+                    return SimpleNamespace(message_ids=[])
             emit("assistant.turn_end", turnId="fixture-turn")
             emit("assistant.idle")
             return SimpleNamespace(message_ids=[])
@@ -1913,4 +1939,6 @@ def test_initial_runtime_guidance_is_checked_by_worker_and_host_parser(
         )
         with pytest.raises(CopilotProtocolError) as caught:
             parse_output(output, **options)
+        if bad_delivery:
+            assert caught.value.code == "inference-request-refused"
         assert "Fixture runtime" not in str(caught.value)

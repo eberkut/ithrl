@@ -1203,15 +1203,28 @@ def test_provider_failure_diagnostics_preserve_dispatch_and_exclude_native_text(
     assert physical_forward_count(output) == 1
 
 
-def test_retry_and_interruption_preserve_original_provider_failure() -> None:
+@pytest.mark.parametrize(
+    "tail",
+    [
+        [
+            _event("model.call_finished", turnId=TURN, outcome="error"),
+            _event("assistant.turn_retry"),
+            _event("model.call_start", turnId=TURN, model=MODEL),
+            _event("agent.interrupted"),
+        ],
+        [_event("assistant.turn_retry")],
+        [_event("agent.interrupted")],
+    ],
+    ids=["finished", "retry-before-finish", "interrupted-before-finish"],
+)
+def test_retry_and_interruption_preserve_original_provider_failure(
+    tail: list[dict[str, Any]],
+) -> None:
     events = [
         *_events()[:7],
         _receipt("response", request_sha256="a" * 64, status_code=503),
         _event("model.call_failure", statusCode=503),
-        _event("model.call_finished", turnId=TURN, outcome="error"),
-        _event("assistant.turn_retry"),
-        _event("model.call_start", turnId=TURN, model=MODEL),
-        _event("agent.interrupted"),
+        *tail,
         {**_complete(), "success": False, "failure_code": "inference-request-refused"},
     ]
     with pytest.raises(CopilotProtocolError) as error:

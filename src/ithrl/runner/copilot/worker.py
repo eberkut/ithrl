@@ -86,6 +86,10 @@ class WorkerError(RuntimeError):
     """A content-safe Copilot worker refusal."""
 
 
+class _InferenceInputError(WorkerError):
+    """The request input failed validation independently of pending context proof."""
+
+
 def _valid_commands_changed(data: object) -> bool:
     # Keep this stdlib-only worker check aligned with protocol decoding. The
     # isolated worker cannot import project modules or register native commands.
@@ -560,7 +564,7 @@ def _verify_restored_guidance(body: dict[str, Any], restored: _RestoredInput) ->
         or set(body) - {"model", "input", "tools", "reasoning", "text", "store", "include"}
         or messages[3:] != restored.tools
     ):
-        raise WorkerError("Copilot restored inference input is unsupported")
+        raise _InferenceInputError("Copilot restored inference input is unsupported")
     for message, role, text in zip(
         messages[:3], ("system", "user", "user"), restored.messages, strict=True
     ):
@@ -568,7 +572,7 @@ def _verify_restored_guidance(body: dict[str, Any], restored: _RestoredInput) ->
         if role == "system":
             part["prompt_cache_breakpoint"] = {"mode": "explicit"}
         if message != {"type": "message", "role": role, "content": [part]}:
-            raise WorkerError("Copilot restored inference input differs from its source")
+            raise _InferenceInputError("Copilot restored inference input differs from its source")
 
 
 def _managed_request(
@@ -599,7 +603,7 @@ def _managed_request(
     # Model and system guidance are verified through native session events.
     content = request.content
     if len(content) > MAX_NATIVE_SESSION_BYTES:
-        raise WorkerError("Copilot inference request exceeds its byte limit")
+        raise _InferenceInputError("Copilot inference request exceeds its byte limit")
     if reasoning_effort is not None or restored is not None:
         invalid = (
             "Copilot restored inference input is unverified"
@@ -613,21 +617,21 @@ def _managed_request(
                 parse_constant=_reject_constant,
             )
         except (UnicodeError, ValueError, RecursionError):
-            raise WorkerError(invalid) from None
+            raise _InferenceInputError(invalid) from None
         if not isinstance(body, dict):
-            raise WorkerError(invalid)
+            raise _InferenceInputError(invalid)
         if restored is not None:
             _verify_restored_guidance(body, restored)
         if reasoning_effort is None:
             return content
         reasoning = body.get("reasoning")
         if "reasoning" in body and "reasoning_effort" in body:
-            raise WorkerError("Copilot inference reasoning effort is ambiguous")
+            raise _InferenceInputError("Copilot inference reasoning effort is ambiguous")
         actual_effort = (
             reasoning.get("effort") if isinstance(reasoning, dict) else body.get("reasoning_effort")
         )
         if actual_effort != reasoning_effort:
-            raise WorkerError(
+            raise _InferenceInputError(
                 "Copilot inference reasoning effort differs from the selected profile"
             )
     return content
@@ -873,10 +877,12 @@ async def _run_session(
                     metadata_requests_started += 1
                     return await super().send_request(request, ctx)
                 if guidance is None:
-                    raise WorkerError("Copilot restored instruction context is invalid")
+                    raise _InferenceInputError("Copilot restored instruction context is invalid")
                 _, restored = guidance
                 if restored is not None and restored.messages[0] != settings["systemMessage"]:
-                    raise WorkerError("Copilot restored system guidance differs from its source")
+                    raise _InferenceInputError(
+                        "Copilot restored system guidance differs from its source"
+                    )
                 content = _managed_request(
                     request,
                     ctx,
@@ -929,6 +935,8 @@ async def _run_session(
                             failure_code = f"{failure_stage}-failed"
                     elif not effective_policy_verified:
                         failure_code = "managed-policy-unverified"
+                    elif isinstance(error, _InferenceInputError):
+                        failure_code = "inference-request-refused"
                     elif not system_message_verified or not model_verified:
                         failure_code = "native-context-unverified"
                     elif inference_forwarding and isinstance(error, httpx.TransportError):

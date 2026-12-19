@@ -166,6 +166,13 @@ def parse_output(
         if event_type == "model.call_failure":
             state.provider_failure_code = _provider_failure_code(event_data(event))
             continue
+        if (
+            event_type in {"assistant.turn_retry", "agent.interrupted"}
+            and state.provider_failure_code is not None
+        ):
+            raise CopilotProtocolError(
+                state.provider_failure_code, "Copilot reported a failed provider call"
+            )
         if event_type == "session.handoff":
             raise CopilotProtocolError("context-changed", "Copilot handed off the selected session")
         if (
