@@ -14,7 +14,7 @@ from ithrl.alternatives.contracts import (
 from ithrl.alternatives.inference import validate_preservation_parameters
 from ithrl.case import CaseEvidence
 from ithrl.case.filesystem import read_safe_bytes
-from ithrl.context import UnsafeRemovalError
+from ithrl.context import MAX_JSON_ITEMS, UnsafeRemovalError, validate_json_limits
 from ithrl.execution import ResolvedExecutionPlan, resolve_execution_plan
 from ithrl.execution.budget import SamplingAttemptCost, sampling_attempt_cost
 from ithrl.experiment import AnyExperimentDefinition, SampledExperimentDefinition
@@ -25,6 +25,8 @@ from ithrl.runner import prepare_candidate
 from ithrl.workflow import OraclePrerequisiteError, validate_oracle_prerequisites
 
 _MAX_CATALOG_WORK = 1_000_000
+_OBSERVATION_BYTE_ALLOWANCE = 65536
+_OBSERVATION_STRUCTURE_ALLOWANCE = 256
 
 
 def discovery_catalog(
@@ -77,6 +79,32 @@ class PreparedAlternatives:
     maximum_pacing_seconds: int = 0
 
 
+def _validate_capacity(profile: AlternativesProfile) -> None:
+    """Reserve discovery history even for proposals that never run a screen."""
+    config = profile.configuration
+    ids = profile.original.retained_context_ids
+    # Base and requested IDs are disjoint. Effective removals can repeat both
+    # and add records outside the catalog. An active proposal occupies one slot.
+    # Discovery has one candidate; each member has a selection and a candidate.
+    copies = 2 * config.max_proposals + 1 + 2 * config.k_max
+    # IDs are restricted to ASCII identifiers. Allow for quotes, separators
+    # and indentation at the deepest list in the published snapshot.
+    partition_bytes = sum(len(node_id) + 16 for node_id in ids)
+    attempts = config.maximum_attempts
+    items = (
+        4 * validate_json_limits(profile.model_dump(mode="json"))
+        + copies * len(ids)
+        + attempts * _OBSERVATION_STRUCTURE_ALLOWANCE
+    )
+    size = (
+        4 * len(profile.model_dump_json(indent=2).encode())
+        + copies * partition_bytes
+        + attempts * _OBSERVATION_BYTE_ALLOWANCE
+    )
+    if items > MAX_JSON_ITEMS or size > MAX_ALTERNATIVES_BYTES:
+        raise AlternativesError("alternatives-evidence-capacity")
+
+
 def recorded_alternatives_cost(profile: AlternativesProfile) -> PreparedAlternatives:
     """Refuse impossible recorded caps without constructing or detecting a runner."""
 
@@ -86,8 +114,7 @@ def recorded_alternatives_cost(profile: AlternativesProfile) -> PreparedAlternat
         profile.execution_plan.capability, profile.execution_plan.resource_limits
     )
     attempts = config.maximum_attempts
-    if len(profile.model_dump_json().encode()) * 4 + attempts * 65536 > MAX_ALTERNATIVES_BYTES:
-        raise AlternativesError("alternatives-evidence-capacity")
+    _validate_capacity(profile)
     calls = attempts * cost.provider_calls
     seconds = attempts * cost.runner_seconds
     pauses = max(0, attempts - 1) * config.limits.inter_attempt_delay_seconds

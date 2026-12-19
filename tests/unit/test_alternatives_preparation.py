@@ -368,6 +368,21 @@ def test_six_attempt_calibration_sets_the_minimum_freshness(
             recorded_alternatives_cost(draft)
 
 
+@pytest.mark.parametrize(("count", "width"), [(16_000, 5), (4_000, 240)], ids=["items", "bytes"])
+def test_capacity_reserves_unsampled_proposals(profile: Inputs, count: int, width: int) -> None:
+    # Each rejected proposal can retain both the request and its dependency closure.
+    bound = profile[2]
+    ids = tuple(str(i).zfill(width) for i in range(count))
+    original = bound.original.model_copy(update={"retained_context_ids": ids})
+    wide = bound.model_copy(update={"original": original, "catalog": ids[:-1]})
+    with pytest.raises(AlternativesError, match="alternatives-evidence-capacity"):
+        recorded_alternatives_cost(wide)
+
+    limited = wide.configuration.model_copy(update={"max_proposals": 2})
+    cost = recorded_alternatives_cost(wide.model_copy(update={"configuration": limited}))
+    assert cost.maximum_attempts == bound.configuration.maximum_attempts
+
+
 def test_oversized_prospective_evidence_refuses_before_sampling(profile: Inputs) -> None:
     bound = profile[2]
     configuration = AlternativesConfiguration.model_validate(

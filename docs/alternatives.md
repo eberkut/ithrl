@@ -216,8 +216,10 @@ branches and, for each of two possible members, calibration and fresh confirmati
 
 The example reserves **143 attempts** with `s = 4` and `O = C = 20`. The
 [shared limits](results.md#budget-a-staged-run) cover review time, pacing and the confirmation
-window for both members. Preparation checks that the run fits these limits and that the
-snapshot can hold the evidence.
+window for both members. Preparation also reserves space for each proposal and its effective
+removals, including proposals rejected before sampling. If the evidence would exceed the
+snapshot limits, lower `max_proposals` to narrow discovery while keeping the confirmation
+sample counts unchanged.
 
 ### Freeze an optional paragraph background
 

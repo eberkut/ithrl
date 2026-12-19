@@ -18,6 +18,7 @@ from ithrl.case.filesystem import (
     rename_noreplace,
     sync_directory,
 )
+from ithrl.families.storage import check_family_capacity
 from ithrl.observations import SamplingBlockEvidence
 from ithrl.path_safety import private_file_lock, validate_directory_chain
 from ithrl.run_state import SampledRunState, SampledRunStateFile, SamplingBlockProgress
@@ -292,8 +293,10 @@ def write_family_snapshot(
 ) -> Path:
     """Publish typed, rendered evidence after validating any prior snapshot under lock."""
 
-    if len(content.encode("utf-8")) > max_bytes:
-        raise ValueError(f"{label} evidence exceeds its size limit")
+    try:
+        check_family_capacity(content, max_bytes)
+    except ValueError:
+        raise ValueError(f"{label} evidence exceeds its size limit") from None
     path = path.absolute()
     prepare_private_directory(path.parent)
     validate_directory_chain(path.parent)
