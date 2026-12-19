@@ -1,32 +1,22 @@
 # Statistically confirmed single-removal minimality
 
-This design for [#63](https://github.com/eberkut/ithrl/issues/63) defines one
-all-or-nothing conclusion: a frozen candidate preserves the target relative to the immutable
-original, and every eligible single-removal neighbor fails that same preservation criterion.
-It supplies the statistical and implementation contract for
-[#101](https://github.com/eberkut/ithrl/issues/101). The
-[ablation workflow](../ablation.md) implements preparation, collection and reporting over the
-shared family machinery. The [qualification study](explanation-qualification.md) reports the
-later native results. Single-removal ablation remains unqualified on Codex and Copilot.
+A context is minimal within a declared set of single removals if it preserves the target and
+**every eligible removal takes it outside the preservation margin**. Compare the candidate and
+each of its neighbors with the full original. The claim allows a different, smaller context to
+preserve the same target.
 
-Read [the claim and removal domain](#claim-and-removal-domain) and
-[error control](#fresh-confirmation-and-error-control) to interpret minimality,
-[complete-phase costs](#complete-phase-costs-and-ordinary-usefulness) to evaluate a budget, and
-[the implementation contract](#implementation-contract-for-101) to connect the method to the
-workflow.
+The [design](https://github.com/eberkut/ithrl/issues/63) treats these conditions as one claim.
+Use the [ablation guide](../ablation.md) to run the provider-free example.
 
-Independent numerical checks support error control and identify an attainable strong-contrast
-allocation. They also show poor sensitivity for more variable candidates and neighbors close to the
-preservation margin.
-Those limiting results are part of the design, not qualification failures to discard.
-
-A later ordinary Codex investigation confirmed a retained-context effect on a separately frozen,
-research-side usefulness rubric. The
-[native measurements](../measurements.md#retained-context-semantic-ablation) record the result,
-failed predecessors, measured costs and review-timing amendment. That comparison does not establish
-candidate preservation against the full original or complete-neighborhood minimality. The
-provider-free numerical package and the native observations answer separate parts of the design
-question.
+- **Method.** Define the [removal domain](#claim-and-removal-domain) before collection. The
+  [error analysis](#fresh-confirmation-and-error-control) explains why every comparison must finish.
+- **Cost.** The [power and cost calculations](#complete-phase-costs-and-ordinary-usefulness)
+  show why variable candidates and neighbors close to the margin are difficult to distinguish.
+- **Native evidence.** The
+    [qualification study](explanation-qualification.md#what-the-controlled-task-established) reports
+    complete-neighborhood results on a controlled task. The separate
+    [semantic comparison](../measurements.md#retained-context-semantic-ablation) tested only one
+    removal from a retained Codex context.
 
 ## Claim and removal domain
 
@@ -372,11 +362,10 @@ not a shipped semantic-target interface. Native minimality qualification needs a
 target that measures its intended outcome, fresh full-original preservation and the complete
 eligible neighbor family. This comparison supplies none of those future observations.
 
-## Implementation contract for #101
+## Implementation contract
 
-The provider-free [ablation workflow](../ablation.md) implements this method with one parent over
-collection-only children: `preservation` for `C`, then `neighbor-1` through `neighbor-8` for the
-complete effective neighborhood. The
+The [ablation workflow](../ablation.md) uses one parent run with a `preservation` child for `C` and
+one child for each effective neighbor, numbered `neighbor-1` through at most `neighbor-8`. The
 [architecture](../architecture.md#complete-single-removal-ablation) owns persistence, capacity
 limits, admission and recovery; the guide owns preparation, commands and private evidence handling.
 Existing shrink, fuzz, comparison, alternative and interaction policies remain separate.

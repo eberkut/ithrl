@@ -5,14 +5,18 @@ native evidence, and extraction preserves it in a case. Shared workflows constru
 candidates; runners execute controlled attempts. Observations support the configured behavioral
 comparison, without identifying the original decision's cause or reproducing its historical runtime.
 
-The
-[README supported-inputs table](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs)
-defines public support. The [user guides](index.md#start-here) cover workflow selection and
-execution; [results](results.md) explains report interpretation. Qualification evidence belongs in
-[measurements](measurements.md) and the [comparison study](research/comparative-debugging.md).
-`prepare` commands bind recorded facts without starting a harness. Structural preparation
-establishes neither current runtime admission nor native qualification; see
-[native preparation and admission](#native-preparation-and-admission) for that boundary.
+Follow a decision from [source evidence](#adapters-and-runners) to the
+[case and execution plan](#case-and-experiment-lifecycle), then through
+[collection and confirmation](#measurement-search-and-confirmation). The
+[execution boundary](#execution-and-privacy-boundary) describes what can leave the machine and
+how the runner protects the source. The [developer map](#developer-map) locates the code for
+each contract.
+
+The [supported inputs](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs)
+define public support. A prepared plan binds recorded facts without starting a harness.
+[Native admission](#native-preparation-and-admission) checks the current runtime.
+For measured outcomes and limits, see [measurements](measurements.md) and the
+[qualification study](research/explanation-qualification.md).
 
 ## Adapters and runners
 
@@ -166,7 +170,7 @@ selected fields are gone, preserving the accepted edit without another sampling 
 
 Candidate, experiment and algorithm identities bind the source, policy and traversal. Resume
 reconstructs the recorded coarse and fine decisions without executing attempts. One final durable
-selection precedes fresh confirmation against the full immutable original, including when either
+selection precedes fresh confirmation against the full original context, including when either
 search stage has incomplete coverage. Results retain both stages and the selected mutation;
 inspection revalidates its source bindings without loading a runner or observation database.
 
@@ -225,7 +229,7 @@ preservation classification. Fuzz components own mutation generation, discovery,
 and change classification.
 
 Reduction and fuzzing require calibration, durably select one candidate and then collect a
-separate fresh final confirmation against the immutable original. Calibration and exploratory
+fresh confirmation against the full original context. Calibration and exploratory
 observations never enter that holdout. Once selection is final, search cannot resume or use the
 holdout to select another candidate.
 [ADR 0002](decisions/0002-fixed-samples-and-durable-dispatch.md) explains fixed samples, eligibility
@@ -285,11 +289,16 @@ or starting a runner. Supplying the case additionally re-derives source partitio
 
 ### Shared family collection
 
-`families/` supplies private parent and child persistence, durable creation intents, aggregate
-admission, pacing, final plans and offline evidence validation for alternatives, interactions and
-ablation.
-Each workflow owns its selection, calibration and statistical rules. The shared two-arm sampler
-remains in `sampling.py`. Collection alone establishes no verdict.
+A family is a set of comparisons that share one budget, review decision and confirmation
+window. Each child uses the two-arm sampler in `sampling.py`. The parent in `families/` persists
+child creation intents and final plans, enforces the aggregate limits and validates saved
+evidence. Each workflow defines its own selection, calibration and statistical rules.
+
+| Workflow | What the parent freezes | Each final comparison |
+| --- | --- | --- |
+| [Alternatives](#alternative-context-families) | Up to two contexts selected by discovery | A selected context against a fresh original |
+| [Interaction](#declared-two-component-interactions) | Two components, four cells, direction and threshold | Two cells in the fixed mapping |
+| [Ablation](#complete-single-removal-ablation) | One candidate and every distinct eligible neighbor | The candidate or one neighbor against a fresh original |
 
 The [qualification study](research/explanation-qualification.md) records controlled native runs
 and gaps in ordinary-session evidence. All three workflows support provider-free use. Native
@@ -306,39 +315,58 @@ its entire batch of calls and results. If any member must stay fixed, the whole 
 Alternatives keep the first root for each distinct removal set. Ablation groups roots by
 reconstructed input and retains all aliases.
 
-Confirmation opens once after content-bound whole-family review. All final plans and child
-selections commit before final dispatch. Resume preserves the phase, cannot open confirmation
-at review and never repeats completed confirmation.
+The review binds confirmation to the saved calibration evidence. Before the first confirmation
+attempt, the parent commits the plans and selections for all final comparisons. The alternatives
+discovery child never enters confirmation. Resume preserves the phase and cannot start
+confirmation at review or repeat it after completion.
 
-A family owns one elapsed clock and one complete-family confirmation clock. Waiting for review
-consumes the elapsed budget; creating another child or resuming renews neither clock. Parent
-authority reserves all mandatory remaining work before dispatch. One fresh family read supplies both
-admission and pacing; admission runs again after waiting and attempt preparation, before reserving a
-dispatch. Lock ordering is parent, child, then observation store. Committed child intents survive
-interrupted creation; exact reservations reconcile recorded observations without replay. Directory
-entries are synced before dispatch so the ledgers remain reachable after a crash.
+The wall-time limit covers the entire family, including review. All final comparisons share one
+confirmation window. Creating a child or resuming a run resets neither deadline.
 
-Each selected alternative member, interaction pair or ablation pair retains one calibration block
-and one final block. Interaction children bind an explicit reference selection and cell-to-arm
-mapping; alternative and ablation children keep their unedited original reference. Offline
-validation checks observation ownership,
-collection order and preserved snapshot history. Parent manifests and child observations remain
-distinct; a result snapshot cannot replace dispatch state.
+Before dispatch, the parent reserves capacity for all remaining mandatory work. Admission and
+pacing use the same fresh read of family state. After waiting and preparing the attempt, the
+parent checks admission again before reserving the dispatch.
+
+Locks follow the order parent, child, observation store. The parent records each child creation
+intent before creating the child. Recovery matches reservations to recorded observations without
+replaying the request. Directory entries are synced before dispatch so the state files remain
+reachable after a crash.
+
+For an interrupted SQLite transaction, active continuation checks the recorded store identity
+and private layout under the parent and store locks before permitting rollback journal recovery.
+A journal can restore database consistency. It cannot resolve a dispatch without a recorded
+observation. See [recovery guidance](troubleshooting.md#alternatives-interaction-and-ablation-runs).
+
+Each completed comparison retains a calibration block and a final block. Offline validation checks
+observation ownership, collection order and snapshot history. A snapshot can explain a result
+without the observation store. Continuation requires the parent and child state and the original
+store.
+
+Active runs also bind the implementation through `family_implementation_digest`. It covers the
+workflow, shared collection and evidence code, and reconstruction code for both harnesses.
+Changing a covered file can prevent continuation even if the run used another harness. Keep the
+build that produced the evidence. [Ablation inspection](results.md#inspect-single-removal-ablations)
+also rebuilds the removal domain from the source case.
 
 ### Alternative context families
 
-`alternatives/` owns bounded whole-record discovery, selection of up to two structurally
-incomparable contexts, postselection calibration and family preservation inference. The immutable
-original stays unedited. An optional paragraph background stays fixed on candidate contexts,
-including discovery, and does not seed a reduced starting partition.
+`alternatives/` searches for up to two smaller contexts. If it selects two, each retains a record
+that the other removes. The full original context stays unedited. An optional paragraph removal
+applies to every candidate throughout discovery and confirmation. Discovery starts with all
+records present.
 
-The parent binds one discovery child and a separate collection child for each selected member.
+The parent creates one child for discovery. Discovery calibrates the original, then runs up to
+eight exploratory screens with three observations per arm. Proposals that fail reconstruction
+before a model request still count toward the proposal limit.
 
-Discovery calibrates the original, performs at most eight three-per-arm exploratory screens and
-counts pure refusals against its structural proposal ceiling. It freezes the selected contexts
-before collecting fresh postselection calibration. Successful calibration stops for review.
-Every member receives distinct fresh original observations. Confirmation cannot restart search
-or change the selected family.
+After selection, the parent creates a separate child for each member. Each child calibrates its
+candidate against fresh original observations. Successful calibration stops for review.
+Confirmation uses new observations for each member and cannot restart search or change the
+selection.
+
+`ithrl inspect alternatives` reads the snapshot alone. The Python loader
+`load_alternatives_result(path, case_evidence)` also rebuilds the discovery catalog. Changes in
+record protection or grouping can affect that check.
 
 `alternatives/inference.py` applies exact one-sided Clopper–Pearson preservation bounds with
 `alpha / (2 * Kmax)` per bound and fixed `Kmax=2`. `alternatives/results.py` binds resolved child
@@ -374,8 +402,13 @@ targets are frozen before calibration; the cell mapping remains fixed through co
 one-sided exact Clopper–Pearson endpoints, each allocated `alpha/4`. A strict lower bound above
 the frozen threshold confirms that direction on the probability scale. Interaction results release
 no estimate, bound or verdict until every cell has complete, archived, eligible confirmation.
-An unresolved result establishes neither no interaction nor its opposite. The contrast alone
+An unresolved result leaves both directions open. The contrast alone
 establishes no historical cause, individual necessity or logical mechanism.
+
+The CLI reads interaction snapshots without reopening the case. The Python loader
+`load_interaction_result(path, case_evidence)` also validates the selections against the source
+and recomputes exact-request digests. Native digests remain unverified because the loader
+does not call the runners' local reconstruction code.
 
 The [interaction guide](interactions.md) owns preparation, calibration review, confirmation, resume
 and private offline inspection. The [accepted study](research/alternatives-and-interactions.md)
@@ -387,7 +420,7 @@ owns statistical assumptions and sensitivity.
 whole-record removal roots. Preparation records exclusions and root aliases, preserves one optional
 frozen paragraph removal and refuses empty, unchanged, unsupported or oversized neighborhoods.
 One to eight effective neighbors accompany the candidate-preservation child; all children compare
-their tested context with distinct fresh observations of the full immutable original.
+their tested context with distinct fresh observations of the full original context.
 
 The parent commits every child intent before calibration. Three eligible observations per arm are
 required, with at least two matches in every original arm and in the preservation candidate.
@@ -496,6 +529,8 @@ provider request; execution still validates the reconstructed candidate.
 
 ### Native execution
 
+#### Codex history and request limits
+
 Codex reconstructs copied history through the installed CLI's app-server. Tool-output checkpoints
 inject the original output and call identity, then continue with empty new input; user-message
 triggers remain new input. `codex-app-server-inject-checkpoint-v1` binds this contract and refuses
@@ -508,6 +543,8 @@ caller's per-attempt cap: 1–16, default 16. Capability, plan and saved-run ide
 limit. Excess requests cause `provider-call-limit`. Native request/stream retries are disabled,
 but a turn may need several requests. HTTP completion alone proves neither model acceptance nor
 native turn completion.
+
+#### Copilot history and action checks
 
 Copilot's Python SDK drives the CLI over stdio, resuming the copied prefix at the selected model
 turn, including after tool outputs, without a new user message or resume bookkeeping event.

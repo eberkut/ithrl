@@ -17,8 +17,10 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
+from docs_support import guide_example
 from ithrl.alternatives.contracts import AlternativesError, AlternativesProfile
 from ithrl.alternatives.preparation import load_alternatives_profile
+from ithrl.alternatives.results import load_alternatives_result
 from ithrl.alternatives.storage import AlternativesStateFile
 from ithrl.case import CaseWorkspace
 from ithrl.case.filesystem import atomic_write
@@ -573,6 +575,38 @@ def test_fake_workflow_stops_for_review_and_inspects_without_store(
     assert inspected.exit_code == 0, inspected.output
     assert json.loads(inspected.output)["members"] == [final["members"][0]]
     assert str(tmp_path) not in inspected.output
+
+    # The guide carries the selection into ablation without reusing confirmation evidence.
+    saved = load_alternatives_result(workspace.root / "results" / f"{run.name}.json")
+    candidate = saved.state.members[0].candidate
+    selection = tmp_path / "member-1.json"
+    atomic_write(selection, candidate.model_dump_json(include={"removed_context_ids", "mutation"}))
+    settings = tmp_path / "ablation.toml"
+    atomic_write(settings, guide_example("ablation.md", "Configure the investigation and budget"))
+    prepared = runner.invoke(
+        app,
+        [
+            "prepare",
+            "ablate",
+            str(workspace.root),
+            "--profile",
+            str(source),
+            "--selection",
+            str(selection),
+            "--settings",
+            str(settings),
+            "--output",
+            str(tmp_path / "ablation-plan"),
+            "--format",
+            "json",
+        ],
+    )
+    assert prepared.exit_code == 0, prepared.output
+    plan = json.loads(prepared.output)
+    assert plan["candidate_digest"] == candidate.digest
+    assert plan["selection_status"] == "unconfirmed"
+    assert plan["distinct_neighbors"] == 3
+    assert plan["maximum_attempts"] == 104
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")

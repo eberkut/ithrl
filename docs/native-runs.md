@@ -12,20 +12,26 @@
 <span id="run-the-synthetic-native-campaign"></span>
 <!-- rumdl-enable MD033 -->
 
-[Select a saved decision](#select-a-saved-decision), then follow the task guide:
+Native runs send reconstructed context to a model provider. Check the
+[supported inputs](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs)
+and [prerequisites](#native-prerequisites) before choosing a workflow. You can
+[inspect recorded compaction](results.md#inspect-recorded-compaction) directly from a saved
+session without sending anything to a model.
 
-- [Native reduction](reduction.md): prepare, inspect and execute a bounded context-removal
-    experiment.
-- [Context fuzzing](fuzzing.md): try the local example or test text appends through a native
-    harness.
-- [Context comparison](comparison.md): test two selected contexts for a repair or degradation
-    effect.
+For an experiment, [select a saved decision](#select-a-saved-decision), then follow the guide
+for your question.
 
-These workflows share the [prerequisites](#native-prerequisites) and
-[compatibility checks](#compatibility-and-measurements). For output interpretation and recovery,
-see [results and privacy](results.md).
+- [Reduce context](reduction.md) to find a smaller input that preserves the behavior.
+- [Fuzz prior user text](fuzzing.md) to look for an append that lowers the match rate.
+- [Compare two contexts](comparison.md) to test whether a specified change helps or hurts.
+
+For alternative discovery, interactions and single-removal ablation, use the
+[provider-free examples](index.md#explore-context-effects-without-a-provider).
 
 ## Select a saved decision
+
+Choose a new case path in a private directory. Extraction copies the exact session bytes,
+which can include code, credentials and tool arguments.
 
 Run `ithrl extract` in a terminal to browse supported session stores and choose a completed
 decision. You can also pass a saved session file:
@@ -48,8 +54,8 @@ ithrl extract \
 ```
 
 When a selection is missing, non-interactive output lists available IDs without session content or
-source paths. Successful extraction creates a case containing exact session bytes, decision metadata
-and context dependencies. Keep it private; see [data and privacy](results.md#data-and-privacy).
+source paths. The case also stores decision metadata and context dependencies. See
+[data and privacy](results.md#data-and-privacy) before sharing any output.
 
 By default, a final-response target matches the captured response exactly. For variable prose,
 choose a literal behavior predicate before collecting observations. Use `--text-contains TEXT`
@@ -163,3 +169,10 @@ whole-record removal and comparison's
 shell-action profile keeps the native `bash` request visible while denying execution. Compatibility
 checks apply to the CLI, SDK and effective policy together; a working SDK import alone does not
 establish a usable native profile.
+
+A session with captured instructions can fail replay even if extraction succeeded. For the
+supported `sandbox-guidance` history, the runner verifies the system message, guidance, task and
+retained tool batches against the outgoing request before forwarding it. Subagent records, task
+attachments and history changes such as a rewind can prevent replay. Removing those records
+from a candidate cannot make the source eligible. See the
+[Copilot history checks](architecture.md#copilot-history-and-action-checks) for the exact limits.

@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import json
+import re
+import shlex
 import shutil
 import socket
 import subprocess
 import sys
+import tomllib
 from html.parser import HTMLParser
 from importlib import import_module
 from pathlib import Path
@@ -14,8 +17,22 @@ from urllib.parse import unquote, urlsplit
 import pytest
 import yaml
 from git import Actor, Repo
+from pydantic import TypeAdapter, ValidationError
+from typer import BadParameter
 from typer.cli import app as typer_cli
+from typer.core import TyperGroup
+from typer.main import get_command
 from typer.testing import CliRunner
+
+from docs_support import guide_example
+from ithrl.ablation.contracts import AblationConfiguration
+from ithrl.alternatives.contracts import AlternativesConfiguration
+from ithrl.cli import app
+from ithrl.comparison.contracts import ComparisonConfiguration, ComparisonConfirmation
+from ithrl.fuzz.configuration import FuzzConfiguration
+from ithrl.interactions.contracts import InteractionConfiguration
+from ithrl.mutation import ContextSelection
+from ithrl.preparation import ReductionPreparationSettings
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SITE_PAGES = frozenset(
@@ -66,6 +83,86 @@ def test_agent_skill_has_discoverable_frontmatter() -> None:
     assert isinstance(description, str)
     assert description.strip()
     assert len(description) <= 1024
+
+
+def test_documented_commands_use_declared_options() -> None:
+    """Check literal CLI examples against Typer without executing shell or provider commands."""
+    root = get_command(app)
+    paths = [
+        PROJECT_ROOT / "README.md",
+        *(PROJECT_ROOT / "docs" / page for page in sorted(SITE_PAGES)),
+        *sorted((PROJECT_ROOT / "skills/ithrl").rglob("*.md")),
+    ]
+    for path in paths:
+        source = path.read_text(encoding="utf-8")
+        for block in re.findall(r"^```(?:bash|sh|shell)\n(.*?)^```", source, re.M | re.S):
+            for line in block.replace("\\\n", " ").splitlines():
+                if not (match := re.match(r"^\s*(?:uv run )?ithrl (.+)", line)):
+                    continue
+                args = shlex.split(match[1])
+                command = root
+                while isinstance(command, TyperGroup) and args and not args[0].startswith("-"):
+                    name = args.pop(0)
+                    assert name in command.commands, (path, line)
+                    command = command.commands[name]
+                options = {flag for param in command.params for flag in param.opts}
+                for arg in args:
+                    if arg.startswith("--") and arg != "--help":
+                        assert arg.partition("=")[0] in options, (path, line, arg)
+
+
+def test_walkthrough_inputs_match_their_contracts() -> None:
+    ReductionPreparationSettings.from_toml(
+        guide_example("reduction.md", "2. Configure the experiment")
+    )
+    FuzzConfiguration.from_toml(guide_example("fuzzing.md", "Try locally"))
+    profile = ComparisonConfiguration.from_toml(
+        guide_example("comparison.md", "Try without a provider")
+    )
+    ContextSelection.model_validate_json(
+        guide_example("ablation.md", "Prepare a local plan", "json")
+    )
+    for page, model in (
+        ("alternatives.md", AlternativesConfiguration),
+        ("interactions.md", InteractionConfiguration),
+        ("ablation.md", AblationConfiguration),
+    ):
+        settings = tomllib.loads(guide_example(page, "Configure the investigation and budget"))
+        # Preparation inherits the timeout from the saved comparison profile.
+        timeout = profile.limits.attempt_timeout_seconds
+        settings["limits"].setdefault("attempt_timeout_seconds", timeout)
+        assert settings["limits"]["attempt_timeout_seconds"] == timeout
+        model.model_validate_json(json.dumps(settings))
+
+
+def test_open_cli_ranges_match_the_configuration_models() -> None:
+    """Typer cannot express open endpoints, so check the custom parsers against the models."""
+    root = get_command(app)
+    assert isinstance(root, TyperGroup)
+    prepare = root.commands["prepare"]
+    assert isinstance(prepare, TyperGroup)
+    for workflow, model, field in (
+        ("compare", ComparisonConfirmation, "alpha"),
+        ("compare", ComparisonConfiguration, "minimum_effect"),
+        ("alternatives", AlternativesConfiguration, "alpha"),
+        ("alternatives", AlternativesConfiguration, "margin"),
+        ("interaction", InteractionConfiguration, "alpha"),
+        ("interaction", InteractionConfiguration, "threshold"),
+        ("ablate", AblationConfiguration, "alpha"),
+        ("ablate", AblationConfiguration, "margin"),
+    ):
+        command = prepare.commands[workflow]
+        option = next(param for param in command.params if param.name == field)
+        contract = TypeAdapter(model.model_fields[field].rebuild_annotation())
+        with command.context_class(command) as context:
+            for value in (-1.0, 0.0, 0.5, 1.0, 1.5, 2.0, float("nan"), float("inf")):
+                try:
+                    contract.validate_python(value)
+                except ValidationError:
+                    with pytest.raises(BadParameter):
+                        option.process_value(context, str(value))
+                else:
+                    assert option.process_value(context, str(value)) == value
 
 
 def test_cli_reference_is_current_without_external_execution(

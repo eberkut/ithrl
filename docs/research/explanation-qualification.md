@@ -1,19 +1,21 @@
 # Explanation workflow qualification
 
-The December 2026 [qualification study](https://github.com/eberkut/ithrl/issues/103) found that
-removing evidence can change which identifiers an agent mentions. Preserving an identifier
-did not reliably preserve useful advice. In the [ordinary Codex alternatives
-study](#ordinary-codex-investigations), **all 49 answers** from the second candidate named
-the target repository. One reviewer judged 35 of those answers inadequate for the decision.
-The other judged 34 inadequate.
+**Preserving an identifier did not reliably preserve useful advice.** All 49 answers from the
+second [ordinary Codex alternative](#ordinary-codex-investigations) named the target repository.
+One reviewer judged 35 of those answers inadequate for the decision. The other judged 34
+inadequate.
 
-No new workflow demonstrated useful, complete ordinary investigations through the installed
-CLI on both Codex and Copilot. The
-[supported-inputs table](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs)
-defines current native support. The [controlled task](#what-the-controlled-task-established)
-shows which effects the workflows could detect. The ordinary investigations show where
-[Codex](#ordinary-codex-investigations) and [Copilot](#ordinary-copilot-investigations)
-fell short.
+The [December 2026 study](https://github.com/eberkut/ithrl/issues/103) tested alternative
+discovery, declared interactions and single-removal ablation. All three detected the intended
+effects on the [controlled task](#what-the-controlled-task-established). None produced a complete,
+useful investigation through the installed CLI on ordinary sessions across both
+[Codex](#ordinary-codex-investigations) and [Copilot](#ordinary-copilot-investigations).
+Some runs stopped before confirmation finished. Others preserved the literal target while
+losing essential advice.
+
+Use the [provider-free workflows](#what-users-can-run-offline) for these three investigations. The
+[supported comparison profiles](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs)
+remain unchanged.
 
 ## Tested profiles
 
@@ -130,9 +132,8 @@ or successful validation without evidence could fail practical review.
   stopped on an ineligible block. A third search selected two contexts, but CLI confirmation
   stopped early. Private collection filled the 54 untouched slots. Candidates matched 47/48
   available answers and 49/49, each against 3/3 originals. Counting the unknown slot adversely
-  gave lower bounds −0.15573 and −0.08555. Both reviewers judged most answers from the
-  second candidate inadequate. The interaction and alternatives runs remain incomplete
-  in the CLI.
+  gave lower bounds −0.15573 and −0.08555. Both reviewers found most answers from the
+  second candidate inadequate. The interaction and alternatives runs remain incomplete in the CLI.
 - **Single-removal minimality.** The first calibration removed the only task-bearing message.
   The corrected family kept it fixed and used fresh observations. The candidate matched 42/42
   and both eligible neighbors 0/20 each, against separate 20/20 originals. The lower bound

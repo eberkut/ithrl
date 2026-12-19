@@ -1,7 +1,17 @@
 # Compare two contexts
 
-`ithrl compare` tests whether a declared context change improves or degrades a fixed behavior.
-Both contexts come from one immutable case. Install `ithrl[compare]` for statistical inference.
+Use `ithrl compare` when you already know which two contexts to test. Choose a behavior and
+measure whether the change improves or degrades it. Install `ithrl[compare]` or `ithrl[all]`.
+
+| What do you want to test? | Start here |
+| --- | --- |
+| A removal from the original or a smaller context | [Prepare a declared removal](#prepare-a-declared-removal) |
+| Two specific selections, a paragraph edit or appended text | [Specify the investigation](#specify-the-investigation) |
+| Part of a tool result | [Select tool output text](#select-tool-output-text) |
+| A comparison you already configured | [Run a native comparison](#prepare-native-execution) or [inspect a saved result](#results-and-resume) |
+
+If you still need to find a smaller context, use [reduction](reduction.md). To look for up to two
+structurally distinct contexts, try [alternative discovery](alternatives.md) without a provider.
 
 Both contexts keep the same triggering input, target, grader, model, reconstruction, policy and
 attempt limits. A second historical capture can suggest an intervention, but both arms execute from
@@ -18,8 +28,8 @@ mkdir -m 700 ithrl-compare-demo
 ithrl extract --example --output ithrl-compare-demo/case
 ```
 
-The fake runner matches only when earlier user inputs `A` and `C` remain; restoring either alone
-leaves the target unmatched. Their source-bound IDs are `ctx-4c4e9663bfd5daae` and
+The fake runner matches only when both earlier user inputs `A` and `C` remain. Restoring either
+alone leaves the target unmatched. Their source-bound IDs are `ctx-4c4e9663bfd5daae` and
 `ctx-8a6964db1606f4e7`.
 Save this configuration as `ithrl-compare-demo/comparison.toml` with mode `0600`:
 
@@ -99,9 +109,11 @@ IDs from its case.
 
 ### Export the example profile
 
-After [creating the case and saving the configuration](#try-without-a-provider), create an empty
-protected workspace and export the fake runner profile. You can do this without running the
-comparison.
+Alternatives, interaction and ablation use the same example profile. If you already exported
+it, reuse the case, empty workspace and `source-profile.json` in `ithrl-compare-demo/`.
+
+Otherwise, [create the case and save the configuration](#try-without-a-provider). Skip the
+comparison run. Create an empty protected workspace and export the fake runner profile.
 
 ```bash
 mkdir -m 700 ithrl-compare-demo/original
@@ -123,39 +135,40 @@ and collect their own observations.
 
 ## Prepare a declared removal
 
-`ithrl prepare compare` constructs a new ablation pair without hand-authoring its source bindings.
-It compares an explicit baseline with that same context after a declared removal. Use the full
-original to ask about the captured context, or a retained selection to ask about its smaller
-context and existing edits. The resulting experiment uses the existing `compare` collector.
-It does not search for a removal or extend an old run.
+`ithrl prepare compare` creates a private plan for a removal you have already chosen. It leaves
+earlier runs unchanged. Publishing the bundle requires Linux with
+`renameat2(RENAME_NOREPLACE)` support in libc, the kernel and the destination filesystem.
 
-Preparation defaults to degradation when settings omit the direction; `--objective repair` asks
-whether the declared removal improves the target's match probability and overrides the settings
-file's direction.
+Choose the [baseline](#choose-the-baseline-and-removal) that matches your question.
 
-Prefer an existing private comparison profile through `--profile`: it contains the exact resolved
-experiment and plan and imports no observations. If a native profile is unavailable, follow
-[Detect, inspect and execute](#detect-inspect-and-execute) to acquire one within your authorization.
-Detection may inspect authentication and start bounded local harness probes; it makes no provider
-requests. Preparation itself does neither and refuses grading before any runtime probe.
+| Baseline | Question |
+| --- | --- |
+| Original | What changes if I remove this evidence and its dependents from the full context? |
+| Retained | What changes if I make the same removal from a context that already has omissions or edits? |
 
-Acquire the source profile in the environment intended for subsequent native detection. Proxy and
-certificate environment settings, native tools and Copilot SDK installation paths can change the
-capability identity. An otherwise identical package installation need not match an older profile. If
-the intended environment has changed, follow [Specify the investigation](#specify-the-investigation)
-and [Detect, inspect and execute](#detect-inspect-and-execute) to acquire a fresh source profile
-using the original unpinned input experiment, or the case default only when it preserves the
-intended target, oracle and native choices. Reusing the old bundle's pinned experiment repeats the
-mismatch. Then prepare a new bundle with the fresh source profile. Keep the old
-profile, experiment and bundle unchanged; do not edit their pinned digests to make detection pass.
-Offline authoring can run elsewhere, but its recorded execution facts must match later detection.
+By default, the comparison tests whether removal decreases the match probability. Set
+`--objective repair` to test for an increase. An explicit objective overrides the settings file.
 
-Use `--preflight RECEIPT --experiment EXPERIMENT` only when the exact resolved experiment was
-already saved and matches the receipt's plan. `shrink --dry-run --save-preflight` exports a receipt,
-not that experiment file. Native selection can fill runner fields such as the capability digest,
-so the original input or case-default experiment may differ from the resolved one. If the exact
-experiment is missing, use a comparison profile; do not reconstruct a missing predicate or relax
-identity checks. Omit `--experiment` with `--profile`.
+### Choose the execution input
+
+Use a saved comparison profile when available. It contains the resolved experiment and execution
+plan. Preparation imports no observations, starts no harness and checks no credentials. It rejects
+grading before any runtime probe.
+
+| Input | What to supply |
+| --- | --- |
+| Comparison profile | `--profile PROFILE` alone |
+| Native preflight receipt | `--preflight RECEIPT --experiment EXPERIMENT` with the exact resolved experiment. Only `prepare compare` can omit the experiment file when the case default matches exactly. |
+
+`shrink --dry-run --save-preflight` exports the receipt alone. Native resolution can fill in
+runner fields such as the capability digest. If you lack an exact experiment match,
+[detect a comparison profile](#1-detect-capabilities) in the intended environment. Detection can
+inspect authentication and start bounded local harness probes without provider requests.
+
+You can prepare a bundle elsewhere. Native detection must still reproduce the recorded
+capabilities. If the environment has changed, see [native handoff](#verify-the-native-handoff).
+
+### Prepare the example removal
 
 For the bundled example, [export the fake profile](#export-the-example-profile) if you have
 not already done so. Prepare removal of `A` from the full original:
@@ -177,58 +190,59 @@ This creates a new mode-`0700` directory with mode-`0600` files:
 - `ablation.json`: private provenance, requested and effective removals, historical status,
   identities, budgets and unresolved native-readiness gates.
 
-The normal summary identifies the baseline as original context, recorded preservation or an
-unconfirmed proposal. It separates requested whole-record removals from the effective additional
-removals after dependency closure, common baseline omissions and requested text edits. The private
-report retains the exact selections; the summary does not print their source text.
+### Check the prepared bundle
 
-The prospective budget reports total attempts, provider calls and time using the recorded
-per-attempt bounds. The JSON `budget` also includes the confirmation reserve. Time includes
-configured pacing; local overhead is additional.
-These totals describe planned collection. Actual provider calls and executed actions remain zero,
-historical sample credit is zero, execution is not authorized and current native admission is
-unchecked.
+On success, the status is `structurally-prepared; native-admission-unchecked`. Check three things
+before proceeding.
 
-Preparation publication supports Linux only and requires `renameat2(RENAME_NOREPLACE)` in libc,
-the kernel and destination filesystem. Other platforms refuse before writing; unsupported Linux
-filesystems also refuse publication.
-If the final directory sync fails after atomic publication, the command reports
-`preparation-published-durability-unconfirmed`. The complete bundle exists, but crash durability
-is unconfirmed. Inspect and preserve that output privately; retrying at the same path is refused.
+1. **Baseline.** The summary distinguishes the original context, recorded preservation and an
+   unconfirmed proposal. Earlier observations supply no samples for the new comparison.
+2. **Removal.** Compare the requested records with the additional records removed after
+   dependency closure. Check common omissions and text edits separately. The private report
+   contains the exact selections. The summary omits source text.
+3. **Budget.** Check the planned attempts, provider calls and time against the recorded
+   per-attempt limits. The JSON `budget` includes the confirmation reserve. Time includes pacing.
+   Allow extra time for local overhead.
 
-The status is `structurally-prepared; native-admission-unchecked`. Inspect the private bundle, then
-run the command printed by preparation (`next_command` in its JSON summary) for its dry run.
-When a path contains terminal control characters, the text summary prints the command as a JSON
-string labeled for decoding before use. Decode that string, or use the decoded `next_command`
-from `--format json`; the terminal-safe escapes are not literal path characters.
-For this fake-runner example, removing `A` makes
-the target unmatched; execution with these settings can confirm degradation with zero provider
-calls. The two calibration and twenty confirmation samples per arm demonstrate that deterministic
-effect, not a general sample-size recommendation. Preparation itself collects no observations.
+Preparation collects no observations, executes no actions and grants no execution approval. Review
+the printed command (`next_command` with `--format json`). For the bundled example, it runs
+`compare --dry-run`. For a native case, it starts
+[capability detection](#verify-the-native-handoff). If a path contains terminal control characters,
+decode the JSON string before using the command. Terminal-safe escapes are not literal path
+characters.
 
-For your own case, replace every selector and statistical limit. Independently verify the
-canonical `--original-workspace` root and that the new output is outside it, the case and all
-inputs. A recorded workspace path does not establish that boundary. Preparation checks controlling
-directories and metadata without reading workspace contents. Symlinks and Windows junctions in
-output ancestors are refused. Preparation does not look up authentication, detect capabilities,
-start a harness or open an observation database. Existing outputs are refused.
+In the local example, removing `A` prevents a match. Running the prepared comparison with the
+fake runner can confirm degradation with zero provider calls. The two calibration and twenty
+confirmation samples per arm illustrate this deterministic effect. Choose counts for your own
+target and expected variability before collection.
+
+If the final directory sync fails, `preparation-published-durability-unconfirmed` means the
+complete bundle exists but might not survive a crash. Inspect it privately and preserve it.
+Preparation refuses to overwrite an existing destination.
 
 ### Choose the baseline and removal
 
-Use one of these baseline argument sets with the other preparation inputs and limits:
+For your own case, replace the example selectors and limits. Independently verify the canonical
+`--original-workspace` root and choose a new output directory outside it, the case and all
+input paths. A recorded path alone cannot establish that separation. Preparation checks metadata
+without reading workspace contents or opening an observation database. It rejects symlinks and
+junctions in output ancestors.
+
+Choose one set of baseline arguments.
 
 | Baseline arguments | Meaning |
 | --- | --- |
-| `--baseline original` | Full immutable original; no retained result is needed. |
+| `--baseline original` | Full original context. No retained result is needed. |
 | `--baseline retained --result RESULT` | Validated published reduction with complete eligible recorded preservation and a compatible behavior profile. Incomplete search alone does not invalidate complete confirmation. |
 | `--baseline retained --result RESULT --proposal` | Explicitly accept a reconstructable saved proposal while retaining its recorded loss, incomplete evidence or profile mismatch. |
 | `--baseline retained --selection SELECTION` | Private `ContextSelection` JSON supplied directly; always a proposal, with no historical preservation claim or required paid reduction. |
 
-`RESULT` must be a complete published current-format reduction snapshot, including one that records
-partial evidence. A live `.runs` directory, raw retained JSONL, calibration-only snapshot, fuzz or
-comparison result is not a saved reduction input. Malformed, foreign, unsafe or source-inconsistent
-evidence refuses in every mode. A deterministic fake-runner result cannot establish native
-preservation. Historical observations provide no new calibration or confirmation credit.
+`RESULT` must be a published reduction snapshot in the current format. The files must be complete
+even if the experiment stopped early. A live `.runs` directory, raw retained JSONL, calibration-only
+snapshot, fuzz or comparison result is not a saved reduction input. Malformed, foreign, unsafe or
+source-inconsistent evidence is rejected in every mode. A deterministic fake-runner result cannot
+establish native preservation. Historical observations provide no new calibration or confirmation
+credit.
 
 `SELECTION` contains `removed_context_ids` and, when present, its complete source-bound `mutation`.
 For example, the synthetic demo's explicit baseline can omit only `B`:
@@ -255,7 +269,7 @@ Statistical settings may instead come from optional `--settings FILE`; explicit 
 override that file. The file must contain complete valid settings before overrides apply; options do
 not fill missing TOML fields. It uses `kind = "comparison-preparation"`, the comparison's
 statistical fields and `[limits]`, without `[reference]`, `[candidate]`, model, provider or
-reasoning overrides. The attempt timeout must match the recorded execution facts. Direct
+reasoning overrides. The attempt timeout must match the saved profile or receipt. Direct
 sample-count options allocate no replacement slots. Choose all counts, gates, direction, error
 allocation, effect threshold, eligibility, seed, freshness and budgets before collecting
 observations. Shared preparation settings are independent of the source harness; native
@@ -263,26 +277,33 @@ qualification profiles do not supply defaults.
 
 ### Verify the native handoff
 
-For native inputs, preparation's printed command performs separate current detection
-with the generated configuration and recorded per-attempt request cap. Keep its
-`--preparation BUNDLE/ablation.json` argument during detection, dry run and initial execution.
-ithrl checks the detected profile's exact experiment, plan, selections, workspace, policy and limits
-against the draft. Changed inputs require a new bundle; a runnable profile alone does not establish
-that it matches the prepared intervention. Recorded non-null input-token limits refuse because the
-comparison CLI cannot preserve them.
+Run the detection command printed by preparation. It uses the generated configuration and
+recorded per-attempt request cap. Keep `--preparation BUNDLE/ablation.json` during detection,
+dry run and initial execution. Replace `BUNDLE` with the prepared directory.
 
-After detection, use the saved profile for the
-[normal dry-run and execution procedure](#detect-inspect-and-execute), keeping the preparation
-argument and omitting `--experiment`. The preparation report grants no execution authority and
-establishes no new native qualification. Check the supported-inputs table and authorize the exact
-current profile separately. A native readiness or reconstruction refusal is not a behavioral
-nonmatch.
+`ithrl` checks the detected experiment, plan, selections, workspace, policy and limits against
+the draft. Changed inputs require a new bundle. The CLI rejects a recorded input-token limit
+because it cannot enforce that limit during comparison.
 
-A confirmed degradation concerns the complete tested removal under its declared baseline. It
-supports neither individual necessity nor a unique historical cause. Failed calibration and
-inconclusive confirmation establish neither no effect nor redundancy. An effect confirmed only
+Proxy and certificate settings, native tools and Copilot SDK installation paths can change the
+capability identity. If the environment changed, [detect a fresh profile](#1-detect-capabilities)
+using the original unpinned experiment. Use the case default only if it preserves the intended
+target, oracle and native choices. Prepare a new bundle from the fresh profile. Keep the old
+files unchanged. Reusing the pinned experiment from the old bundle repeats the mismatch.
+
+After detection, use the reported `next_command` to [review the plan](#2-review-the-plan).
+The dry run prints the next command for initial execution. Both commands keep `--preparation`
+and use the saved profile without `--experiment`. Check the
+[supported inputs](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs)
+and authorize the exact profile before execution. If readiness or reconstruction checks fail,
+the behavior remains untested.
+
+A confirmed degradation applies to the complete removal from the chosen baseline. It cannot
+identify which individual record was necessary or establish a unique historical cause. Failed
+calibration and inconclusive confirmation leave the effect unresolved. An effect confirmed only
 against retained context does not establish that the full-original effect differs. See the
-[ablation design](research/ablation-design.md) for the estimands and validation proposal.
+[ablation design](research/ablation-design.md) for the two baseline questions and their
+interpretation.
 
 ## Specify the investigation
 
@@ -402,14 +423,18 @@ Select text from the original field, not its escaped display or UTF-8 byte posit
 
 Save the exact substring in a private UTF-8 file without changing escapes, line endings or trailing
 characters. The helper below locates a unique occurrence and reports original codepoint offsets.
-Run it in the Python environment containing the same ithrl installation or build as your CLI.
-Replace `CASE`, `FIELD_ID` and `SNIPPET` with the case path, discovered field ID and private snippet
-file:
+Replace `CASE`, `FIELD_ID` and `SNIPPET` with the case path, field ID and snippet file.
+
+The command uses the interpreter from
+[uv's tool directory](https://docs.astral.sh/uv/reference/storage/#tools). If you installed ithrl
+another way, replace `"$(uv tool dir)/ithrl/bin/python"` with the Python executable from the
+environment that contains your CLI.
 
 ```bash
-python - CASE FIELD_ID SNIPPET <<'PY'
+"$(uv tool dir)/ithrl/bin/python" -I - CASE FIELD_ID SNIPPET <<'PY'
 import sys
 from pathlib import Path
+
 from ithrl.case import CaseWorkspace
 
 evidence = CaseWorkspace.open(Path(sys.argv[1])).load()
@@ -540,39 +565,45 @@ the private observation database and `PROFILE` the saved profile file. Omit
 `--experiment PRIVATE/experiment.toml` to use the case's default experiment; otherwise use the
 [private copy](#use-a-different-predicate) prepared above.
 
-1. Detect and save a profile, with zero provider requests:
+#### 1. Detect capabilities
 
-    ```bash
-    ithrl compare CASE --config comparison.toml --experiment PRIVATE/experiment.toml \
-      --original-workspace ORIGINAL --detect-capabilities --profile PROFILE
-    ```
+Save the profile without making provider requests.
 
-2. Inspect the plan without starting a harness:
+```bash
+ithrl compare CASE --config comparison.toml --experiment PRIVATE/experiment.toml \
+  --original-workspace ORIGINAL --detect-capabilities --profile PROFILE
+```
 
-    ```bash
-    ithrl compare CASE --config comparison.toml --profile PROFILE \
-      --original-workspace ORIGINAL --observation-store STORE --dry-run
-    ```
+#### 2. Review the plan
 
-    Check both contexts, objective, provider, model, action denial and request/time limits. If the
-    report refuses the budget or freshness window, revise the configuration and repeat detection
-    with a new profile before execution. Configuration changes invalidate the saved profile.
+Inspect the plan without starting a harness.
 
-3. Execute the reviewed plan within your authorization:
+```bash
+ithrl compare CASE --config comparison.toml --profile PROFILE \
+  --original-workspace ORIGINAL --observation-store STORE --dry-run
+```
 
-    ```bash
-    ithrl compare CASE --config comparison.toml --profile PROFILE \
-      --original-workspace ORIGINAL --observation-store STORE --acknowledge-model-execution
-    ```
+Check both contexts, objective, provider, model, action denial and request/time limits. If the
+budget or freshness window is too small, revise the configuration and repeat detection with a
+new profile. Configuration changes invalidate the saved profile.
 
-    Execution rechecks the saved profile and makes provider requests within its frozen limits.
+#### 3. Run the comparison
+
+Run the reviewed plan only within your authorization.
+
+```bash
+ithrl compare CASE --config comparison.toml --profile PROFILE \
+  --original-workspace ORIGINAL --observation-store STORE --acknowledge-model-execution
+```
+
+Execution rechecks the saved profile and makes provider requests within its frozen limits.
 
 `--max-provider-calls-per-attempt` can set a lower native request cap during detection. It becomes
 part of the saved execution identity. The command admits whole blocks and reserves confirmation
-capacity. Its displayed ceilings are conservative bounds, not token or monetary budgets.
-The four arms may schedule at most 1,000 attempts in total. Large context bindings can require a
-smaller plan to fit the private result snapshot; preparation reports `comparison-evidence-capacity`
-before collecting observations.
+capacity. Its displayed ceilings are conservative bounds, not token or monetary budgets. Calibration
+and confirmation together allow at most 1,000 attempts across both contexts. Large context bindings
+can require a smaller plan to fit the private result snapshot; preparation reports
+`comparison-evidence-capacity` before collecting observations.
 
 ### Stop after calibration
 

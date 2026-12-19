@@ -11,13 +11,19 @@ with atomic no-replace rename support.
 The walkthrough runs without a provider. Native single-removal ablation remains unqualified
 on Codex and Copilot. The [qualification study](research/explanation-qualification.md)
 reports controlled native runs and the limits of ordinary-session evidence.
+Native collection requires separate authorization and `--acknowledge-model-execution`.
+The runner must keep returned actions visible and deny execution.
 
 ## Choose the candidate and removal domain
 
+If you still need to find a candidate, start with [alternative discovery](alternatives.md)
+or [context reduction](reduction.md).
+
 Supply a comparison profile for the same case through `--profile`. Choose one candidate source:
 
-- Use `--selection SELECTION` for a private `ContextSelection` JSON file. The selection can be
-  unconfirmed.
+- Use `--selection SELECTION` for a private `ContextSelection` JSON file, including a
+  [selection saved from an alternatives run](alternatives.md#use-a-selected-alternative-for-ablation).
+  Ablation treats it as unconfirmed.
 - Use `--result RESULT` for a saved deterministic or sampled reduction directory. The report
   records earlier preservation and target or profile compatibility. Earlier observations give
   no credit toward this run.
@@ -34,9 +40,8 @@ removing that record and everything that depends on it.
 - Identical removal sets need only one reconstruction. Different removals that produce the same
   input share a neighbor slot. The plan records each root's slot or reason for exclusion.
 
-Preparation requires one to eight distinct neighbors. It refuses an unchanged neighbor,
-unsupported reconstruction or a family outside that range. Dropping neighbors to fit would
-change the claim.
+Preparation requires **one to eight distinct neighbors**. Each must reconstruct successfully
+and differ from the candidate. Dropping neighbors to fit the limit would change the claim.
 
 Check that the candidate still contains the question you want to test. For example, if a Codex
 rollout includes a later user-role message before a tool result, the later message and the
@@ -51,10 +56,11 @@ which record within a group mattered or whether a smaller context exists elsewhe
 
 ## Prepare a local plan
 
-Use the [bundled case and configuration](comparison.md#try-without-a-provider) to
-[export the example profile](comparison.md#export-the-example-profile). Skip comparison
-collection. If you already exported the profile, reuse the case, empty protected workspace
-and `source-profile.json` in `ithrl-compare-demo/`.
+Preparation freezes the candidate, removal domain, statistical settings and resource ceilings.
+Review the generated profile before calibration; changing any of these inputs requires a new plan.
+
+[Create or reuse the example profile](comparison.md#export-the-example-profile) in
+`ithrl-compare-demo/`.
 
 The fake target matches when both earlier inputs `A` and `C` remain. Save the following selection
 as `ithrl-compare-demo/ablation-selection.json` with mode `0600`. It removes the irrelevant
@@ -84,9 +90,11 @@ ithrl prepare ablate ithrl-compare-demo/case \
   --format json
 ```
 
-The plan has two effective neighbors: remove `A` or remove `C`. The fixed input `G` is excluded.
-Preparation writes `ablation-plan/profile.json` in a new private directory and shows the
-candidate, neighbor count, statistical settings and conservative whole-family budget. It starts no
+This selection has two effective neighbors. One removes `A` and the other removes `C`.
+The fixed input `G` stays in both.
+
+Preparation writes `ablation-plan/profile.json` in a new private directory and shows the candidate,
+neighbor count, statistical settings and conservative budget for the entire run. It starts no
 harness, looks up no authentication, opens no observation store and collects no observations. Its
 status is `structurally-prepared; native-admission-unchecked`.
 
@@ -101,142 +109,143 @@ margin, timeout or provider-budget defaults for ordinary investigations.
 
 ## Calibrate, review and confirm
 
-Choose a fresh private observation store outside the case, plan directory and protected
-workspace. Keep it at the same path for the rest of the run.
+Use a new [private observation store](results.md#budget-a-staged-run) for this run.
 
-1. Calibrate every frozen original/context pair:
+### 1. Calibrate the candidate and its neighbors
 
-    ```bash
-    ithrl ablate calibrate ithrl-compare-demo/ablation-plan \
-      --observation-store ithrl-compare-demo/ablation-observations.sqlite --format json
-    ```
+```bash
+ithrl ablate calibrate ithrl-compare-demo/ablation-plan \
+  --observation-store ithrl-compare-demo/ablation-observations.sqlite --format json
+```
 
-    Every arm needs three eligible observations. Each original arm and the selected candidate
-    need at least two matches. A neighbor may have zero matches. Successful calibration stops
-    at `phase: review` and reports `run_id`. Calibration contributes no final samples.
+Every arm needs three eligible observations. Each original arm and the selected candidate
+need at least two matches. A neighbor may have zero matches. Successful calibration stops
+at `phase: review` and reports `run_id`. Calibration contributes no final samples.
 
-2. Replace `RUN_ID` below with that identifier and inspect the whole family:
+### 2. Review the removal domain
 
-    ```bash
-    ithrl inspect ablate ithrl-compare-demo/case/.runs/RUN_ID --format json
-    ```
+Replace `RUN_ID` with the identifier from the previous step.
 
-    Review the candidate and neighbor identities, every root mapping and exclusion, calibration
-    counts, preservation margin, alpha, final sample targets and conservative charges. In this
-    example the original and selected candidate always match, while both neighbors have three
-    eligible nonmatches. Review changes no candidate, target, neighborhood or setting.
+```bash
+ithrl inspect ablate ithrl-compare-demo/case/.runs/RUN_ID --format json
+```
 
-3. If the run is at `phase: review` and you accept the evidence, start fresh confirmation:
+Review the candidate and neighbor identities, every root mapping and exclusion, calibration
+counts, preservation margin, alpha, final sample targets and conservative charges. In this
+example the original and selected candidate always match, while both neighbors have three
+eligible nonmatches. Review changes no candidate, target, neighborhood or setting.
 
-    ```bash
-    ithrl ablate confirm ithrl-compare-demo/case/.runs/RUN_ID --format json
-    ```
+### 3. Confirm the complete neighborhood
 
-    Confirmation uses the complete frozen family; each comparison gets its own fresh original
-    observations. The example uses 18 calibration and 60 confirmation
-    observations, for 78 attempts with zero provider calls and no executed actions. It completes
-    with `status: minimality-confirmed` and `confirmed: true`.
+At `phase: review`, proceed only if you accept the calibration evidence.
 
-4. Inspect the published private snapshot:
+```bash
+ithrl ablate confirm ithrl-compare-demo/case/.runs/RUN_ID --format json
+```
 
-    ```bash
-    ithrl inspect ablate ithrl-compare-demo/case/results/RUN_ID.json --format json
-    ```
+Each comparison uses fresh observations of the original. With the two neighbors in this example,
+ithrl collects 18 calibration and 60 confirmation observations. All 78 attempts run locally
+with zero provider calls and no executed actions. Expect `status: minimality-confirmed` and
+`confirmed: true`.
 
-    Inspection needs neither a harness nor the observation database. The report uses root digests
-    and fixed neighbor slots instead of private context IDs. Raw IDs, execution settings, source
-    paths and observations remain in the private profile and snapshot.
+### 4. Inspect the results
 
-    Canonical run and result paths use their containing source case to validate the complete
-    removal domain. When inspecting a copied snapshot elsewhere, supply that case explicitly:
+```bash
+ithrl inspect ablate ithrl-compare-demo/case/results/RUN_ID.json --format json
+```
 
-    ```bash
-    ithrl inspect ablate COPIED_RESULT.json --case CASE --format json
-    ```
+Inspection needs neither a harness nor the observation database. The report uses root digests
+and fixed neighbor slots instead of private context IDs. Raw IDs, execution settings, source
+paths and observations remain in the private profile and snapshot.
 
-    Keep the build that produced the snapshot. Inspection rebuilds the neighborhood from the
-    source case. If an upgrade changes which records must stay fixed or which tool calls form
-    a group, the new build can reject an intact snapshot. Use the original build to verify it.
+Canonical run and result paths use their containing source case to validate the complete
+removal domain. When inspecting a copied snapshot elsewhere, supply that case explicitly:
 
-Native calibration, confirmation and active resume require `--acknowledge-model-execution` within
-separately approved limits. A saved profile or preparation command grants no execution authority.
-Returned actions remain observations and must be denied.
+```bash
+ithrl inspect ablate COPIED_RESULT.json --case CASE --format json
+```
+
+Keep the build that produced the snapshot. Inspection rebuilds the neighborhood from the
+source case. If an upgrade changes which records must stay fixed or which tool calls form
+a group, the new build can reject an intact snapshot. Use the original build to verify it.
 
 ## Configure the investigation and budget
 
-Statistical settings and resource ceilings have no implicit values. Use explicit options as above,
-or put reusable values in a private mode-`0600` TOML file and pass `--settings SETTINGS`. Its
-top-level keys are `margin`, `alpha`, `original_samples`, `candidate_samples`, `neighbor_samples`,
-`seed` and `freshness_seconds`; the `[limits]` table contains `max_provider_calls`,
-`max_wall_time_seconds` and optional `inter_attempt_delay_seconds`. Explicit options override TOML
-values. The attempt timeout comes from the recorded execution plan. Pacing defaults to zero and
-applies globally across children; future pauses count toward time admission and freshness.
+Set the statistics and limits explicitly. To reuse the walkthrough settings, save the following
+TOML in a private file with mode `0600` and pass `--settings SETTINGS`. Explicit options override
+the corresponding TOML values. The attempt timeout comes from the saved execution plan.
 
-For `k` distinct neighbors, the complete family reserves:
+```toml
+margin = 0.35
+alpha = 0.05
+original_samples = 10
+candidate_samples = 10
+neighbor_samples = 10
+seed = 1
+freshness_seconds = 3600
 
-```text
-6 * (k + 1) calibration attempts
-+ original_samples + candidate_samples
-+ k * (original_samples + neighbor_samples) final attempts
+[limits]
+max_provider_calls = 0
+max_wall_time_seconds = 1000
+inter_attempt_delay_seconds = 0
 ```
 
-Provider calls use the recorded per-attempt ceiling; runner time includes the cleanup allowance.
-The wall budget covers the whole family, including time waiting for calibration review. All final
-observations share one confirmation opening time and freshness deadline. Preparation refuses
-insufficient calls, elapsed time, freshness, evidence capacity or mathematically unattainable
-sample/margin settings. Attainability is not a power guarantee; consult the
+With `k` distinct neighbors, the run needs one comparison for the candidate and one for each
+neighbor. Reserve six calibration attempts per comparison, then add the confirmation samples.
+
+```text
+calibration  = 6 * (k + 1)
+confirmation = original_samples + candidate_samples + k * (original_samples + neighbor_samples)
+```
+
+Preparation checks the [shared limits](results.md#budget-a-staged-run) and the space available for
+the result snapshot. It rejects settings that cannot establish minimality even if the candidate and
+original always match and every neighbor always misses. A feasible test can still have low power.
+See the
 [design and cost study](research/single-removal-minimality.md#complete-phase-costs-and-ordinary-usefulness)
 before choosing a native budget.
 
-## Interpret the conjunction
+## Interpret the minimality claim
 
-The preservation child compares candidate `C` with fresh original `O0`. Every neighbor `Nj` is
-compared with a separate fresh original `Oj`. Let `L` and `U` be one-sided exact Clopper–Pearson
-endpoints, each with tail error `alpha/2`. The complete claim passes only when:
+Compare candidate `C` with a fresh sample from the full original `O0`. Compare each neighbor `Nj`
+with a separate fresh sample from the original `Oj`. Let `L` and `U` be one-sided exact
+Clopper–Pearson endpoints, each with tail error `alpha/2`. The complete claim passes only when:
 
 - Candidate preservation: `L(C) - U(O0) >= -margin`.
 - Every neighbor's non-preservation: `U(Nj) - L(Oj) < -margin`.
 
-The weak preservation inequality and strict neighbor inequality are intentional. The
-intersection–union rule controls a false complete minimality claim at the declared alpha; displayed
-component bounds are marginal diagnostics, not a simultaneous confidence region or standalone
-confirmed findings. The method assumes independent stationary valid Bernoulli attempts under the
-frozen target and profile. Fresh originals and elapsed-time limits do not establish stationarity.
+Equality at the margin counts as preservation. Every neighbor must fall strictly below it.
+Requiring all comparisons to pass controls the risk of falsely claiming minimality at the
+declared alpha. This intersection–union test gives one conclusion for the whole neighborhood.
+The individual bounds explain that conclusion. They do not form a simultaneous confidence
+region or establish separate findings.
 
-Only a complete, archived, eligible family within its clocks can release bounds and gates.
-`confirmed: null` means inference is unavailable. A complete family with any failed numerical gate
-has `confirmed: false` and remains `unresolved`; it does not establish that a neighbor preserves or
-that the candidate is nonminimal. Operational errors stay outside behavioral denominators and keep
-their conservative charges. No replacement attempts are reserved.
+The method assumes independent, stationary valid Bernoulli attempts under the fixed target
+and profile. Fresh observations of the original and a short confirmation window cannot
+guarantee stationarity.
 
-The workflow evaluates its frozen executable target. The separate
-[semantic ablation study](measurements.md#retained-context-semantic-ablation) judged saved answers
-with a research-side procedure; it adds no production semantic target and supplies no minimality
-samples. Match the target to the debugging question before collecting evidence.
+The report shows bounds only after every comparison finishes within its deadline and all
+required observations are saved and pass validation. Until then, `confirmed` is `null`.
+If the evidence is complete but any inequality fails, the result is `unresolved` with
+`confirmed: false`. This alone cannot establish that a neighbor preserves the behavior or
+that the candidate is nonminimal.
 
-## Resume and keep evidence private
+Operational errors count against the budget and stay out of the match rates. The run reserves
+no replacement attempts.
 
-Continue an interrupted phase through its canonical run directory:
+The conclusion applies to the target you chose. A context that preserves a phrase can still lose
+essential advice. The [semantic ablation study](measurements.md#retained-context-semantic-ablation)
+used a separate research assessment of saved answers. That assessment is unavailable as a CLI target
+and supplies no observations for this test.
+
+## Resume an interrupted run
+
+[Check the phase and saved files](results.md#continue-a-staged-run) before resuming.
 
 ```bash
 ithrl ablate resume ithrl-compare-demo/case/.runs/RUN_ID --format json
 ```
 
-Resume preserves the candidate, complete neighborhood, source, target, profile, budgets and clocks.
-At `review`, resume reports existing evidence without native setup or store recovery; only
-`confirm` opens final collection. An unresolved
-dispatch blocks new work instead of being redispatched. Completed confirmation is never repeated.
-Changed source, execution or implementation identities require a new experiment with the old
-evidence and charges retained. Never prune a failed neighbor, substitute a candidate or append
-samples to obtain a passing conjunction.
-
-Keep the canonical run, recorded database and any interrupted SQLite rollback journal. Active
-continuation validates the bound database before recovery; it cannot initialize an empty store or
-supply missing observations. Completed and stopped runs, dry runs and inspection do not recover
-the database. A hot store without a bound run cannot be recovered by this workflow: preserve its
-database and journal, then use a new private store for a separately authorized new experiment.
-
-If evidence is saved but interpretation fails, the command returns durable charges when they can
-be resolved; otherwise accounting stays explicitly unknown. A reporting error is not proof that no
-provider request occurred. The private snapshot supports offline inspection but cannot replace
-canonical state or grant execution authority. Share reviewed summaries rather than raw evidence.
+Keep the complete removal domain. Never drop a failed neighbor, substitute a candidate or
+append samples to obtain a passing result. Keep the original build and source case so
+[offline inspection](results.md#inspect-single-removal-ablations) can verify the neighborhood.

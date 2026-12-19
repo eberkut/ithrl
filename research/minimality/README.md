@@ -1,11 +1,12 @@
 # Provider-free single-removal minimality study
 
-Reproduce the claim, constructed counterexamples, independent numerical checks and complete-phase
-power/cost proposal for [#63](https://github.com/eberkut/ithrl/issues/63). The
-[design](../../docs/research/single-removal-minimality.md) defines the interpretation, source
-domain, reporting limits and implementation contract for #101. The production
-[ablation workflow](../../docs/ablation.md) uses that contract. This checkout-only research
-package makes no native, probe or provider requests and supplies no native qualification credit.
+Reproduce the [single-removal minimality study](../../docs/research/single-removal-minimality.md).
+The checks cover constructed counterexamples, independent numerical calculations and power
+and cost estimates for complete investigations. This checkout-only study starts no native
+harness and makes no provider requests.
+
+For the CLI workflow, see [single-removal ablation](../../docs/ablation.md). The
+[qualification study](../../docs/research/explanation-qualification.md) reports the native evidence.
 
 ## Reproduce
 

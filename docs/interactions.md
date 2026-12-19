@@ -1,8 +1,10 @@
 # Test a declared context interaction
 
-`ithrl interaction` tests whether two declared context components interact on the probability scale
-for a fixed behavior. It compares four contexts from one immutable case and reports a prespecified
-directional bound. It does not search for components or identify a historical cause.
+Use `ithrl interaction` to test whether the effect of one context component depends on the
+presence of another. Choose both components in advance. The test compares match probabilities
+across four contexts from one immutable case. It cannot identify a historical cause.
+
+For a single declared change, use [context comparison](comparison.md).
 
 Install `ithrl[interaction]` or `ithrl[all]`. Preparation and result publication require Linux
 with atomic no-replace rename support.
@@ -10,11 +12,17 @@ with atomic no-replace rename support.
 The walkthrough runs without a provider. Native interaction testing remains unqualified
 on Codex and Copilot. The [qualification study](research/explanation-qualification.md)
 reports controlled native runs and the limits of ordinary-session evidence.
+Native collection requires separate authorization and `--acknowledge-model-execution`.
+The runner must keep returned actions visible and deny execution.
 
 ## Declare the four contexts
 
-Choose complete whole-record groups `A` and `B`, plus a common background `G`. Coordinates indicate
-which components remain:
+Choose two complete groups of records `A` and `B` and a common background `G`. Fix both
+components, the direction and the threshold before calibration. Choosing them after seeing
+the final results invalidates the confirmation claim.
+
+Read each cell label from left to right. The first digit represents A and the second represents B.
+A value of `1` means the component is present.
 
 | Cell | Retained context |
 | --- | --- |
@@ -34,21 +42,19 @@ For example, if removing either component also removes a third record, four dist
 do not establish the declared two-component design. Do not silently include that record or
 reinterpret the result as an interaction between different removal operations.
 
-Every cell keeps the same target, triggering input, source evidence, execution projection, policy,
-model and attempt limits. Optional common omissions and one supported paragraph-removal edit stay
-fixed in every cell. Each edited record must survive all four contexts. Protected, frozen or fixed
-input cannot become a component. Runtime admission also requires four distinct reconstructed inputs;
-structural preparation alone does not establish native delivery.
+All four contexts use the same source, triggering input, target, model, execution settings, policy
+and attempt limits. Optional common omissions and one supported paragraph-removal edit stay fixed in
+every cell. Each edited record must survive all four contexts. Protected, frozen or fixed input
+cannot become a component. Before execution, the runner must reconstruct four distinct inputs.
+Preparation alone cannot verify what the native harness will receive.
 
 ## Prepare a local plan
 
-Use the [bundled case and configuration](comparison.md#try-without-a-provider) to
-[export the example profile](comparison.md#export-the-example-profile). Skip comparison
-collection. If you already exported the profile, reuse the case, empty protected workspace
-and `source-profile.json` in `ithrl-compare-demo/`.
+[Create or reuse the example profile](comparison.md#export-the-example-profile) in
+`ithrl-compare-demo/`.
 
-The bundled fake runner matches when both earlier inputs `A` and `C` remain. Declare those records
-as components A and B:
+The bundled runner matches only when inputs `A` and `C` both remain. Use input `A` as
+`--component-a` and input `C` as `--component-b`. The target should match in cell `11` only.
 
 ```bash
 ithrl prepare interaction ithrl-compare-demo/case \
@@ -61,9 +67,10 @@ ithrl prepare interaction ithrl-compare-demo/case \
 ```
 
 Preparation writes `interaction-plan/profile.json` in a new private directory. Its report shows
-component sizes, four cell identities and counts, statistical settings and conservative whole-family
-costs. Preparation starts no harness, looks up no authentication, opens no observation store and
-collects no observations. Its status is `structurally-prepared; native-admission-unchecked`.
+component sizes, identities and record counts for all four cells, statistical settings and
+conservative costs for the run. Preparation starts no harness, looks up no authentication, opens no
+observation store and collects no observations. Its status is
+`structurally-prepared; native-admission-unchecked`.
 
 Check the saved facts and limits without creating a run:
 
@@ -76,70 +83,67 @@ provider-budget defaults for ordinary investigations.
 
 ## Calibrate, review and confirm
 
-Choose a fresh private observation store outside the case, plan directory and protected
-workspace. Keep it at the same path for the rest of the run.
+Use a new [private observation store](results.md#budget-a-staged-run) for this run.
 
-1. Calibrate all four frozen cells:
+### 1. Calibrate the four cells
 
-    ```bash
-    ithrl interaction calibrate ithrl-compare-demo/interaction-plan \
-      --observation-store ithrl-compare-demo/interaction-observations.sqlite --format json
-    ```
+```bash
+ithrl interaction calibrate ithrl-compare-demo/interaction-plan \
+  --observation-store ithrl-compare-demo/interaction-observations.sqlite --format json
+```
 
-    Calibration needs three eligible observations per cell. A cell can have zero matches,
-    and the rates can appear in any order. Successful calibration stops at `phase: review`
-    and reports `run_id`. Calibration contributes no final samples.
+Calibration needs three eligible observations per cell. A cell can have zero matches,
+and the rates can appear in any order. Successful calibration stops at `phase: review`
+and reports `run_id`. Calibration contributes no final samples.
 
-2. Replace `RUN_ID` below with that identifier and inspect the saved evidence:
+### 2. Review the four cells
 
-    ```bash
-    ithrl inspect interaction ithrl-compare-demo/case/.runs/RUN_ID --format json
-    ```
+Replace `RUN_ID` with the identifier from the previous step.
 
-    Review all four cell identities, retained and removed counts, calibration outcomes, frozen
-    direction and threshold, budgets and conservative charges. In this example only `11` matches;
-    the other three cells each have three valid nonmatches. Review does not change the declared
-    components, predicate, statistical settings or sample targets.
+```bash
+ithrl inspect interaction ithrl-compare-demo/case/.runs/RUN_ID --format json
+```
 
-3. If the run is at `phase: review` and you accept the evidence, start fresh confirmation:
+Review all four cell identities, retained and removed counts, calibration outcomes, frozen
+direction and threshold, budgets and conservative charges. In this example only `11` matches;
+the other three cells each have three valid nonmatches. Review does not change the declared
+components, predicate, statistical settings or sample targets.
 
-    ```bash
-    ithrl interaction confirm ithrl-compare-demo/case/.runs/RUN_ID --format json
-    ```
+### 3. Confirm the interaction
 
-    All final plans commit before the first final dispatch. Each cell receives exactly twenty
-    fresh eligible observations; no calibration or historical observation is reused. The fake
-    example completes with `estimate: 1.0`, `confirmed: true`, zero provider calls and no executed
-    actions. Inspect the bound as well as the estimate.
+At `phase: review`, proceed only if you accept the calibration evidence.
 
-4. Inspect one cell or the complete private snapshot:
+```bash
+ithrl interaction confirm ithrl-compare-demo/case/.runs/RUN_ID --format json
+```
 
-    ```bash
-    ithrl inspect interaction ithrl-compare-demo/case/.runs/RUN_ID --cell 10 --format json
-    ithrl inspect interaction ithrl-compare-demo/case/results/RUN_ID.json --format json
-    ```
+Before collecting confirmation samples, ithrl saves the sampling plan for all four contexts.
+The example collects 20 fresh observations per cell and reuses no earlier observations.
+Expect `estimate: 1.0`, `confirmed: true`, zero provider calls and no executed actions.
+Check the bound as well as the estimate.
 
-    Cell views use fixed labels `11`, `10`, `01` and `00`. Inspection reads the published snapshot
-    without a harness or observation database. Filtering a view does not change the family verdict.
-    The report keeps the common-omission count and background edit type in every cell view, without
-    exposing source text or context IDs. Native materialization digests are marked
-    `recorded-unverified`: offline source validation checks the declared selections but does not
-    reconstruct the native inputs. Case-assisted validation can re-derive exact-request digests.
+### 4. Inspect the results
 
-Native calibration, confirmation and active resume require `--acknowledge-model-execution` within
-separately approved limits. A saved profile or a preparation command grants no execution authority.
-Returned actions are observed and denied.
+```bash
+ithrl inspect interaction ithrl-compare-demo/case/.runs/RUN_ID --cell 10 --format json
+ithrl inspect interaction ithrl-compare-demo/case/results/RUN_ID.json --format json
+```
+
+Use `--cell` to focus on one context. The verdict still covers all four cells. Each view shows
+the common omission count and background edit type without exposing source text or context IDs.
+
+`ithrl inspect interaction` reads the saved snapshot alone. The digest status is `recorded`
+for exact requests and `recorded-unverified` for native inputs. The command does not reopen
+the source case or reconstruct inputs to verify either digest.
 
 ## Configure the investigation and budget
 
-Prefer a private comparison profile through `--profile`. Alternatively, pass
-`--preflight RECEIPT --experiment EXPERIMENT` only when the exact resolved experiment associated
-with the receipt was already saved. The
-[receipt requirements](comparison.md#prepare-a-declared-removal) also apply here. Neither source
-supplies historical sample credit.
+Use `--profile` with a saved comparison profile. If you use a
+[preflight receipt](comparison.md#choose-the-execution-input), supply both `--preflight` and
+the exact resolved `--experiment` file, even when it matches the case default.
 
-Statistics and resource ceilings have no implicit values. Pass explicit options as above, or use
-`--settings SETTINGS` with a mode-`0600` private TOML file:
+Set the statistics and limits explicitly. To reuse the walkthrough settings, save the following
+TOML in a private file with mode `0600` and pass `--settings SETTINGS`.
 
 ```toml
 component_a_context_ids = ["ctx-4c4e9663bfd5daae"]
@@ -157,21 +161,17 @@ max_wall_time_seconds = 10000
 inter_attempt_delay_seconds = 0
 ```
 
-Explicit options override corresponding TOML values. `samples` is the same fixed final target in
-each cell. The attempt timeout comes from the recorded execution plan and cannot change through
-these settings. `--inter-attempt-delay` defaults to zero and applies globally across all cells;
-future pauses count toward time admission and freshness.
+Explicit options override the corresponding TOML values. `samples` sets the same confirmation
+count for every cell. The attempt timeout comes from the saved execution plan.
 
-With `n` final observations per cell, the complete plan reserves `12 + 4*n` attempts: twelve for
-calibration and `n` for each of four final cells. Forty per cell therefore reserves 172 attempts.
-Provider calls use the recorded per-attempt ceiling; runner time includes the cleanup allowance. The
-wall budget covers the whole family, including time spent waiting for calibration review. All final
-observations share one confirmation opening time and freshness deadline, at most 24 hours.
-Resume never renews the wall allowance or freshness window.
+With `n` confirmation observations per cell, reserve `12 + 4*n` attempts. The example uses
+12 for calibration and 80 for confirmation, for a total of 92. The
+[shared limits](results.md#budget-a-staged-run) cover review time, pacing and the confirmation
+window for all four cells.
 
-Preparation refuses mathematically unattainable sample/threshold settings, insufficient call or
-time ceilings, insufficient whole-family freshness and excessive private-evidence capacity.
-Attainability does not establish useful power. The
+Preparation checks that the sample count can establish the threshold in the best case.
+It also checks the call and time limits, freshness window and space required in the result
+snapshot. A feasible test can still have low power. The
 [sensitivity study](research/alternatives-and-interactions.md#interaction-sensitivity) shows how
 power depends on all four rates: a small declared threshold does not make moderate interactions
 easy to confirm. Choose settings before calibration and retain unsuccessful outcomes.
@@ -216,59 +216,36 @@ tail error `alpha/4`:
 - Positive: confirm only when `L11 + L00 - U10 - U01 > theta`.
 - Negative: confirm only when `L10 + L01 - U11 - U00 > theta`.
 
-The reported `directional_lower_bound` bounds `J` for a positive claim and `-J` for a negative
-claim; `estimate` always reports `J`. The family allocation controls a false declared directional
-claim under independent, stationary valid Bernoulli attempts within each cell. Freshness and fixed
-collection order do not establish those assumptions. Final observations must also be independent of
-data used to choose the components. Do not choose the sign or threshold from final outcomes.
+The estimate always reports `J`. Compare `directional_lower_bound` with the threshold.
+For a positive claim it bounds `J`. For a negative claim it bounds `-J`.
 
-Every cell must have complete, archived, eligible confirmation before any interaction estimate,
-bound or verdict is released. `confirmed: null` means that family inference is unavailable.
-`confirmed: false` with a bound means the declared direction was not established; neither result
-establishes no interaction or the opposite direction. Operational errors stay outside behavioral
-denominators and retain their conservative charges. There are no spare attempts or automatic
-failure replacements. Known reported-model mismatches receive no sample credit.
+Splitting alpha across the four cells controls the risk of falsely confirming the declared
+direction. This assumes independent, stationary valid Bernoulli attempts within each cell.
+Confirmation observations must also be independent of the data used to choose the components.
+A short collection window and a fixed sampling order cannot guarantee those conditions.
 
-A significant bundle effect with nonsignificant singleton effects is not an interaction test. Even a
-confirmed `J` does not identify a historical cause, individual necessity, a minimal context or a
-logical AND/OR mechanism. Use all four cell rates and the original debugging question when
-interpreting a retention decision. The
-[accepted method](research/alternatives-and-interactions.md#probability-scale-estimand) contains
-independent counterexamples and the statistical rationale.
+The report shows an estimate and bound only after all four cells have complete, saved,
+eligible confirmation observations. If `confirmed` is `null`, the result is unavailable.
+If it is `false`, the bound did not establish the declared effect. Both outcomes leave the
+opposite direction and the possibility of no interaction open.
 
-## Resume and keep evidence private
+Operational errors count against the budget and stay out of the match rates. The run reserves
+no replacements. An observation from a known mismatched model cannot count toward the sample.
 
-Continue an interrupted phase through its canonical run directory:
+A significant combined effect with nonsignificant individual effects cannot establish an
+interaction. Even a confirmed interaction cannot identify a historical cause, individual
+necessity, a minimal context or a logical AND/OR mechanism. Consider all four match rates
+when deciding what to keep. The
+[research study](research/alternatives-and-interactions.md#probability-scale-estimand)
+explains the method with counterexamples.
+
+## Resume an interrupted run
+
+[Check the phase and saved files](results.md#continue-a-staged-run) before resuming.
 
 ```bash
 ithrl interaction resume ithrl-compare-demo/case/.runs/RUN_ID --format json
 ```
 
-Resume preserves the frozen components, background, settings, store and clocks. At `review`, it
-leaves confirmation unopened; only `confirm` opens that gate. An unresolved dispatch blocks new
-work instead of being redispatched. Completed confirmation is never repeated. Changed source,
-execution or implementation identities require a new experiment, with the old evidence and
-charges retained. The implementation identity includes measurement normalization and target
-evaluation, so continuation cannot combine observations scored by different implementations.
-
-If execution evidence is saved but result interpretation fails, the command returns the run ID
-and durable charges when they can be resolved. Otherwise accounting is explicitly unknown. Inspect
-the private run before attempting further execution; a reporting failure does not establish that
-no provider request occurred.
-
-Keep the same private database file and any
-[interrupted SQLite rollback journal](https://sqlite.org/lockingv3.html#hot_journals).
-Active continuation verifies the recorded database identity and private layout before recovery; it
-cannot initialize an empty database or supply missing observation evidence. Native continuation
-still requires acknowledgment. Completed and stopped runs, preparation, dry run and inspection
-perform no database recovery.
-
-A hot store without a bound interaction run cannot be recovered by this workflow. Preserve the
-database and journal; do not delete the journal or edit saved identities. Start calibration with
-a new private store outside protected inputs. This is a new experiment and imports no sample credit
-or combined error guarantee from the interrupted run.
-
-Keep the complete canonical run directory and recorded store for continuation.
-`CASE/results/RUN_ID.json` is the private snapshot for offline inspection; it does not replace
-the run state or store. Profiles and snapshots contain source paths, execution settings and edit
-descriptors. Keep them private and share reviewed summaries rather than raw evidence.
+The components, background, direction and threshold stay fixed. If the implementation changes
+how observations are normalized or the target is evaluated, use the build that created the run.

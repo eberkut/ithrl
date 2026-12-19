@@ -1,10 +1,12 @@
 # Context fuzzing
 
-`ithrl fuzz` searches for text appends that decrease the target's match rate, then uses fresh
-observations to confirm at most one selected change. Install `ithrl[fuzz]` to use it. Native Codex
-and Copilot fuzzing supports final-response targets and appends only to eligible prior-user text,
-preserving the triggering input. See [measurements](measurements.md#native-context-fuzzing) for
-completed synthetic campaigns and limits.
+Use `ithrl fuzz` to find text that makes a target behavior less likely when appended to a
+prior user message. The search leaves the triggering input unchanged. Fresh observations can
+confirm at most one change per campaign.
+
+Install `ithrl[fuzz]` or `ithrl[all]`. Native Codex and Copilot fuzzing supports final-response
+targets. See the [synthetic campaigns](measurements.md#native-context-fuzzing) for measured
+results and limits.
 
 ## Try locally
 
@@ -148,40 +150,42 @@ uv run ithrl extract examples/fuzz/copilot.jsonl --harness copilot \
 
 The case retains captured routing and model evidence; there is no model override.
 
-1. Detect structural capabilities without provider requests:
+### 1. Detect capabilities
 
-    ```bash
-    uv run ithrl fuzz "$FUZZ_RUN/case" --config "$FUZZ_RUN/campaign.toml" \
-      --detect --profile "$FUZZ_RUN/profile.json" \
-      --original-workspace "$FUZZ_RUN/original" --format json
-    ```
+```bash
+uv run ithrl fuzz "$FUZZ_RUN/case" --config "$FUZZ_RUN/campaign.toml" \
+  --detect --profile "$FUZZ_RUN/profile.json" \
+  --original-workspace "$FUZZ_RUN/original" --format json
+```
 
-    Detection uses bounded, network-denied local harness probes. Inspect the detected append-text
-    support, reconstruction deviations and effective safety policy.
+Detection uses bounded, network-denied local harness probes. Inspect the detected append-text
+support, reconstruction deviations and effective safety policy.
 
-2. Review the complete plan without starting a harness:
+### 2. Review the plan
 
-    ```bash
-    uv run ithrl fuzz "$FUZZ_RUN/case" --config "$FUZZ_RUN/campaign.toml" \
-      --profile "$FUZZ_RUN/profile.json" --original-workspace "$FUZZ_RUN/original" \
-      --observation-store "$FUZZ_RUN/observations.sqlite" --dry-run --format json
-    ```
+```bash
+uv run ithrl fuzz "$FUZZ_RUN/case" --config "$FUZZ_RUN/campaign.toml" \
+  --profile "$FUZZ_RUN/profile.json" --original-workspace "$FUZZ_RUN/original" \
+  --observation-store "$FUZZ_RUN/observations.sqlite" --dry-run --format json
+```
 
-    Check the provider, model, destination, isolation, action-denial policy and complete budget.
-    The profile binds the case, configuration, original workspace and per-attempt cap. Changing
-    them requires a new profile and run. Neither native profile enforces a hard input-token cap.
+Check the provider, model, destination, isolation, action-denial policy and complete budget.
+The profile binds the case, configuration, original workspace and per-attempt cap. Changing
+them requires a new profile and run. Neither native profile enforces a hard input-token cap.
 
-3. Authorize execution of the reviewed plan:
+### 3. Run the campaign
 
-    ```bash
-    uv run ithrl fuzz "$FUZZ_RUN/case" --config "$FUZZ_RUN/campaign.toml" \
-      --profile "$FUZZ_RUN/profile.json" --original-workspace "$FUZZ_RUN/original" \
-      --observation-store "$FUZZ_RUN/observations.sqlite" \
-      --acknowledge-model-execution --format json
-    ```
+Run the reviewed plan only within your authorization.
 
-    Save the reported run/result path. A completed campaign may confirm a change, remain
-    inconclusive or find no candidate; use [fuzz results](results.md#fuzz-results) to interpret it.
+```bash
+uv run ithrl fuzz "$FUZZ_RUN/case" --config "$FUZZ_RUN/campaign.toml" \
+  --profile "$FUZZ_RUN/profile.json" --original-workspace "$FUZZ_RUN/original" \
+  --observation-store "$FUZZ_RUN/observations.sqlite" \
+  --acknowledge-model-execution --format json
+```
+
+Save the reported run/result path. A completed campaign may confirm a change, remain
+inconclusive or find no candidate; use [fuzz results](results.md#fuzz-results) to interpret it.
 
 The same procedure accepts an eligible final-response case extracted from your own saved session.
 Pass that session's original workspace instead of the empty example workspace, and keep its case and

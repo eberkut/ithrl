@@ -1,26 +1,25 @@
 # Results and privacy
 
-For reduction and fuzzing, open `summary.json` in the printed result directory. Read the phase
-outcomes, actual edits and usage together: a confirmed behavioral result can have incomplete search
-coverage or retain the entire original context. For `compare`, inspect the reported `result_path`
-as described under [context comparison](#inspect-a-context-comparison). For alternative, interaction
-and ablation results, use the [family inspection links](#saved-files) below.
-
-This page explains saved evidence, statistical claims, accounting and private inspection. For
-execution procedures, use [reduction](reduction.md), [fuzzing](fuzzing.md),
-[comparison](comparison.md), [alternative contexts](alternatives.md),
-[declared interactions](interactions.md) or [single-removal ablation](ablation.md). All `inspect`
-commands below read evidence without provider calls.
+Read the outcome, coverage and cost together. A confirmed reduction can retain the entire
+original context or leave part of the search unfinished. All `inspect` commands on this page
+read saved evidence without provider calls.
 
 ## Saved files
 
-Reduction results contain the files below. Fuzzing and comparison use the workflow-specific files
-described in their sections. Alternative, interaction and ablation families publish private
-`CASE/results/RUN_ID.json` snapshots. Read them with
-[alternative inspection](#inspect-alternative-contexts),
-[interaction inspection](interactions.md#calibrate-review-and-confirm) or
-[ablation inspection](#inspect-single-removal-ablations). Their canonical parent and child run state
-remains necessary for continuation; use the corresponding workflow guide to resume a family.
+| Workflow | Where to start | What to check |
+| --- | --- | --- |
+| [Reduction](reduction.md) | `summary.json` in the printed result directory | [Deterministic](#deterministic-results) or [sampled](#sampled-results) confirmation and [retained context](#inspect-retained-context) |
+| [Fuzzing](fuzzing.md) | `summary.json` in the printed result directory | [Selected change and fresh confirmation](#fuzz-results) |
+| [Comparison](comparison.md) | The reported `result_path` | [Both contexts, direction and effect bound](#inspect-a-context-comparison) |
+| [Alternatives](alternatives.md) | `ithrl inspect alternatives RUN` | [Selected members and preservation bounds](#inspect-alternative-contexts) |
+| [Interaction](interactions.md) | `ithrl inspect interaction RUN` | [All four cells and the directional bound](#inspect-a-declared-interaction) |
+| [Ablation](ablation.md) | `ithrl inspect ablate RUN` | [The candidate and complete removal domain](#inspect-single-removal-ablations) |
+
+For the last three workflows, `RUN` can be the canonical `CASE/.runs/RUN_ID` directory or the
+private `CASE/results/RUN_ID.json` snapshot. Only the [run directory](#continue-a-staged-run)
+supports continuation.
+
+Reduction results contain the following files. Fuzzing and comparison have their own formats.
 
 | File | Contents |
 | --- | --- |
@@ -35,6 +34,46 @@ remains necessary for continuation; use the corresponding workflow guide to resu
 Other files record the experiment, execution plan and provenance. Native reconstruction may have
 no `request.json`; inspect retained nodes with their source case and recorded reconstruction method.
 Preserve JSON and SQLite state unchanged for validation and resume.
+
+### Budget a staged run
+
+For alternatives, interaction and ablation, set limits for the entire run. Include every cell
+in an interaction. For alternatives and ablation, budget for fresh observations of the original
+in each comparison.
+
+| Limit | What counts |
+| --- | --- |
+| Provider calls | Each attempt reserves the per-attempt limit from the saved profile or receipt. |
+| Wall-time limit | Allow for all attempts, cleanup, pauses and time spent reviewing calibration. |
+| Confirmation window | All confirmation observations must finish within one window of at most 24 hours, starting when confirmation opens. |
+
+`--inter-attempt-delay` sets the pause in seconds between attempts across the run. It defaults
+to zero. Include pauses during confirmation in both time limits. Neither limit resets on resume.
+
+Use a new private observation store outside the case, plan directory and protected workspace.
+Keep it at the same path throughout the run.
+
+### Continue a staged run
+
+For alternatives, interaction and ablation, inspect the run's `phase` and charges first.
+Keep the entire `CASE/.runs/RUN_ID` directory and the original private observation store at
+their recorded paths. Keep any SQLite rollback journal with the database.
+
+| Phase | Next action |
+| --- | --- |
+| Interrupted during initial calibration, discovery, calibration or confirmation | Use the workflow's `resume` command with the run directory. |
+| `review` | Check calibration and the selected contexts. Only `confirm` starts fresh confirmation. |
+| `stopped` | Inspect the reason and preserve the evidence. The run is closed. |
+| `complete` | Read the conclusion. Completion alone does not mean the test passed. |
+
+Resuming preserves the [original limits](#budget-a-staged-run) and never repeats an unresolved
+dispatch or completed confirmation. Active native continuation requires separate authorization
+and `--acknowledge-model-execution`.
+
+Keep profiles and snapshots private. They can contain source paths, execution settings, edit
+details and observations. Share only reviewed summaries. If state is missing or continuation
+fails, follow the [recovery guidance](troubleshooting.md#alternatives-interaction-and-ablation-runs)
+before starting another run.
 
 ## Inspect recorded compaction
 
@@ -400,22 +439,41 @@ does not establish the unconditional match probability or execution reliability.
 
 Use `ithrl inspect alternatives RUN --format json` for a canonical alternative run directory,
 or pass its private `CASE/results/RUN_ID.json` snapshot. `--member 1` and `--member 2` select fixed
-member slots; they do not select a new candidate. Inspection needs no observation database or
-harness. Native alternatives remain unqualified; the
+members for display. Inspection reads the snapshot alone, without the case, observation
+database or harness. Native alternatives remain unqualified; the
 [alternative guide](alternatives.md) provides the provider-free workflow and preservation method.
 
-The report shows discovery and member counts, phase, conservative charges and recomputed
-preservation bounds. At `review`, selected contexts have calibration evidence but no final
-preservation claim. No member confirms until the complete selected family has archived, eligible
-fresh confirmation and passing postselection calibration. `confirmed: false` with a bound is
-unresolved preservation; `confirmed: null` means the family conclusion is unavailable. Neither
-establishes a behavioral loss or licenses combining the members' removals.
+At `review`, check the calibration results and charges. The report shows counts, so
+[check each private selection](alternatives.md#check-a-private-selection) against the original
+task. Each selected context must pass calibration and finish fresh confirmation with eligible,
+archived observations before the report shows any preservation bounds.
 
-The parent snapshot contains private execution settings, source paths, edit descriptors and
-resolved observations. Keep it private even though the normal report omits that content.
-The canonical parent and child state remain necessary for
-[resume](alternatives.md#resume-and-retain-private-evidence); a copied result grants no execution
-authority.
+| Member `status` | `confirmed` | Interpretation |
+| --- | --- | --- |
+| `confirmed` | `true` | The member met the preservation criterion. |
+| `unresolved` | `false` | The bound did not establish preservation. |
+| `partial` | `null` | The member has recorded sampling blocks, but the complete set of comparisons cannot yet support a conclusion. |
+| `unresolved` | `null` | The member has no recorded sampling blocks. |
+
+A failed test does not establish a behavioral loss. Even two confirmed members provide no
+evidence that combining their removals would preserve the behavior. To test further removals
+from one member, [save its selection](alternatives.md#use-a-selected-alternative-for-ablation).
+
+## Inspect a declared interaction
+
+Use `ithrl inspect interaction RUN --format json` to see all four contexts. Inspection reads
+the snapshot alone and does not verify its digests against the source case. Add `--cell 10` to
+inspect the context that retains A without B. The two digits indicate whether A and B remain,
+in that order. Filtering the report leaves the full interaction test unchanged.
+
+Check all four match rates before interpreting the result. The estimate always reports
+`J = p11 - p10 - p01 + p00`. For a negative claim, `directional_lower_bound` bounds `-J`.
+For a positive claim, it bounds `J`. Compare that bound with the
+[declared threshold](interactions.md#interpret-the-interaction-bound).
+
+If any cell lacks complete eligible confirmation, `confirmed: null` withholds the estimate and
+bound. A complete result with `confirmed: false` leaves the declared effect unresolved.
+It cannot establish that the components act independently.
 
 ## Inspect single-removal ablations
 
@@ -423,7 +481,7 @@ Use `ithrl inspect ablate RUN --format json` for the canonical run directory or 
 `CASE/results/RUN_ID.json` snapshot. Inspection validates the removal domain against the containing
 source case without a harness or observation database. For a copied snapshot elsewhere, supply
 `--case CASE`. Native ablation remains unqualified; the
-[ablation guide](ablation.md) owns the provider-free walkthrough and interpretation.
+[ablation guide](ablation.md) explains the provider-free workflow and interpretation.
 
 The report includes the frozen candidate, every effective neighbor, root digests and aliases,
 exclusions, calibration and final counts, historical selection status and conservative charges.
@@ -431,16 +489,17 @@ exclusions, calibration and final counts, historical selection status and conser
 profile; it does not supply fresh preservation evidence. Raw context IDs and source content stay
 in the private profile and snapshot.
 
-`minimality-confirmed` releases one complete-neighborhood conjunction: candidate preservation
-relative to the full immutable original and every eligible neighbor below that same preservation
-criterion. Each child has its own fresh original observations. `confirmed: null` withholds all
-inferential diagnostics when the family is incomplete, ineligible or outside its clocks.
-`confirmed: false` on a complete family remains `unresolved`; it establishes neither nonminimality
-nor preservation by a neighbor. Displayed marginal bounds and numerical gates are diagnostics,
-not separately confirmed component findings or a simultaneous confidence region.
+`minimality-confirmed` means the candidate preserves the behavior relative to the full original
+and every eligible neighbor falls below that same preservation criterion. Each comparison uses
+fresh original observations.
 
-Keep the canonical parent and child state and recorded store for continuation. The private
-snapshot supports offline inspection but cannot replace dispatch state or authorize a new run.
+- `confirmed: null` withholds the bounds when evidence is incomplete, ineligible or late.
+- `confirmed: false` leaves minimality unresolved. It establishes neither nonminimality nor
+  preservation by a neighbor.
+
+The individual bounds help explain the outcome. They provide no separate confirmation for each
+removal and do not form a simultaneous confidence region.
+
 The [research method](research/single-removal-minimality.md#fresh-confirmation-and-error-control)
 defines the conjunctive error statement and its assumptions.
 
@@ -468,10 +527,10 @@ configuration. Successful native continuations can exhaust it even when retries 
 behavioral loss, automatic retry or continuation command. Inspect the evidence before choosing a
 different cap for a new run.
 
-After a budget stop, use the printed continuation command with the saved result or active run.
-Sampled resume preserves the experiment and completed work. Supported administrative limits may
-increase for `shrink`; fuzzing and comparison keep their original limits. No workflow repeats
-completed confirmation or unresolved dispatches.
+After a budget stop, use the continuation command if the report provides one. Otherwise, follow
+`next_action` and preserve the private evidence. Sampled resume keeps the experiment and completed
+work. You can increase supported administrative limits for `shrink`. Fuzzing and comparison keep
+their original limits. No workflow repeats completed confirmation or unresolved dispatches.
 
 For sampled `shrink`, `--resume` requires the saved run or result directory. Starting from the case
 without it creates a new run and budget; reusing the observation database alone does not resume.

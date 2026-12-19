@@ -1,16 +1,13 @@
 # Provider-free ablation design examples
 
-Reproduce the constructed examples and prospective cost calculations for
-[#61](https://github.com/eberkut/ithrl/issues/61). This package invokes only the existing fake
-runner, pure source-bound comparison preparation and numerical routines. It starts no native
-harness, looks up no authentication and makes no network or provider requests. It does not
-implement the production preparation workflow documented in the
-[comparison guide](../../docs/comparison.md), establish native support or authorize execution.
-That workflow has separate provider-free implementation and installed-artifact checks. Complete
-the remaining provider-free features before the integrated maintainer qualification campaign in
-[#103](https://github.com/eberkut/ithrl/issues/103); separate ablation qualification does not block
-alternative or interaction implementation. Ordinary users do not repeat the maintainer research
-suite, but each investigation still needs its own calibration and fresh confirmation.
+Reproduce the [ablation design](../../docs/research/ablation-design.md) examples and prospective
+cost calculations. This checkout-only study uses the fake runner, source-bound comparison
+preparation and numerical routines. It needs no credentials, native harness or network access.
+
+For a new investigation, follow the [comparison guide](../../docs/comparison.md). Each comparison
+requires its own calibration and fresh confirmation. The
+[qualification study](../../docs/research/explanation-qualification.md) reports the separate
+native evidence.
 
 ## Reproduce
 
@@ -146,10 +143,8 @@ loading and authoring are validated separately from this research package.
 
 ## Historical inference and budget proposal
 
-The following numerical record preserves the design's unapproved package options. The integrated
-campaign under #103 must freeze its own exact packages and complete budget after provider-free
-implementation. Full attempt reserves and unmeasured review allowances are not expected elapsed or
-working hours.
+These figures describe the original design options. The attempt reserves and unmeasured
+review allowances are planning limits. They do not predict elapsed time or hours of human work.
 
 The design's modeled family contains four predeclared degradation comparisons: full-original and
 retained baselines for each of Codex and Copilot. Bonferroni allocation uses family alpha `0.05`,

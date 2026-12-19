@@ -1,22 +1,24 @@
 # Context ablation: baselines, preparation and qualification
 
-Ablation asks whether removing declared context decreases a fixed target's match probability.
-The preparation workflow in [#98](https://github.com/eberkut/ithrl/issues/98) constructs
-one existing `compare` experiment from an immutable case and an explicit baseline. It does not
-search for important components, establish necessity, or extend a completed reduction run.
-[Issue #61](https://github.com/eberkut/ithrl/issues/61) records the design and cost proposal.
-See the [comparison guide](../comparison.md) for the implemented commands and the
-[qualification study](explanation-qualification.md) for the later native results.
+Removing the same record can have different effects in the full session and in a reduced
+context. A second record might supply the same clue in the original but be missing from the
+reduced context. The choice of baseline therefore determines which question the experiment
+answers.
 
-The budgets below describe historical proposals. Each new investigation needs its own frozen
-plan, calibration and fresh confirmation. The immutable-original baseline and recovery rules
-for reduction and fuzzing still apply to those workflows.
+The [design study](https://github.com/eberkut/ithrl/issues/61) defines the removal and its effect
+on match probability. The [preparation workflow](https://github.com/eberkut/ithrl/issues/98)
+builds one ungraded comparison from an immutable case. It rejects grading before any task or
+environment lookup or grader probe. Native reconstruction and runtime checks happen separately.
 
-Initial #98 authoring supports ungraded native comparisons. Refuse grading before any resolver
-can read a task/environment or launch a grader probe. Existing graded comparisons stay separate.
-Shared baseline, provenance and statistical contracts remain harness-neutral; native integrations
-own reconstruction and runtime-dependent admission. Public support remains defined by the
-[supported-inputs table](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs).
+- **Method.** Choose [the baseline](#two-baseline-questions) and check what
+  [a saved selection establishes](#retained-inputs-and-evidence-labels). Use the
+  [comparison guide](../comparison.md#prepare-a-declared-removal) to prepare the pair.
+- **Cost.** Separate [measured offline preparation](#measured-offline-preparation-cost)
+  from the [historical proposal for native collection](#historical-ordinary-investigation-proposal).
+- **Native evidence.** The qualification study reports
+  [ordinary Codex](explanation-qualification.md#ordinary-codex-investigations) and
+  [ordinary Copilot](explanation-qualification.md#ordinary-copilot-investigations) results and
+  [actual costs](explanation-qualification.md#native-costs-and-unresolved-usage).
 
 ## Two baseline questions
 
@@ -167,7 +169,7 @@ adding a second collection engine.
 | Required input | Contract |
 | --- | --- |
 | Immutable case | Revalidate source, graph, decision and source identities |
-| Recorded native execution input | `NativePreparationReceipt` plus its matching experiment, or validated native `ComparisonProfile`; preserve recorded plan/capability/policy/limits |
+| Recorded execution input | A validated `ComparisonProfile` or a `NativePreparationReceipt` with its exact experiment. Preserve the plan, capabilities, policy and limits. |
 | Prospective experiment | Ungraded definition matching the recorded input's experiment/target/oracle bindings; case default only on exact match |
 | Baseline | Original, supported published reduction plus mode, or explicit source-bound `ContextSelection` in proposal mode |
 | Additional removal | Supported record/group, paragraph or single tool-output-span selectors, subject to composition rules |
@@ -567,8 +569,10 @@ alpha `.0125`, minimum effect `.10`, seed `1729` and `14,400`-second freshness. 
 reserved 46 attempts and `5,658` runner/wall seconds, including `4,920` seconds for confirmation.
 The detected Codex profile used a two-request attempt cap, giving 92 planned requests; Copilot's
 one-request cap gave 46. Those exact request ceilings and a `7,200`-second wall allowance were
-supplied to preparation. The future proposal below retains its separate three-request Codex cap; the
-rehearsal changes neither that budget nor the zero actual usage recorded here. An earlier small
+supplied to preparation. The rehearsal made no provider calls. The historical proposal below
+assumed a separate three-request Codex cap.
+
+An earlier small
 rehearsal correctly refused an insufficient wall allowance; that refusal remains in the private
 evidence.
 
@@ -650,10 +654,10 @@ proposals. The proposed Copilot final-response source was unavailable during thi
 ## Historical ordinary-investigation proposal
 
 The design proposed one source per harness and two predeclared baselines per source. The published
-comparison studies supply concrete candidate questions. The preparation rehearsal above records
-current artifact availability and structural results; exact retained preservation, native delivery
-and behavioral eligibility remain unestablished. A public narrative does not reconstruct a private
-case or make an old result loadable.
+comparison studies supply concrete candidate questions. The preparation rehearsal above records the
+artifacts available at the time and the structural results. It did not establish retained
+preservation, native delivery or behavioral eligibility. A public narrative does not reconstruct a
+private case or make an old result loadable.
 
 | Source class | Fixed practical question | Removal and next developer decision |
 | --- | --- | --- |
@@ -667,22 +671,20 @@ if they alter the fixed trigger or fail the declared scope, record a refusal rat
 selecting a different unit. The prior studies tested different interventions and provide no new
 sample credit.
 
-The four prospective contrasts are Codex/full, Codex/retained, Copilot/full and Copilot/retained.
-Freeze the exact selections, supported structural predicate, independent practical rubric, package
-identities and family before study observations. A literal marker alone is not diagnosis
-correctness: review both arms blindly against the frozen substantive rubric before unblinding
-automated labels. Use an existing literal final-response predicate for these diagnosis questions,
-not an unimplemented semantic grader. Before confirmation, require agreement on all six calibration
-classifications with no unassessable response, in addition to the count gate. Final practical
-acceptance requires agreement on all forty fresh classifications with no unassessable response,
-alongside the directed bound. Run calibration with `--calibration-only`, freeze blind ratings, then
-use the same run's `--resume` only if both gates pass. Plain `compare` would otherwise start
-confirmation immediately. Keep reviewers blinded to arm/automatic labels until ratings are frozen,
-including when the operator can already inspect CLI output. These are study gates, not defaults or a
-general classifier guarantee. If a suitable predicate cannot satisfy the frozen practical criteria,
-report a limiting workload rather than adding an evaluator or changing the question inside #98.
-Preserve disagreements; a failed proxy-agreement gate cannot be repaired by changing predicates or
-ratings after observing outputs. A new hypothesis needs a separate reviewed proposal.
+The four proposed contrasts paired each harness with both baselines. The protocol fixed the
+selections, supported literal predicate, practical rubric, package identities and family before
+collection. A literal marker alone cannot establish that a diagnosis is correct.
+
+The proposed procedure used `--calibration-only` to pause before automatic confirmation.
+Reviewers would assess both arms without seeing arm identities or automatic labels. Only
+agreement on all six calibration classifications, with no unassessable response and a passing
+count gate, would allow `--resume` on that run. Final acceptance required the directed bound
+and agreement on all forty fresh classifications, again with no unassessable response.
+
+Those review rules belonged to the proposal. The
+[native studies](explanation-qualification.md#how-to-read-the-practical-reviews) used study-specific
+gates. Preserve disagreements and failed proxy checks. Changing the predicate or rubric after seeing
+the answers requires a new investigation.
 
 Usefulness requires a concrete evidence-retention decision beyond what manual inspection alone
 already establishes, supported by complete eligible fresh evidence and independent practical
@@ -729,20 +731,22 @@ Any live study needs a separately approved budget and enforceable limits.
 | Model/control/setup/review allocation | `9,273` seconds | `18,546` | `18,546` | `37,092` |
 | Operator window | `10,800` seconds | `21,600` | `21,600` | `43,200` |
 
-The five future zero-forwarding controls are unchanged original, exact baseline, ablated context,
-undo and a denied-action challenge. Absence of an action is not proof of denial; preserve the
-effective permission category and actual challenge outcome. These are bounded native probes
-requiring separate approval, not operations performed by the provider-free study script.
+The five proposed controls covered the unchanged original, exact baseline, ablated context,
+undo and a denied-action challenge. Each would run without forwarding requests. To verify
+denial, record the effective permission category and the outcome of an actual challenge.
+These native probes require separate approval. The provider-free study script ran none of them.
+
 Undo restores the exact reference baseline `B`, including every pre-existing omission and text
 mutation; it restores the full original `O` only when `B` is itself the full-original baseline.
 
-Propose `120` seconds per attempt plus `3` seconds cleanup. Confirmation reserves `4,920`
-runner seconds and `120` Codex or `40` Copilot requests per contrast. Keep the existing two-hour
-comparison allowance and four-hour freshness setting for each block; strict freshness admission
-refuses a window equal to the required remaining duration. Calibration blind review and resume
-must fit the original run clock while preserving the complete confirmation reserve. Conservatively,
-model work plus the 600-second calibration review and all 600 setup seconds requires `6,858` of the
-`7,200` comparison seconds. Stop if elapsed time makes the remaining block inadmissible.
+The proposal allowed `120` seconds per attempt plus `3` seconds for cleanup. Confirmation reserves
+`4,920` runner seconds and `120` Codex or `40` Copilot requests per contrast. Keep the existing
+two-hour comparison allowance and four-hour freshness setting for each block; strict freshness
+admission refuses a window equal to the required remaining duration. Calibration blind review and
+resume must fit the original run clock while preserving the complete confirmation reserve.
+Conservatively, model work plus the 600-second calibration review and all 600 setup seconds requires
+`6,858` of the `7,200` comparison seconds. Stop if elapsed time makes the remaining block
+inadmissible.
 
 The chronological schedule below uses the same allocations. Start the outer operator window with
 the first allocated setup operation. Each setup operation has at most 150 seconds, including
