@@ -1701,6 +1701,7 @@ def test_restored_arguments_preserve_model_visible_number_spelling() -> None:
         "replay-fresh",
         "malformed-source",
         "developer",
+        "instruction-discovered",
         "captured",
         "restored",
         "duplicate",
@@ -1756,6 +1757,13 @@ def test_initial_runtime_guidance_is_checked_by_worker_and_host_parser(
         native.write_bytes(
             native.read_bytes()
             + b'{"type":"system.message","data":{"role":"developer","content":"Guidance."}}\n'
+        )
+    if change == "instruction-discovered":
+        native.write_bytes(
+            native.read_bytes()
+            + b'{"type":"system.notification","data":{"content":"Fixture instruction discovered.",'
+            b'"kind":{"type":"instruction_discovered","sourcePath":"AGENTS.md",'
+            b'"triggerFile":"example.py","triggerTool":"view"}}}\n'
         )
     if replay:
         records = _replay_records(instruction)

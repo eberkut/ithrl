@@ -584,8 +584,10 @@ An unrecognized event after the captured system message or a fresh guidance upda
 during replay fails the attempt.
 
 Without captured instructions or a system message, the runner accepts at most one initial runtime
-`sandbox-guidance` update before any turn or model request. It retains the event as protected native
-output. Neither form of guidance proves effective permissions.
+`sandbox-guidance` update before any turn or model request. An `instruction_discovered` notification
+also rules out fresh guidance because the history leaves instruction delivery uncertain.
+The runner retains accepted updates as protected native output. Neither form of guidance proves
+effective permissions.
 
 Passive command-availability notifications are bounded startup metadata; they do not register
 commands or relax the request gate. Native session errors remain ineligible runner failures with

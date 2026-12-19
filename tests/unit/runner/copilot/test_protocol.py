@@ -1425,10 +1425,28 @@ def _parse_default_guidance(events: list[dict[str, Any]], native: bytes | None =
 
 
 @pytest.mark.parametrize("transport", [False, True])
-def test_developer_message_precludes_fresh_guidance(transport: bool) -> None:
-    native = (
-        NATIVE + b'{"type":"system.message","data":{"role":"developer","content":"Guidance."}}\n'
-    )
+@pytest.mark.parametrize(
+    "record",
+    [
+        _event("system.message", role="developer", content="Guidance."),
+        {
+            "type": "system.notification",
+            "data": {
+                "content": "Fixture instruction discovered.",
+                "kind": {
+                    "type": "instruction_discovered",
+                    "sourcePath": "AGENTS.md",
+                    "triggerFile": "example.py",
+                    "triggerTool": "view",
+                },
+            },
+        },
+    ],
+)
+def test_prior_instruction_evidence_precludes_fresh_guidance(
+    transport: bool, record: dict[str, Any]
+) -> None:
+    native = NATIVE + json.dumps(record).encode() + b"\n"
     events = _default_guidance_events(transport=transport)
     events[0]["native_session_sha256"] = hashlib.sha256(native).hexdigest()
     events[0]["native_session_bytes"] = len(native)
@@ -1436,6 +1454,18 @@ def test_developer_message_precludes_fresh_guidance(transport: bool) -> None:
     with pytest.raises(CopilotProtocolError) as caught:
         _parse_default_guidance(events, native)
     assert caught.value.code == "invalid-instruction-update"
+
+
+def test_unrelated_notification_preserves_fresh_guidance() -> None:
+    native = NATIVE + (
+        b'{"type":"system.notification","data":{"content":"Fixture idle.",'
+        b'"kind":{"type":"agent_idle","agentId":"fixture","agentType":"agent"}}}\n'
+    )
+    events = _default_guidance_events()
+    events[0]["native_session_sha256"] = hashlib.sha256(native).hexdigest()
+    events[0]["native_session_bytes"] = len(native)
+    events.insert(2, _sandbox_guidance())
+    assert _parse_default_guidance(events, native).final_text == "Fixture complete."
 
 
 @pytest.mark.parametrize("transport", [False, True])

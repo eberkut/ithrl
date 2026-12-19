@@ -156,6 +156,12 @@ def _source_records(native: bytes) -> Iterator[dict[str, object]]:
 
 
 def _has_captured_instructions(record: Mapping[str, object]) -> bool:
+    if record["type"] == "system.notification":
+        # Discovery leaves instruction delivery uncertain, even without an update.
+        data = record.get("data")
+        kind = data.get("kind") if isinstance(data, dict) else None
+        notification: object = kind.get("type") if isinstance(kind, dict) else None
+        return notification == "instruction_discovered"
     if record["type"] != "user.message":
         return record["type"] in (
             "instruction.update",
