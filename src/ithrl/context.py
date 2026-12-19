@@ -78,30 +78,34 @@ def validate_json_limits(
 ) -> int:
     """Validate bounded JSON and return its object-entry and array-element count."""
 
-    # An explicit stack keeps user-controlled nesting out of the Python call stack.
-    pending: list[tuple[object, int]] = [(value, 0)]
+    # Keep one stack entry per container instead of allocating a tuple for
+    # every scalar in wide observation arrays and context partitions.
+    pending: list[tuple[Iterable[object], int]] = [((value,), 0)]
     items = 0
     while pending:
-        current, depth = pending.pop()
+        values, depth = pending.pop()
         if depth > max_depth:
             raise ValueError(f"JSON nesting exceeds the {max_depth}-level limit")
-        if isinstance(current, dict):
-            if any(not isinstance(key, str) for key in current):
-                raise ValueError("JSON objects must use string keys")
+        for current in values:
+            if current is None or isinstance(current, (str, int)):
+                continue
+            if isinstance(current, float):
+                if not math.isfinite(current):
+                    raise ValueError("JSON numbers must be finite")
+                continue
+            if isinstance(current, dict):
+                if any(not isinstance(key, str) for key in current):
+                    raise ValueError("JSON objects must use string keys")
+                children = current.values()
+            elif isinstance(current, list):
+                children = current
+            else:
+                raise ValueError(f"unsupported JSON value type: {type(current).__name__}")
             items += len(current)
-            pending.extend((child, depth + 1) for child in current.values())
-        elif isinstance(current, list):
-            items += len(current)
-            pending.extend((child, depth + 1) for child in current)
-        elif isinstance(current, float):
-            if not math.isfinite(current):
-                raise ValueError("JSON numbers must be finite")
-        elif current is None or isinstance(current, (bool, int, str)):
-            pass
-        else:
-            raise ValueError(f"unsupported JSON value type: {type(current).__name__}")
-        if items > max_items:
-            raise ValueError(f"JSON structure exceeds the {max_items}-item limit")
+            if items > max_items:
+                raise ValueError(f"JSON structure exceeds the {max_items}-item limit")
+            if current:
+                pending.append((children, depth + 1))
     return items
 
 

@@ -584,6 +584,14 @@ def test_json_nesting_limit_is_enforced() -> None:
         validate_json_limits(value)
 
 
+@pytest.mark.parametrize("leaf", [None, True, 1, 0.5, "ok", [], {}])
+def test_json_depth_counts_edges_to_scalars_and_empty_containers(leaf: object) -> None:
+    value = {"items": [leaf]}
+    assert validate_json_limits(value, max_depth=2) == 2
+    with pytest.raises(ValueError, match="JSON nesting exceeds"):
+        validate_json_limits(value, max_depth=1)
+
+
 @pytest.mark.parametrize("value", [{"items": [1, 2]}, [{"item": 1}, 2]])
 @pytest.mark.parametrize("limit", [3, 2], ids=["at-limit", "one-beyond"])
 def test_json_item_limit_counts_object_entries_and_array_elements(
