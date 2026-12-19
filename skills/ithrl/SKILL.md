@@ -36,8 +36,9 @@ harness that produced the session.
 Read the relevant section of [workflow references](references/workflows.md) for the selected task.
 Passive inspection, extraction, preparation and cost reporting make no provider calls. Native
 preflight can start bounded, network-denied harness probes. Native collection consumes provider
-quota. Alternative discovery, declared interactions and single-removal ablations have provider-free
-validation only; native support is unqualified.
+quota. Use provider-free workflows for alternative discovery, declared interactions and
+single-removal ablations. Controlled native runs have not established ordinary-session support
+for these workflows on either harness.
 
 Check the matching supported-inputs table for the chosen workflow, harness, target and execution
 profile. For an unqualified native path, stop at inspection and preparation unless the user has

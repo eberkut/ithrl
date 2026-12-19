@@ -1,76 +1,60 @@
 # Test single-removal ablations
 
-`ithrl ablate` tests one frozen candidate and its complete eligible single-removal neighborhood. A
-successful result confirms one conjunction: the candidate preserves a fixed behavior relative to the
-full immutable original, and every eligible neighbor falls below that preservation criterion.
+Use `ithrl ablate` to test whether a smaller context preserves a behavior and whether removing
+any one more eligible group breaks that preservation. Each comparison uses the full original
+as its reference. To test just one removal you already have in mind, use
+[`ithrl prepare compare`](comparison.md#prepare-a-declared-removal).
 
-Install `ithrl[ablation]` or `ithrl[all]`. The workflow has provider-free validation only.
-Native Codex and Copilot ablation investigations remain unqualified; existing reduction,
-comparison or research-side semantic results do not qualify this workflow. Preparing and publishing
-results requires Linux with atomic no-replace rename support.
+Install `ithrl[ablation]` or `ithrl[all]`. Preparation and result publication require Linux
+with atomic no-replace rename support.
+
+The walkthrough runs without a provider. Native single-removal ablation remains unqualified
+on Codex and Copilot. The [qualification study](research/explanation-qualification.md)
+reports controlled native runs and the limits of ordinary-session evidence.
 
 ## Choose the candidate and removal domain
 
-Supply a recorded comparison profile for the same case through `--profile`, and exactly one
-candidate source: `--selection SELECTION` for private `ContextSelection` JSON, or `--result RESULT`
-for a saved deterministic or sampled reduction directory. Preparation re-derives the selection's
-removals and supported frozen edit from source. A selection may be unconfirmed; recorded
-preservation and target/profile compatibility remain historical facts, with no execution authority
-or new sample credit.
+Supply a comparison profile for the same case through `--profile`. Choose one candidate source:
 
-Preparation examines the retained source in order and derives the complete eligible neighborhood:
+- Use `--selection SELECTION` for a private `ContextSelection` JSON file. The selection can be
+  unconfirmed.
+- Use `--result RESULT` for a saved deterministic or sampled reduction directory. The report
+  records earlier preservation and target or profile compatibility. Earlier observations give
+  no credit toward this run.
 
-- Each retained mutable, unprotected whole-record node is a removal root. Removing a prerequisite
-  also removes its dependants, so one root may remove several records.
-- A closure reaching protected or immutable material, the fixed decision input, or a frozen
-  paragraph-removal edit is excluded and reported. The candidate itself must retain the fixed input
-  without editing it.
-- Roots producing the same reconstructed input share one neighbor slot. Every root-to-neighbor
-  alias remains recorded; a matching removal set alone is not sufficient for deduplication.
-- The plan requires one to eight distinct effective neighbors. Empty neighborhoods, unchanged
-  neighbors, unsupported reconstruction and larger families refuse preparation; no subset is
-  silently substituted.
+Preparation reconstructs the candidate from source, then considers each retained record in
+order. A **root** is the record proposed for removal. Its **neighbor** is the context left after
+removing that record and everything that depends on it.
 
-One existing supported paragraph-removal edit may remain fixed in the candidate and every neighbor.
-It is background, not a paragraph-removal neighborhood. Appends, tool output spans and multiple
-edits are outside this initial workflow.
+- In Copilot, removing a tool start or result also removes the assistant message that requested
+  the call and every call and result from that message.
+- Preparation excludes a root if the removal would affect protected or immutable material,
+  a fixed input or a record with a frozen edit. Native candidates and neighbors must keep the
+  triggering input and latest user message unchanged.
+- Identical removal sets need only one reconstruction. Different removals that produce the same
+  input share a neighbor slot. The plan records each root's slot or reason for exclusion.
 
-The initial profile uses a frozen behavioral predicate and refuses patch-graded experiments. Choose
-the target before collecting evidence; the saved reduction's target cannot become a semantic grader
-through preparation.
+Preparation requires one to eight distinct neighbors. It refuses an unchanged neighbor,
+unsupported reconstruction or a family outside that range. Dropping neighbors to fit would
+change the claim.
 
-The claim concerns this declared domain. It establishes neither a globally smallest context nor
-individual necessity of records removed together by dependency closure. Protected and excluded
-material stays outside the tested domain.
+Check that the candidate still contains the question you want to test. For example, if a Codex
+rollout includes a later user-role message before a tool result, the later message and the
+triggering result stay fixed. The earlier question may still be removable.
+
+You can keep one supported paragraph removal fixed across the candidate and its neighbors.
+The investigation varies whole records only. It excludes appends, tool output spans, multiple
+edits and patch grading.
+
+A successful result establishes minimality within this removal domain. It cannot tell you
+which record within a group mattered or whether a smaller context exists elsewhere.
 
 ## Prepare a local plan
 
-This walkthrough uses the bundled fake runner. Prepare a case, a private comparison configuration
-and an empty protected workspace to export the execution profile; no comparison collection is
-needed.
-
-1. Create a new private directory and extract the example case:
-
-    ```bash
-    mkdir -m 700 ithrl-compare-demo
-    ithrl extract --example --output ithrl-compare-demo/case
-    ```
-
-2. Save the TOML block from the
-   [provider-free comparison configuration](comparison.md#try-without-a-provider) as
-   `ithrl-compare-demo/comparison.toml` with mode `0600`. This configuration supplies the fake
-   runner's execution facts; its comparison selections and sample counts do not configure ablation.
-
-3. Create the empty protected workspace and export the profile:
-
-    ```bash
-    mkdir -m 700 ithrl-compare-demo/original
-    ithrl compare ithrl-compare-demo/case --config ithrl-compare-demo/comparison.toml \
-      --original-workspace ithrl-compare-demo/original --detect-capabilities \
-      --profile ithrl-compare-demo/source-profile.json
-    ```
-
-    The private `source-profile.json` supplies execution facts, not observations.
+Use the [bundled case and configuration](comparison.md#try-without-a-provider) to
+[export the example profile](comparison.md#export-the-example-profile). Skip comparison
+collection. If you already exported the profile, reuse the case, empty protected workspace
+and `source-profile.json` in `ithrl-compare-demo/`.
 
 The fake target matches when both earlier inputs `A` and `C` remain. Save the following selection
 as `ithrl-compare-demo/ablation-selection.json` with mode `0600`. It removes the irrelevant
@@ -117,6 +101,9 @@ margin, timeout or provider-budget defaults for ordinary investigations.
 
 ## Calibrate, review and confirm
 
+Choose a fresh private observation store outside the case, plan directory and protected
+workspace. Keep it at the same path for the rest of the run.
+
 1. Calibrate every frozen original/context pair:
 
     ```bash
@@ -124,10 +111,9 @@ margin, timeout or provider-budget defaults for ordinary investigations.
       --observation-store ithrl-compare-demo/ablation-observations.sqlite --format json
     ```
 
-    Use a fresh private store outside the case, plan directory and protected workspace. Every arm
-    requires three eligible observations. Each original arm and the selected candidate require at
-    least two matches. A neighbor may have zero matches. Successful calibration stops at
-    `phase: review` and reports `run_id`; it contributes no final samples.
+    Every arm needs three eligible observations. Each original arm and the selected candidate
+    need at least two matches. A neighbor may have zero matches. Successful calibration stops
+    at `phase: review` and reports `run_id`. Calibration contributes no final samples.
 
 2. Replace `RUN_ID` below with that identifier and inspect the whole family:
 
@@ -140,7 +126,7 @@ margin, timeout or provider-budget defaults for ordinary investigations.
     example the original and selected candidate always match, while both neighbors have three
     eligible nonmatches. Review changes no candidate, target, neighborhood or setting.
 
-3. Open fresh confirmation explicitly:
+3. If the run is at `phase: review` and you accept the evidence, start fresh confirmation:
 
     ```bash
     ithrl ablate confirm ithrl-compare-demo/case/.runs/RUN_ID --format json
@@ -170,9 +156,7 @@ margin, timeout or provider-budget defaults for ordinary investigations.
 
 Native calibration, confirmation and active resume require `--acknowledge-model-execution` within
 separately approved limits. A saved profile or preparation command grants no execution authority.
-Returned actions remain observations and must be denied. Native usefulness, delivery and action
-denial remain subject to the
-[integrated qualification gate](https://github.com/eberkut/ithrl/issues/103).
+Returned actions remain observations and must be denied.
 
 ## Configure the investigation and budget
 

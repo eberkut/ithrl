@@ -289,7 +289,22 @@ or starting a runner. Supplying the case additionally re-derives source partitio
 admission, pacing, final plans and offline evidence validation for alternatives, interactions and
 ablation.
 Each workflow owns its selection, calibration and statistical rules. The shared two-arm sampler
-remains in `sampling.py`; collection alone establishes no verdict.
+remains in `sampling.py`. Collection alone establishes no verdict.
+
+The [qualification study](research/explanation-qualification.md) records controlled native runs
+and gaps in ordinary-session evidence. All three workflows support provider-free use. Native
+execution remains unqualified on Codex and Copilot.
+
+For alternatives and ablation, `CaseEvidence.removal_domain()` identifies fixed records and
+tool-call ownership. Both workflows preserve the triggering input and the latest user message
+in the native decision prefix. Codex uses the last user-role message in a `response_item`.
+Copilot uses the last `user.message` event. Position alone cannot establish who authored the
+message or which earlier records define the task.
+
+Removing a Copilot tool start or completion also removes the requesting assistant message and
+its entire batch of calls and results. If any member must stay fixed, the whole group stays.
+Alternatives keep the first root for each distinct removal set. Ablation groups roots by
+reconstructed input and retains all aliases.
 
 Confirmation opens once after content-bound whole-family review. All final plans and child
 selections commit before final dispatch. Resume preserves the phase, cannot open confirmation
@@ -364,8 +379,7 @@ establishes no historical cause, individual necessity or logical mechanism.
 
 The [interaction guide](interactions.md) owns preparation, calibration review, confirmation, resume
 and private offline inspection. The [accepted study](research/alternatives-and-interactions.md)
-owns statistical assumptions and sensitivity. Native usefulness and actual delivery remain subject
-to the separate [integrated qualification gate](https://github.com/eberkut/ithrl/issues/103).
+owns statistical assumptions and sensitivity.
 
 ### Complete single-removal ablation
 
@@ -380,9 +394,13 @@ required, with at least two matches in every original arm and in the preservatio
 Neighbor calibration permits zero matches; confirmation retains every required pair.
 
 Preparation must fit the complete neighborhood and its final evidence within bounded readers
-before dispatch; dropping neighbors to fit would change the claim. It bounds graph work to one
-million charged nodes and dependency edges, and reconstruction input to 256 MiB, including
-duplicates. Profiles and snapshots have a 64 MiB limit. Expanded parent, child and result metadata
+before dispatch. Dropping neighbors to fit would change the claim. The one-million-unit graph
+budget counts nodes and dependency edges. Each root traversal also reserves all reverse ownership
+edges, even when the root proves ineligible. The 256 MiB reconstruction budget charges the source
+once per distinct candidate. Identical selections share a reconstruction. Different removals that
+produce the same input incur separate charges but share one neighbor slot.
+
+Profiles and snapshots have a 64 MiB limit. Expanded parent, child and result metadata
 reserve another 65,536 bytes and 256 JSON items per planned observation; both serialized parent
 states and the expanded result must fit their byte and structural reader limits. Underfunded,
 oversized and mathematically unattainable families refuse before dispatch.
@@ -400,8 +418,7 @@ constructing a native runner, reading authentication or opening runtime output s
 Copilot own the corresponding materialization digest functions. Ablation preparation uses those
 identities to deduplicate neighbors; runtime admission rechecks current native configuration,
 policy and reconstruction. A recorded digest alone establishes neither delivery nor current
-configuration-only limits. Native ablation remains subject to
-[integrated qualification](https://github.com/eberkut/ithrl/issues/103).
+configuration-only limits.
 
 ## Source-bound tool output text
 
@@ -499,6 +516,39 @@ isolated configuration. When present, captured system
 guidance is restored and verified before inference; current custom-instruction and skill retrieval
 are disabled. A managed-request gate allows one inference request, verifies policy and denies shell
 execution before continuation.
+
+Copilot can restore one persistent runtime `sandbox-guidance` update between the initial session
+context and a single user task followed by its captured system message. Before forwarding, the
+worker checks the SDK request against the source. It must start with the captured system message,
+the guidance as one user-role message and the effective user task. Any following tool batches
+must reproduce the retained call IDs, names, arguments and successful text results in request
+order, even when parallel calls finished out of order. The worker compares the argument string
+with Python's compact JSON encoding of the parsed arguments. Numerically equivalent spellings
+such as `0.00001` and `1e-05` can therefore fail verification.
+
+Only direct function calls with plain-text results can follow the task. A result with
+binary data, additional content blocks, citable sources or deferred tool references cannot
+be reconstructed from its text alone. The runner also rejects custom calls, task
+attachments, embedded host instructions, skill context and subagent records.
+For subagents, it checks `agentId` on the event and the older `data.agentId` and
+`data.parentToolCallId` fields.
+
+Replay and live shell observations require direct calls from the selected assistant.
+The runner checks the message, request, start and completion for evidence of hosted
+programs, server-side tools, MCP or user-initiated calls. A matching shell name and
+denial alone cannot establish who requested the action.
+
+The runner checks the source before applying removals. A candidate cannot hide a history
+change by dropping a record. Applied compaction, context clearing, rewind and truncation
+that removed messages or tokens prevent replay. The runner permits known lifecycle and
+usage events and failed or discarded compactions. A truncation must report zero removals
+and unchanged message and token counts.
+An unrecognized event after the captured system message or a fresh guidance update
+during replay fails the attempt.
+
+Without captured instructions or a system message, the runner accepts at most one initial runtime
+`sandbox-guidance` update before any turn or model request. It retains the event as protected native
+output. Neither form of guidance proves effective permissions.
 
 Passive command-availability notifications are bounded startup metadata; they do not register
 commands or relax the request gate. Native session errors remain ineligible runner failures with

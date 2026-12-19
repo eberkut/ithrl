@@ -6,8 +6,8 @@ original, and every eligible single-removal neighbor fails that same preservatio
 It supplies the statistical and implementation contract for
 [#101](https://github.com/eberkut/ithrl/issues/101). The
 [ablation workflow](../ablation.md) implements preparation, collection and reporting over the
-shared family machinery. Native Codex and Copilot ablation investigations remain unqualified;
-existing reduction claims and defaults remain unchanged.
+shared family machinery. The [qualification study](explanation-qualification.md) reports the
+later native results. Single-removal ablation remains unqualified on Codex and Copilot.
 
 Read [the claim and removal domain](#claim-and-removal-domain) and
 [error control](#fresh-confirmation-and-error-control) to interpret minimality,
@@ -167,9 +167,8 @@ the analytic guarantee.
 
 Here `alpha=.025` is the proposed allocation for one complete harness family, `delta=.10`, each
 original arm has 20 observations, `C` has 120, and each neighbor has 20. Two such harness families
-would have a `.05` union-bound error ceiling; #103 must allocate its full campaign error before
-collection, including the other workflows. These are explicit study settings, not provider or
-product defaults.
+would have a `.05` union-bound error ceiling. The later studies used separate allocations
+and made no campaign-wide claim. These settings apply only to this proposal.
 
 | Distinct neighbors | Fresh confirmation observations | IUT power: `.99/.99/.20` | Simultaneous-policy power: same rates |
 | --- | ---: | ---: | ---: |
@@ -188,9 +187,8 @@ only `1.66e-11` power: the small allocation cannot detect near-margin losses rel
 
 The two-neighbor formal validation proposal uses
 `O20/C120/N20`, three calibration observations per arm, no replacements, zero pacing and a frozen
-eight-hour final-family freshness window. Each comparison gets its own fresh original. Native
-execution and qualification remain separately approved under
-[#103](https://github.com/eberkut/ithrl/issues/103).
+eight-hour final-family freshness window. Each comparison gets its own fresh original. The
+[qualification study](explanation-qualification.md) reports actual costs separately.
 
 | Reserved item, two neighbors | Amount |
 | --- | ---: |
@@ -220,11 +218,10 @@ complete formal budget, as described below.
 
 The cost model reserves eight control invocations: delivery checks for `O`, `C` and both neighbors;
 exact-original undo checks for `C` and each neighbor; and one effective action-denial challenge.
-These are prospective #103 allowances. Current preparation checks pure reconstruction and undo
-identities, local request caps, schemas and isolation policy. Current preparation has no native
-delivery-only control that proves ingestion without a provider request, so these checks do not
-establish native delivery or observed action denial. The first separately authorized pilot attempts
-must verify native ingestion and denial for any observed actions under the pre-forward policy gates
+These were proposed allowances. Offline preparation checks reconstruction and undo identities,
+local request caps, schemas and isolation policy. It cannot establish native delivery or observed
+action denial. The first separately authorized pilot attempts must verify native ingestion and
+denial for any observed actions under the pre-forward policy gates
 in the [native-run guide](../native-runs.md). Absence of an action is not evidence of denial.
 Reconstruct undos from immutable source instead of modifying the original. Four setup operations
 each receive an inclusive 150-second ceiling; all setup/control work is charged to the same elapsed
@@ -356,7 +353,7 @@ Fresh confirmation used twelve observations per arm, `alpha=.05` and a strictly 
 reference-minus-candidate difference, with the existing exact-binomial endpoint owner. Its error
 statement assumes independent stationary attempts under the fixed execution and grading procedure;
 it does not establish grader accuracy. Calibration and all earlier observations received no fresh
-confirmation credit. This standalone allocation supplies no combined guarantee with future #103
+confirmation credit. This standalone allocation supplies no combined guarantee with the later
 comparisons.
 
 Confirmation used an authorized amended review procedure and does not meet the original
@@ -400,9 +397,9 @@ source-derived domains and aliases, frozen edits, partial and interrupted famili
 accounting, completed-run non-replay, private publication and installed distributions. The
 [source package](https://github.com/eberkut/ithrl/tree/main/research/minimality) reproduces the
 numerical evidence; provider-free implementation checks establish neither native delivery nor
-ordinary usefulness. Native support requires the separately approved integrated campaign in
-[#103](https://github.com/eberkut/ithrl/issues/103). This design grants no provider authorization
-or qualification credit to synthetic evidence.
+ordinary usefulness. Native support requires useful, complete ordinary investigations on both
+harnesses. This design grants no provider authorization or qualification credit to synthetic
+evidence.
 
 ## Reproduce and inspect
 

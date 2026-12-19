@@ -100,13 +100,16 @@ the [worked comparisons](docs/research/comparative-debugging.md) record their co
 | Completed in [#90](https://github.com/eberkut/ithrl/pull/90) | [#89: qualify comparative debugging](https://github.com/eberkut/ithrl/issues/89) | Constructed and ordinary Codex/Copilot investigations through the normal CLI and installed artifacts, with successful and unsuccessful costs and explicit limits |
 | Completed in [#91](https://github.com/eberkut/ithrl/pull/91) | [#74: tool-output interventions](https://github.com/eberkut/ithrl/issues/74) | Exact span deletion for final-response comparisons, with native input controls, practical review and complete study costs in the [worked investigations](docs/research/tool-output-interventions.md) |
 
-## Planned v0.6: context explanation and portable investigations
+## Planned v0.6: context explanation
 
-The [v0.6.0 milestone](https://github.com/eberkut/ithrl/milestone/5) groups ablation,
-bounded alternative reproducers and two-component interaction investigations, optional confirmed
-single-removal minimality, and portable case/result archives. The supported-inputs table remains
-the current public claim; provider-free [alternative](docs/alternatives.md) and
-[interaction](docs/interactions.md) workflows require separate native qualification.
+The [v0.6.0 milestone](https://github.com/eberkut/ithrl/milestone/5) covers provider-free
+preparation of declared removals for comparison, [alternative discovery](docs/alternatives.md),
+[declared interactions](docs/interactions.md) and [single-removal ablation](docs/ablation.md).
+The [qualification study](docs/research/explanation-qualification.md) for
+[#103](https://github.com/eberkut/ithrl/issues/103) records controlled native runs. Ordinary
+Codex and Copilot investigations did not establish support for any new native workflow.
+The [v0.5 native profiles](README.md#supported-inputs) remain unchanged. Provider execution and
+publication require separate approval.
 
 | Workstream | Design | Implementation |
 | --- | --- | --- |
@@ -114,15 +117,14 @@ the current public claim; provider-free [alternative](docs/alternatives.md) and
 | Bounded alternative reproducers | [#62](https://github.com/eberkut/ithrl/issues/62) | [Discovery and confirmation](https://github.com/eberkut/ithrl/issues/99) |
 | Declared two-component interactions | [#62](https://github.com/eberkut/ithrl/issues/62) | [Interaction investigation](https://github.com/eberkut/ithrl/issues/100) |
 | Optional confirmed single-removal minimality | [#63](https://github.com/eberkut/ithrl/issues/63) | [Complete-neighborhood confirmation](https://github.com/eberkut/ithrl/issues/101) |
-| Portable archives and deliberate privacy review | [#18](https://github.com/eberkut/ithrl/issues/18) | [Export, import and offline inspection](https://github.com/eberkut/ithrl/issues/102) |
 
-Reviewed designs and cost proposals gate implementation and qualification. A limiting result
-requires an explicit scope decision and does not qualify a capability.
-[Native qualification](https://github.com/eberkut/ithrl/issues/103)
-owns useful ordinary Codex/Copilot investigations through the normal CLI and installed artifacts.
-Archives record external-state requirements and omitted evidence; portability does not imply replay.
-Additional harnesses and baseline sharing remain outside v0.6.0. Provider execution and publication
-require separate approval.
+## Planned v0.7: portable investigations
+
+The [v0.7.0 milestone](https://github.com/eberkut/ithrl/milestone/6) covers the
+[portable archive design](https://github.com/eberkut/ithrl/issues/18) and
+[export, import and offline inspection](https://github.com/eberkut/ithrl/issues/102) of cases
+and results after deliberate privacy review. Archives must identify omitted evidence and external
+state needed for replay. An archive alone cannot guarantee replay.
 
 ## Evidence guiding the next investigations
 

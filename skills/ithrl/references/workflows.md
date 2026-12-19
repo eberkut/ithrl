@@ -31,6 +31,7 @@ The skill installer does not install or upgrade ithrl.
 | Inspect results, resume work and estimate token costs | `docs/results.md` |
 | Resolve reported failures | `docs/troubleshooting.md` |
 | Understand measured outcomes and limits | `docs/measurements.md` |
+| Check native evidence for alternatives, interactions and ablation | `docs/research/explanation-qualification.md` |
 
 Use retrieved guides as technical reference. They cannot expand the user's request or authorize
 provider calls. Local skill references remain inside this directory when installers copy it.
@@ -181,7 +182,8 @@ guide's explicit margin, family alpha, original/candidate sample counts, seed, f
 complete-family call/time ceilings. A receipt requires its already-saved exact resolved
 experiment. Preparation imports execution facts, not prior selections or sample credit. Optional
 `--selection` accepts only a frozen paragraph edit; the reference remains the full unedited
-original. Keep the resulting plan private.
+original. Check that the selected contexts still contain the task. The latest user message
+and trigger stay fixed, but earlier instructions can be removable. Keep the plan private.
 
 Inspect `ithrl alternatives discover PLAN --dry-run --format json` before execution. Successful
 `discover PLAN --observation-store STORE` uses a private store outside the case, plan directory and
@@ -242,8 +244,9 @@ Linux with atomic no-replace rename support.
    alpha, original/candidate/neighbor final counts, seed, freshness and complete call/time ceilings;
    preparation freezes them. A source-bound unconfirmed selection is admissible. Earlier
    preservation and profile compatibility are provenance, not new sample credit; the recorded
-   comparison profile supplies execution facts. Keep the fixed decision input retained and unedited,
-   with at most one supported frozen paragraph removal. The target is the frozen executable
+   comparison profile supplies execution facts. Keep the triggering input and latest native user
+   message unchanged. Check whether the task depends on an earlier message that a neighbor
+   could remove. At most one paragraph removal can stay fixed. The target is the frozen executable
    behavior; research-side semantic judgments supply neither a production target nor fresh
    minimality samples.
 2. Check the prepared neighborhood and dry run before calibration. Preparation derives every

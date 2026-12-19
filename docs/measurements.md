@@ -9,9 +9,10 @@ these reductions, synthetic fuzzing campaigns and reference workloads.
 A separate [retained-context semantic comparison](#retained-context-semantic-ablation) tested one
 archived Codex permissions question. With twelve fresh observations per arm, it confirmed
 research-side semantic degradation with a conservative lower bound of **35.06 percentage points**
-under an amended grading procedure. That result concerns the declared retained-context change;
-full-original preservation, single-removal minimality and native ablation qualification remain
-unestablished.
+under an amended grading procedure. That study tested only the declared retained-context change.
+The [explanation studies](research/explanation-qualification.md) tested preservation and
+single-removal minimality separately. Several contexts preserved an identifier even when the
+answer gave incorrect advice.
 
 Results apply to the recorded workloads, predicates and runner policies. General session success
 rates, robustness, unique historical causes and monetary savings remain unmeasured. See
@@ -30,9 +31,9 @@ For methods and measurements of explicit-context comparisons, see:
   native delivery controls, final-response confirmation, independent practical review, unsuccessful
   packages and complete-study costs.
 - [Single-removal minimality design](research/single-removal-minimality.md): the complete-family
-    method and cost proposal. The separate
-    [retained-context semantic comparison](#retained-context-semantic-ablation) below records its
-    measurement amendment and native qualification limits.
+  method and proposed budgets.
+- [Explanation workflow qualification](research/explanation-qualification.md): controlled and
+  ordinary investigations, practical reviews, interrupted runs and measured costs.
 
 ## Saved-session experiments
 
@@ -325,7 +326,8 @@ The separate research verdict was `confirmed-semantic-degradation`. The native
 The semantic conclusion applies to this archived question, retained-context intervention and fixed
 model-assisted grading procedure under independent stationary attempts. It establishes neither
 grader accuracy nor full-original preservation, minimality or broad workflow qualification. Its
-standalone `alpha=.05` allocation gives no combined guarantee with future #103 comparisons.
+standalone `alpha=.05` allocation gives no combined guarantee with the other
+[explanation studies](research/explanation-qualification.md).
 
 ### Review-timing amendment
 

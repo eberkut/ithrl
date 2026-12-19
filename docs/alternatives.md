@@ -4,18 +4,19 @@
 When two are selected, each retains a context item the other removes, and their reconstructed
 inputs differ. This is structural distinctness; it does not establish different meanings or causes.
 
-Install `ithrl[alternatives]` or `ithrl[all]`. The workflow has provider-free validation. Native
-Codex and Copilot alternatives remain unqualified; existing reduction or comparison qualification
-does not establish support for this workflow. The local walkthrough requires Linux with atomic
-no-replace rename support for private plan and result publication.
+Install `ithrl[alternatives]` or `ithrl[all]`. Preparation and result publication require Linux
+with atomic no-replace rename support.
+
+The walkthrough runs without a provider. Native alternative discovery remains unqualified
+on Codex and Copilot. The [qualification study](research/explanation-qualification.md)
+reports controlled native runs and the limits of ordinary-session evidence.
 
 ## Prepare a local plan
 
-First follow the [provider-free comparison setup](comparison.md#try-without-a-provider) and
-[fake profile export](comparison.md#prepare-a-declared-removal). Keep its
-`ithrl-compare-demo/case`, empty protected `ithrl-compare-demo/original` directory and private
-`ithrl-compare-demo/source-profile.json`. No comparison execution is required: the saved profile
-supplies execution facts, not observations or starting context selections.
+Use the [bundled case and configuration](comparison.md#try-without-a-provider) to
+[export the example profile](comparison.md#export-the-example-profile). Skip comparison
+collection. If you already exported the profile, reuse the case, empty protected workspace
+and `source-profile.json` in `ithrl-compare-demo/`.
 
 Prepare a new private plan with explicit preservation settings and resource ceilings:
 
@@ -45,6 +46,9 @@ wall-time recommendation. A budget that admits the workflow does not guarantee a
 
 ## Discover, review and confirm
 
+Choose a fresh private observation store outside the case, plan directory and protected
+workspace. Keep it at the same path for the rest of the run.
+
 1. Run bounded discovery and postselection calibration:
 
     ```bash
@@ -53,11 +57,9 @@ wall-time recommendation. A budget that admits the workflow does not guarantee a
     ```
 
     The command calibrates the original, explores whole-record removals, freezes up to two contexts
-    and calibrates each selected context against fresh original observations. Successful discovery
-    stops at `phase: review`; final confirmation has not started. A stopped or interrupted run keeps
-    its recorded progress and charges. The report supplies `run_id`. Use a fresh private observation
-    store outside the source case, plan directory and protected workspace; its path stays frozen for
-    continuation.
+    and calibrates each selected context against fresh original observations. The report supplies
+    `run_id`. Successful discovery reaches `phase: review`. If the phase is `stopped`, inspect the
+    refusal. Only [interrupted runs](#resume-and-retain-private-evidence) can continue discovery.
 
 2. Replace `RUN_ID` below with that identifier and inspect the saved evidence:
 
@@ -69,7 +71,7 @@ wall-time recommendation. A budget that admits the workflow does not guarantee a
     budgets and actual, additional possible and pending provider calls. The fake example has zero
     provider calls. Discovery screens and calibration establish no confirmed preserving member.
 
-3. Open the frozen family's final confirmation explicitly:
+3. If the run is at `phase: review` and you accept the evidence, start fresh confirmation:
 
     ```bash
     ithrl alternatives confirm ithrl-compare-demo/case/.runs/RUN_ID --format json
@@ -124,6 +126,19 @@ inter_attempt_delay_seconds = 0
 Explicit CLI settings override their TOML counterparts. The per-attempt timeout comes from the
 recorded execution plan; settings cannot change it. `--inter-attempt-delay` applies one global
 pause across child runs and defaults to zero. Future pauses count toward admission and freshness.
+
+Preparation lists eligible removal groups in source order. It keeps the first root for each
+distinct set of records removed together. A group is excluded if removing it would touch
+protected or immutable records, the fixed input, the latest native user message or a frozen
+paragraph edit. In Codex, the latest user-role message can follow the original question.
+Check that a selected context still asks the intended question. In Copilot, an assistant message
+and all its tool calls and results form one group, so a result that triggers the next turn keeps
+its entire group fixed.
+
+If no group remains, check whether you can omit the background selection or choose a case with
+more removable context. Many overlapping groups can also exhaust the dependency traversal limit
+because preparation visits shared records for each group. In that case, use a smaller case.
+Both checks run before any model request.
 
 Discovery examines at most 32 structural proposals, including invalid and duplicate ones, and
 collects at most four three-per-arm screens in each of two branches. TOML can lower these ceilings.

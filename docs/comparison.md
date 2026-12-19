@@ -67,6 +67,11 @@ max_wall_time_seconds = 10000
 attempt_timeout_seconds = 1
 ```
 
+### Run the example comparison
+
+If you only need a profile for another workflow, skip to
+[Export the example profile](#export-the-example-profile).
+
 Inspect the pair and resource limits:
 
 ```bash
@@ -91,6 +96,30 @@ recommendation.
 Both contexts may be reduced. To try this, remove the irrelevant `B` input
 (`ctx-c30510481bc8c960`) from both selections and start a new run. For your own investigation, use
 IDs from its case.
+
+### Export the example profile
+
+After [creating the case and saving the configuration](#try-without-a-provider), create an empty
+protected workspace and export the fake runner profile. You can do this without running the
+comparison.
+
+```bash
+mkdir -m 700 ithrl-compare-demo/original
+ithrl compare ithrl-compare-demo/case --config ithrl-compare-demo/comparison.toml \
+  --original-workspace ithrl-compare-demo/original --detect-capabilities \
+  --profile ithrl-compare-demo/source-profile.json
+```
+
+Keep the case, workspace and private `source-profile.json` together. The profile supplies the
+resolved experiment and execution plan. The following workflows each define their own contexts
+and collect their own observations.
+
+| To answer this question | Continue with |
+| --- | --- |
+| What changes if I remove a specific record? | [Prepare a declared removal](#prepare-a-declared-removal) |
+| Which smaller contexts preserve the behavior? | [Discover alternatives](alternatives.md#prepare-a-local-plan) |
+| Does the effect of one component depend on the other? | [Test an interaction](interactions.md#prepare-a-local-plan) |
+| Does every eligible single removal break preservation? | [Test single-removal ablations](ablation.md#prepare-a-local-plan) |
 
 ## Prepare a declared removal
 
@@ -128,16 +157,8 @@ so the original input or case-default experiment may differ from the resolved on
 experiment is missing, use a comparison profile; do not reconstruct a missing predicate or relax
 identity checks. Omit `--experiment` with `--profile`.
 
-For the provider-free case above, create an empty protected workspace and save a fake profile:
-
-```bash
-mkdir -m 700 ithrl-compare-demo/original
-ithrl compare ithrl-compare-demo/case --config ithrl-compare-demo/comparison.toml \
-  --original-workspace ithrl-compare-demo/original --detect-capabilities \
-  --profile ithrl-compare-demo/source-profile.json
-```
-
-Then prepare removal of `A` from the full original:
+For the bundled example, [export the fake profile](#export-the-example-profile) if you have
+not already done so. Prepare removal of `A` from the full original:
 
 ```bash
 ithrl prepare compare ithrl-compare-demo/case --baseline original \

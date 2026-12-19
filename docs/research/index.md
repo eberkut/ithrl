@@ -24,6 +24,7 @@ and qualification limits for specific workloads and profiles.
 | [Context ablation design](ablation-design.md) | Full-original and retained baselines, saved-selection admission, offline preparation contracts and costs, provider-free examples and bounded ordinary-workflow validation |
 | [Alternatives and interactions](alternatives-and-interactions.md) | Bounded preserving-context families, four-cell interaction, exact inference, recovery and conditional cost proposals |
 | [Single-removal minimality](single-removal-minimality.md) | Complete frozen neighborhoods, conjunctive inference, power/cost limits, a separate ordinary semantic-ablation result and the implementation contract |
+| [Explanation workflow qualification](explanation-qualification.md) | Controlled and ordinary Codex and Copilot investigations, practical reviews, interrupted runs, costs and the native support decision |
 | [Localized tool output interventions](tool-output-interventions.md) | Source-bound field edits, native delivery controls, ordinary final-response confirmation, practical review and complete-study costs |
 
 ## Reproduce the synthetic studies

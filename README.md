@@ -123,9 +123,12 @@ private.
 
 [Alternative discovery](https://github.com/eberkut/ithrl/blob/main/docs/alternatives.md),
 [declared interactions](https://github.com/eberkut/ithrl/blob/main/docs/interactions.md) and
-[single-removal ablation](https://github.com/eberkut/ithrl/blob/main/docs/ablation.md) have
-provider-free validation only. Native reconstruction and existing comparison qualification do not
-qualify these family workflows.
+[single-removal ablation](https://github.com/eberkut/ithrl/blob/main/docs/ablation.md) support
+provider-free use. Native execution remains unqualified for all three workflows on both harnesses.
+The
+[qualification study](https://github.com/eberkut/ithrl/blob/main/docs/research/explanation-qualification.md)
+reports controlled native runs and the gaps in ordinary-session evidence. Preparing a declared
+removal for `ithrl compare` adds no new native comparison profile.
 
 Passive inspection reads saved evidence without a harness or model access. The
 [worked investigation](https://github.com/eberkut/ithrl/blob/main/docs/research/passive-compaction-investigation.md)

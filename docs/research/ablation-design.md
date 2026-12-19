@@ -4,20 +4,14 @@ Ablation asks whether removing declared context decreases a fixed target's match
 The preparation workflow in [#98](https://github.com/eberkut/ithrl/issues/98) constructs
 one existing `compare` experiment from an immutable case and an explicit baseline. It does not
 search for important components, establish necessity, or extend a completed reduction run.
-[Issue #61](https://github.com/eberkut/ithrl/issues/61) owns this design and its cost proposal;
-[#103](https://github.com/eberkut/ithrl/issues/103) owns later native qualification.
+[Issue #61](https://github.com/eberkut/ithrl/issues/61) records the design and cost proposal.
+See the [comparison guide](../comparison.md) for the implemented commands and the
+[qualification study](explanation-qualification.md) for the later native results.
 
-This page records the accepted preparation design and prospective validation proposal. The
-[comparison guide](../comparison.md) documents the implemented preparation and execution commands.
-Provider-free implementation and installed-command checks establish the offline contract described
-below. Complete the remaining provider-free features before one integrated maintainer
-qualification campaign under #103; separate ablation qualification is not a prerequisite for
-implementing alternatives or interactions. The historical study packages below inform that
-campaign's design but are not its approved execution plan. Ordinary users do not repeat the
-maintainer research suite. Each new investigation still needs its own frozen plan, calibration and
-fresh confirmation under the applicable statistical assumptions.
-This design changes
-neither reduction/fuzzing's immutable-original baseline nor their confirmation and recovery rules.
+The budgets below describe historical proposals. Each new investigation needs its own frozen
+plan, calibration and fresh confirmation. The immutable-original baseline and recovery rules
+for reduction and fuzzing still apply to those workflows.
+
 Initial #98 authoring supports ungraded native comparisons. Refuse grading before any resolver
 can read a task/environment or launch a grader probe. Existing graded comparisons stay separate.
 Shared baseline, provenance and statistical contracts remain harness-neutral; native integrations
@@ -589,7 +583,7 @@ native runner.
 The recovered Copilot session has no completed final response. Its earlier shell-action decision
 provided preparation evidence; it does not substitute for the final-response diagnosis contrast
 proposed below. Neither that contrast nor a compatible saved native preservation result was
-demonstrated. The original investigation questions and native qualification gate remain unchanged.
+demonstrated in this rehearsal.
 
 ### Native detection and saved-profile handoff
 
@@ -650,8 +644,8 @@ prospective inference budget.
 
 The result validates current detection and saved-profile handoff for the declared cases and
 installations. It does not establish native context delivery, model behavior, a returned-action
-denial challenge or usefulness of the proposed investigations. Retained baselines remain proposals,
-the Copilot final-response source remains unavailable, and #103's qualification gate remains open.
+denial challenge or usefulness of the proposed investigations. The retained baselines were
+proposals. The proposed Copilot final-response source was unavailable during this check.
 
 ## Historical ordinary-investigation proposal
 
@@ -717,10 +711,8 @@ action controls. None of this native preparation or execution is authorized by t
 
 The following preserves the design's proposed package ceilings. These are conservative admission
 reserves, not expected elapsed work, measured human effort, execution approval or product defaults.
-The integrated #103 campaign must freeze its own exact packages and complete budget after
-provider-free implementation. Reject or revise before execution if current controls cannot enforce
-the selected limits.
-Use the default strict eligibility policy, no spare attempts, no automatic retries and zero pacing.
+The proposal assumed strict eligibility, no spare attempts, no automatic retries and zero pacing.
+Any live study needs a separately approved budget and enforceable limits.
 
 | Allocation | Per contrast | Two Codex contrasts | Two Copilot contrasts | Four-contrast family |
 | --- | ---: | ---: | ---: | ---: |
@@ -804,9 +796,9 @@ they are not qualification of a later build.
 
 Preparation reuses the existing collector and current-format validation. It does not add migrations,
 another sampler, automatic ablation search, multiple-reproducer selection, interaction inference or
-minimality. Those separately scoped provider-free features precede the integrated #103 campaign.
+minimality.
 
-Statistical checks, source inspection and constructed examples do not satisfy #103's native
-qualification gate. Its exact private artifacts, current runtime, approved routing, action denial,
-complete budget and useful ordinary investigations require separate verification and execution
-approval. Provider execution, issue closure and capability publication remain separate decisions.
+The [qualification study](explanation-qualification.md) reports which investigations completed
+through the installed CLI. Provider execution requires separate approval of the private inputs,
+routing, runtime, action denial and budget. A new native support claim also requires useful
+ordinary investigations on both harnesses.

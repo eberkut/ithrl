@@ -4,10 +4,12 @@
 for a fixed behavior. It compares four contexts from one immutable case and reports a prespecified
 directional bound. It does not search for components or identify a historical cause.
 
-Install `ithrl[interaction]` or `ithrl[all]`. The workflow has provider-free validation only.
-Native Codex and Copilot interaction investigations remain unqualified; their existing reduction
-and comparison qualification does not qualify this workflow. Preparing and publishing results
-requires Linux with atomic no-replace rename support.
+Install `ithrl[interaction]` or `ithrl[all]`. Preparation and result publication require Linux
+with atomic no-replace rename support.
+
+The walkthrough runs without a provider. Native interaction testing remains unqualified
+on Codex and Copilot. The [qualification study](research/explanation-qualification.md)
+reports controlled native runs and the limits of ordinary-session evidence.
 
 ## Declare the four contexts
 
@@ -40,12 +42,10 @@ structural preparation alone does not establish native delivery.
 
 ## Prepare a local plan
 
-Create the case and private `comparison.toml` from the
-[provider-free comparison setup](comparison.md#try-without-a-provider), then follow its
-[fake profile export](comparison.md#prepare-a-declared-removal). Skip comparison collection and
-ablation preparation; this walkthrough needs only `ithrl-compare-demo/case`, the empty protected
-`ithrl-compare-demo/original` directory and private `ithrl-compare-demo/source-profile.json`.
-The profile supplies execution facts, not observations or context selections.
+Use the [bundled case and configuration](comparison.md#try-without-a-provider) to
+[export the example profile](comparison.md#export-the-example-profile). Skip comparison
+collection. If you already exported the profile, reuse the case, empty protected workspace
+and `source-profile.json` in `ithrl-compare-demo/`.
 
 The bundled fake runner matches when both earlier inputs `A` and `C` remain. Declare those records
 as components A and B:
@@ -76,6 +76,9 @@ provider-budget defaults for ordinary investigations.
 
 ## Calibrate, review and confirm
 
+Choose a fresh private observation store outside the case, plan directory and protected
+workspace. Keep it at the same path for the rest of the run.
+
 1. Calibrate all four frozen cells:
 
     ```bash
@@ -83,10 +86,9 @@ provider-budget defaults for ordinary investigations.
       --observation-store ithrl-compare-demo/interaction-observations.sqlite --format json
     ```
 
-    Use a fresh private store outside the case, plan directory and protected workspace. Successful
-    calibration collects three eligible observations per cell and stops at `phase: review`.
-    Zero target matches can pass: calibration requires safe, eligible measurements, with no rate
-    ordering. It contributes no final samples. The report supplies `run_id`.
+    Calibration needs three eligible observations per cell. A cell can have zero matches,
+    and the rates can appear in any order. Successful calibration stops at `phase: review`
+    and reports `run_id`. Calibration contributes no final samples.
 
 2. Replace `RUN_ID` below with that identifier and inspect the saved evidence:
 
@@ -99,7 +101,7 @@ provider-budget defaults for ordinary investigations.
     the other three cells each have three valid nonmatches. Review does not change the declared
     components, predicate, statistical settings or sample targets.
 
-3. Open fresh confirmation explicitly:
+3. If the run is at `phase: review` and you accept the evidence, start fresh confirmation:
 
     ```bash
     ithrl interaction confirm ithrl-compare-demo/case/.runs/RUN_ID --format json
@@ -126,9 +128,7 @@ provider-budget defaults for ordinary investigations.
 
 Native calibration, confirmation and active resume require `--acknowledge-model-execution` within
 separately approved limits. A saved profile or a preparation command grants no execution authority.
-Returned actions are observed and denied. Native usefulness and actual four-cell delivery require
-the integrated
-[qualification gate](https://github.com/eberkut/ithrl/issues/103).
+Returned actions are observed and denied.
 
 ## Configure the investigation and budget
 

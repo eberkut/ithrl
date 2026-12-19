@@ -16,12 +16,9 @@ tests a declared four-context probability contrast. Neither identifies a unique 
 historical cause, minimal context or an exhaustive collection of preserving contexts.
 The [ablation design](ablation-design.md) owns baseline terminology and supported composition;
 [ADR 0003](../decisions/0003-strict-fresh-baselines.md) keeps baseline sharing disabled.
-Useful native support remains gated by [#103](https://github.com/eberkut/ithrl/issues/103).
-Complete the provider-free implementations first, then conduct one integrated maintainer
-qualification campaign under #103. Separate ablation qualification is not a prerequisite for #99
-or #100. Ordinary users need not repeat that maintainer research suite. Their investigations still
-require their own frozen inputs, calibration, fresh confirmation and stated statistical scope;
-maintainer qualification supplies no universal behavioral guarantee.
+The [qualification study](explanation-qualification.md) reports subsequent native investigations.
+Neither workflow met the ordinary-use criteria on both harnesses. Each new investigation still
+requires its own frozen inputs, calibration, fresh confirmation and stated statistical scope.
 
 ## Scope and implementation recommendations
 
@@ -33,9 +30,8 @@ maintainer qualification supplies no universal behavioral guarantee.
 Both recommendations concern provider-free implementation acceptance. The worked proposals use
 the existing 120-second attempt bound and explicitly budget longer complete-family windows. They
 require no faster-profile assumption or change to the 24-hour freshness ceiling. The cost and
-sensitivity limits below define which investigations are worth attempting. Native execution and
-usefulness evidence belong to #103's separately approved runs; this study settles the design and
-prospective budget without starting those runs.
+sensitivity limits below define which investigations are worth attempting. The estimates concern
+the design and prospective budget only.
 
 Initial discovery and component variation use existing dependency-valid whole-record groups.
 Paragraph/component search, append composition, arbitrary spans, new edit domains, observation
@@ -300,9 +296,8 @@ calibration gates and inference are not the proposed family methods. Counts rese
 no sharing, replacement slots or pacing. A prospective Codex request cap of three and Copilot cap
 of one are study inputs, not product/provider defaults. Cleanup is three seconds per attempt.
 The tables reserve each attempt's full timeout and cleanup; they do not estimate expected runner
-time. Review allowances below are unmeasured planning inputs. Preserve these historical options
-when designing #103's integrated campaign, whose exact packages and complete budget must be frozen
-separately after provider-free implementation.
+time. Review allowances below are unmeasured planning inputs. The later native studies
+used separately approved plans and budgets.
 
 For alternatives with eight `3+3` screens, initial original calibration of three, postselection
 calibration of twelve and balanced confirmation `n`, the maximum is `63+4n` attempts. For
@@ -463,11 +458,9 @@ this model. Keep strict eligibility and failed evidence rather than introducing 
 This provider-free study collected no pilot observations. Token totals, billing, native process
 counts, ordinary-workflow validity rates, setup effort, search yield and practical review time
 remain unknown. Static budget admission and conditional power establish neither a useful completed
-investigation nor execution authority. The design decision is to implement these bounded workflows
-and retain the explicit 120-second packages as options for #103; broad `.95/.95` preservation
-sensitivity and moderate-interaction power are not initial acceptance promises. Native qualification
-must report whether the stated stability, validity and substantive usefulness conditions actually
-hold, including unsuccessful outcomes.
+investigation nor execution authority. The design retained
+the 120-second packages as options. It made no commitment to broad `.95/.95` preservation
+sensitivity or moderate-interaction power.
 
 ## Ordinary investigation candidates
 
@@ -537,11 +530,7 @@ unresolved refusal, concurrent creation and terminal nonreplay. Demonstrate prep
 and offline interpretation through direct-wheel and sdist-built-wheel CLIs; update the runtime
 manifest when adding modules and generate CLI reference from metadata.
 
-After all scoped provider-free features are implemented and validated, propose one integrated
-maintainer campaign under #103. Reconcile the historical ablation, alternative, interaction and
-minimality proposals into its exact packages and complete budget; none is an approved campaign
-plan by itself. Freeze data/provider destinations, current
-artifact-specific profiles and safe action denial; changed profiles require new qualification.
-Qualified capability publication needs useful ordinary completed investigations for both harnesses.
-Neither this design, an experimental label, an unsuccessful pilot nor passing synthetic checks
-supplies that gate. No provider execution, issue closure or publication is authorized by this study.
+Each native investigation requires separate approval of the inputs, provider destination,
+artifact-specific profile, action denial and budget. Changed profiles require new qualification.
+The [qualification study](explanation-qualification.md) distinguishes completed investigations
+from calibration, interrupted runs and private sensitivity analyses.
