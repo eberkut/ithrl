@@ -5,24 +5,6 @@ GitHub Copilot session at a practical cost. The [supported inputs](README.md#sup
 describe what users can run today. [Milestones](https://github.com/eberkut/ithrl/milestones)
 show the intended sequence. Each issue defines its scope, dependencies and acceptance criteria.
 
-## Context explanation (v0.6)
-
-The [context explanation milestone](https://github.com/eberkut/ithrl/milestone/5) separates
-four questions that require different evidence.
-
-| Question | Design | Workflow |
-| --- | --- | --- |
-| What changes if I remove one group from the original or a retained context? | [#61](https://github.com/eberkut/ithrl/issues/61) | [Prepare a comparison](docs/comparison.md#prepare-a-declared-removal) ([#98](https://github.com/eberkut/ithrl/issues/98)) |
-| Can distinct smaller contexts preserve the same behavior? | [#62](https://github.com/eberkut/ithrl/issues/62) | [Discover alternatives](docs/alternatives.md) ([#99](https://github.com/eberkut/ithrl/issues/99)) |
-| Does one component change the effect of another? | [#62](https://github.com/eberkut/ithrl/issues/62) | [Test an interaction](docs/interactions.md) ([#100](https://github.com/eberkut/ithrl/issues/100)) |
-| Does a candidate preserve the behavior while every eligible single removal breaks preservation? | [#63](https://github.com/eberkut/ithrl/issues/63) | [Test single-removal ablations](docs/ablation.md) ([#101](https://github.com/eberkut/ithrl/issues/101)) |
-
-Preparing one removal uses the existing comparison profiles. The other three workflows support
-provider-free use. The [qualification study](docs/research/explanation-qualification.md)
-([#103](https://github.com/eberkut/ithrl/issues/103)) found that success on a controlled task
-did not carry over to complete, useful investigations on ordinary sessions across both harnesses.
-A literal target could survive even when the answer lost essential advice.
-
 ## Portable investigations (v0.7)
 
 The [v0.7.0 milestone](https://github.com/eberkut/ithrl/milestone/6) covers the
@@ -96,10 +78,16 @@ and
 motivate candidate selection and tool-output studies. Their performance and size measurements cannot
 establish debugging usefulness. Search engines and skill optimization are out of scope.
 
-## Released capabilities
+## Completed milestones
 
-| Release | What changed |
+The [v0.6 qualification study](docs/research/explanation-qualification.md) found that a literal
+target could survive even when an answer lost essential advice. Native comparison support remains
+unchanged. Alternatives, interactions and single-removal ablation support provider-free use on
+both harnesses.
+
+| Version | What changed |
 | --- | --- |
+| [v0.6.0](https://github.com/eberkut/ithrl/milestone/5) | [Comparison preparation](docs/comparison.md#prepare-a-declared-removal) for original and retained contexts, [preserving alternatives](docs/alternatives.md), [two-component interactions](docs/interactions.md) and [single-removal ablation](docs/ablation.md) |
 | [v0.5.0](https://github.com/eberkut/ithrl/releases/tag/v0.5.0) | [Context comparison](docs/research/comparative-debugging.md), [tool output interventions](docs/research/tool-output-interventions.md), self-describing reports, cost estimates and the [agent skill](docs/agent-skill.md) |
 | [v0.4.0](https://github.com/eberkut/ithrl/releases/tag/v0.4.0) | [Experiment preparation](docs/reduction.md) and [passive compaction inspection](docs/research/passive-compaction-investigation.md) |
 | [v0.3.0](https://github.com/eberkut/ithrl/releases/tag/v0.3.0) | Retained context inspection and [paragraph removal](docs/research/ordinary-session-investigation.md) |
