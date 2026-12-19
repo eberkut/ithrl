@@ -1,5 +1,18 @@
 # CHANGELOG
 
+## v0.6.0 (2026-12-19)
+
+### Bug Fixes
+
+- Preserve task context in explanation workflows ([#122](https://github.com/eberkut/ithrl/pull/122), [`09d0ba4`](https://github.com/eberkut/ithrl/commit/09d0ba466332b04b8af9c6c462eadbabdcf7adb9))
+
+### Features
+
+- Discover bounded alternative reproducers ([#110](https://github.com/eberkut/ithrl/pull/110), [`5a7e1f0`](https://github.com/eberkut/ithrl/commit/5a7e1f0b0c3f932359f8ed25adfbc73ce20244b1))
+- Test context minimality with single-removal ablations ([#116](https://github.com/eberkut/ithrl/pull/116), [`22ac33a`](https://github.com/eberkut/ithrl/commit/22ac33a96163645e979bd375456eb8a90a66537b))
+- Test declared two-component context interactions ([#111](https://github.com/eberkut/ithrl/pull/111), [`1009273`](https://github.com/eberkut/ithrl/commit/10092730e9b8e0b844ab5d717f8f765073de0f58))
+- **prepare**: Prepare source-bound ablation comparisons ([#105](https://github.com/eberkut/ithrl/pull/105), [`2618312`](https://github.com/eberkut/ithrl/commit/2618312ae5cb19018cb59f84f395dbcd15a3356b))
+
 ## v0.5.0 (2026-11-23)
 
 ### Bug Fixes
