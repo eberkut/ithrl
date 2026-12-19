@@ -199,10 +199,14 @@ confirmation = original_samples + candidate_samples + k * (original_samples + ne
 ```
 
 Preparation checks the [shared limits](results.md#budget-a-staged-run) and the space available for
-the result snapshot. It rejects settings that cannot establish minimality even if the candidate and
-original always match and every neighbor always misses. A feasible test can still have low power.
-See the
-[design and cost study](research/single-removal-minimality.md#complete-phase-costs-and-ordinary-usefulness)
+the result snapshot. It also checks whether any combination of match counts could establish
+minimality. For preservation, the best case is a 100% match rate for the candidate and 0% for
+the original. For each neighbor, the best case is 0% for the neighbor and 100% for its separate
+original sample.
+
+Confirmation uses the observed counts. Even if preparation succeeds, a 100% match rate for both
+the candidate and the original can leave preservation unresolved. Check the
+[power and cost estimates](research/single-removal-minimality.md#complete-phase-costs-and-ordinary-usefulness)
 before choosing a native budget.
 
 ## Interpret the minimality claim
