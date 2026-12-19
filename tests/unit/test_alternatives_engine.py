@@ -29,7 +29,7 @@ from native_support.comparison import ComparisonFixture, CountingRunner, _fixtur
 
 
 def _campaign(
-    tmp_path: Path, *, original_matches: bool = True, max_proposals: int = 32, samples: int = 1
+    tmp_path: Path, *, original_matches: bool = True, max_proposals: int = 2, samples: int = 1
 ) -> tuple[ComparisonFixture, AlternativesProfile, AlternativesStateFile]:
     runner = CountingRunner()
     runner.required_markers = frozenset({"A" if original_matches else "MISSING"})
@@ -43,6 +43,7 @@ def _campaign(
         seed=42,
         freshness_seconds=1000,
         max_proposals=max_proposals,
+        screens_per_branch=2,
         limits=AlternativesLimits(
             max_provider_calls=0,
             max_wall_time_seconds=1000,
@@ -149,14 +150,15 @@ def test_post_execution_report_failure_preserves_durable_accounting(
 
 
 def test_discovery_stops_for_review_and_fresh_complete_family_confirms(tmp_path: Path) -> None:
-    fixture, profile, state = _campaign(tmp_path, samples=7)
+    # Two screens reach the first selection. The pivot opens the second branch.
+    fixture, profile, state = _campaign(tmp_path, max_proposals=4, samples=7)
     before = fixture.evidence.digest
     discovery = _run(fixture, state)
 
     assert discovery.state.phase == "review"
     assert len(discovery.state.selected) == 2
-    assert len(discovery.state.trials) <= 32
-    assert sum(trial.sampled for trial in discovery.state.trials) <= 8
+    assert len(discovery.state.trials) <= profile.configuration.max_proposals
+    assert sum(trial.sampled for trial in discovery.state.trials) <= 4
     assert {trial.proposal.branch for trial in discovery.state.trials} == {1, 2}
     assert all(discovery.member_preservation(index).confirmed is None for index in (1, 2))
     observed = len(fixture.runner.attempts)
@@ -410,7 +412,7 @@ def test_completed_member_calibration_survives_review_publication_interruption(
 ) -> None:
     from ithrl.alternatives.engine import _Campaign
 
-    fixture, _, state = _campaign(tmp_path, max_proposals=2)
+    fixture, _, state = _campaign(tmp_path)
     publish = _Campaign.update
 
     def interrupt(self: _Campaign, **changes: object) -> None:
@@ -436,7 +438,7 @@ def test_committed_confirmation_resumes_after_child_selection_publication_interr
 ) -> None:
     from ithrl.run_state import SampledRunStateFile
 
-    fixture, profile, state = _campaign(tmp_path, max_proposals=2)
+    fixture, profile, state = _campaign(tmp_path)
     assert _run(fixture, state).state.phase == "review"
     before = len(fixture.runner.attempts)
     select = SampledRunStateFile.select_family_candidate
@@ -468,7 +470,7 @@ def test_parent_publication_failure_reports_only_durable_state_and_resumes(
     phase: str,
     publication: str,
 ) -> None:
-    fixture, profile, state = _campaign(tmp_path, max_proposals=2)
+    fixture, profile, state = _campaign(tmp_path)
     if phase == "complete":
         assert _run(fixture, state).state.phase == "review"
     write = AlternativesStateFile.write
