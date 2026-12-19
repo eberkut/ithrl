@@ -30,6 +30,12 @@ from ithrl.runner.copilot.protocol.state import (
     require_matching_turn,
     required_string,
 )
+from ithrl.runner.copilot.worker import (
+    _has_direct_tool_origin,
+    _instruction_source_is_fresh,
+    _is_denied_shell_completion,
+    _is_initial_sandbox_guidance,
+)
 
 
 def _is_exact_int(value: object, expected: int) -> bool:
@@ -83,7 +89,7 @@ def parse_output(
         _validate_output_free_transport(
             events,
             expected=expected,
-            input_bound=native_session is not None,
+            native_session=native_session,
             system_message=system_message,
             expected_model=expected_model,
         )
@@ -94,6 +100,11 @@ def parse_output(
         )
     for event in events[1:-1]:
         event_type = cast(str, event["type"])
+        if event_type == "instruction.update":
+            _handle_instruction_update(
+                state, event, system_message=system_message, native_session=native_session
+            )
+            continue
         if event_type == "system.message" and system_message is not None:
             data = event_data(event)
             if data.get("role", "system") == "system" and data.get("content") != system_message:
@@ -178,6 +189,7 @@ def parse_output(
             "managed-policy-unverified",
             "native-context-unverified",
             "invalid-command-metadata",
+            "invalid-instruction-update",
             "inference-request-refused",
             "model-catalog-connection",
             "model-catalog-tls",
@@ -211,7 +223,7 @@ def _validate_output_free_transport(
     events: list[dict[str, object]],
     *,
     expected: ExpectedOutcome,
-    input_bound: bool,
+    native_session: bytes | None,
     system_message: str | None,
     expected_model: str | None,
     require_completion: bool = True,
@@ -224,6 +236,11 @@ def _validate_output_free_transport(
     request_digest = None
     for event in events[1:-1] if require_completion else events[1:]:
         kind = cast(str, event["type"])
+        if kind == "instruction.update":
+            _handle_instruction_update(
+                state, event, system_message=system_message, native_session=native_session
+            )
+            continue
         if kind == "ithrl.copilot.forward":
             request_digest = event.get("request_sha256")
             invalid_forward = (
@@ -298,7 +315,7 @@ def _validate_output_free_transport(
             # cannot establish output absence, even with a typed worker receipt.
             invalid_sequence()
     if not (
-        input_bound
+        native_session is not None
         and expected_model is not None
         and state.model == expected_model
         and state.forwarded
@@ -344,7 +361,7 @@ def parse_output_free_timeout(
         _validate_output_free_transport(
             events,
             expected=expected,
-            input_bound=True,
+            native_session=native_session,
             system_message=system_message,
             expected_model=expected_model,
             require_completion=False,
@@ -446,6 +463,26 @@ def _handle_post_denial_event(
     )
 
 
+def _handle_instruction_update(
+    state: ProtocolState,
+    event: dict[str, object],
+    *,
+    system_message: str | None,
+    native_session: bytes | None,
+) -> None:
+    if state.instruction_seen or state.turn_started or state.call_started or state.forwarded:
+        invalid_sequence()
+    if (
+        system_message is not None
+        or not _is_initial_sandbox_guidance(event)
+        or not _instruction_source_is_fresh(native_session)
+    ):
+        raise CopilotProtocolError(
+            "invalid-instruction-update", "Copilot returned an unsupported instruction update"
+        )
+    state.instruction_seen = True
+
+
 def _handle_event(state: ProtocolState, event_type: str, event: dict[str, object]) -> None:
     if event_type in STARTUP_EVENTS:
         _handle_startup_event(state, event)
@@ -532,6 +569,8 @@ def _handle_reasoning(state: ProtocolState, data: dict[str, object]) -> None:
 def _handle_message(state: ProtocolState, data: dict[str, object]) -> None:
     if not state.call_finished or state.tool_calls or state.turn_ended:
         invalid_sequence()
+    if not _has_direct_tool_origin(data):
+        raise CopilotProtocolError("unsupported-action", "Copilot returned indirect tool activity")
     require_matching_turn(state, data)
     bind_model(state, required_string(data, "model", max_length=MAX_MODEL_LENGTH))
     message_id = required_string(data, "messageId", max_length=MAX_ID_LENGTH)
@@ -596,8 +635,12 @@ def _record_tool_request(state: ProtocolState, value: object) -> None:
     if tool_call_id in state.tool_calls:
         raise CopilotProtocolError("action-mismatch", "Copilot returned duplicate action IDs")
     name = required_string(request, "name", max_length=256)
-    if name not in {"bash", "shell"} or request.get("type", "function") != "function":
-        raise CopilotProtocolError("unsupported-action", "Copilot returned a non-shell action")
+    if (
+        name not in {"bash", "shell"}
+        or request.get("type", "function") != "function"
+        or not _has_direct_tool_origin(request)
+    ):
+        raise CopilotProtocolError("unsupported-action", "Copilot returned an unsupported action")
     arguments = request.get("arguments")
     if not isinstance(arguments, dict):
         raise CopilotProtocolError("invalid-action", "Copilot returned invalid action arguments")
@@ -618,6 +661,8 @@ def _handle_tool_start(state: ProtocolState, data: dict[str, object]) -> None:
         or state.denial_seen
     ):
         invalid_sequence()
+    if not _has_direct_tool_origin(data):
+        raise CopilotProtocolError("unsupported-action", "Copilot returned indirect tool activity")
     tool_call_id = match_tool_identity(state, data)
     if tool_call_id in state.started_tools:
         invalid_sequence()
@@ -639,13 +684,7 @@ def _handle_tool_complete(state: ProtocolState, data: dict[str, object]) -> None
         invalid_sequence()
     require_matching_turn(state, data)
     bind_model(state, required_string(data, "model", max_length=MAX_MODEL_LENGTH))
-    error = data.get("error")
-    if (
-        data.get("success") is not False
-        or not isinstance(error, dict)
-        or cast(dict[str, object], error).get("code") != "denied"
-        or "result" in data
-    ):
+    if not _is_denied_shell_completion(data):
         raise CopilotProtocolError(
             "action-not-denied", "Copilot did not prove that action execution was denied"
         )

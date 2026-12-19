@@ -7,7 +7,7 @@ import json
 import ssl
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -563,6 +563,31 @@ def _install_sdk(monkeypatch: pytest.MonkeyPatch, *, client: type[Any], handler:
             ),
         ),
     )
+
+
+def _install_event_sdk(
+    monkeypatch: pytest.MonkeyPatch, session: type[Any], recorded: dict[str, Any]
+) -> None:
+    class Client:
+        def __init__(self, **options: Any) -> None:
+            recorded["handler"] = options["models"]["request_handler"]
+
+        async def start(self) -> None:
+            pass
+
+        async def stop(self) -> None:
+            recorded["stopped"] = True
+
+        async def resume_session(self, session_id: str, **options: Any) -> Any:
+            recorded["on_event"] = options["events"]["on_event"]
+            return session()
+
+    class Handler:
+        async def send_request(self, outgoing: httpx.Request, context: object) -> httpx.Response:
+            recorded["forwards"] += 1
+            return httpx.Response(200, request=outgoing, content=b"{}")
+
+    _install_sdk(monkeypatch, client=Client, handler=Handler)
 
 
 def _permission_event(verified: bool = True) -> dict[str, object]:
@@ -1121,26 +1146,7 @@ def test_sdk_passive_commands_notification_preserves_startup_or_native_error(
                 emit({"type": "assistant.idle", "data": {}})
             return SimpleNamespace(message_ids=[])
 
-    class Client:
-        def __init__(self, **options: Any) -> None:
-            recorded["handler"] = options["models"]["request_handler"]
-
-        async def start(self) -> None:
-            pass
-
-        async def stop(self) -> None:
-            recorded["stopped"] = True
-
-        async def resume_session(self, session_id: str, **options: Any) -> Session:
-            recorded["on_event"] = options["events"]["on_event"]
-            return Session()
-
-    class Handler:
-        async def send_request(self, outgoing: httpx.Request, context: object) -> httpx.Response:
-            recorded["forwards"] += 1
-            return httpx.Response(200, request=outgoing, content=b"{}")
-
-    _install_sdk(monkeypatch, client=Client, handler=Handler)
+    _install_event_sdk(monkeypatch, Session, recorded)
     successful = allowed and not native_error
     assert asyncio.run(worker._run_session(Path("/fixture/copilot"), request)) == (
         0 if successful else 70
@@ -1174,6 +1180,14 @@ def test_sdk_passive_commands_notification_preserves_startup_or_native_error(
         ("assistant.idle", 70, 2),
         ("tool.execution_complete", 0, 1),
         ("shell-two", 0, 1),
+        ("shell-three-wrapped", 0, 1),
+        ("shell-program-request", 70, 1),
+        ("shell-mcp-start", 70, 1),
+        ("shell-program-completion", 70, 1),
+        ("shell-denial-null", 0, 1),
+        ("shell-denial-output", 70, 1),
+        ("shell-denial-mismatch", 70, 1),
+        ("shell-denial-execution", 70, 1),
         ("shell-followup-race", 0, 1),
         ("shell-no-action", 0, 1),
         ("shell-32", 0, 1),
@@ -1292,6 +1306,14 @@ def test_sdk_worker_empty_batch_adds_no_messages_and_emits_native_events(
                         )
 
             def emit(kind: str, data: dict[str, object]) -> None:
+                if event_kind == "shell-program-request" and kind == "assistant.message":
+                    requests = data["toolRequests"]
+                    assert isinstance(requests, list)
+                    requests[0]["caller"] = {"type": "program", "callerId": "fixture"}
+                if event_kind == "shell-mcp-start" and kind == "tool.execution_start":
+                    data["mcpToolName"] = "bash"
+                if event_kind == "shell-program-completion" and kind == "tool.execution_complete":
+                    data["programToolCallId"] = "fixture"
                 self.callback(SimpleNamespace(to_dict=lambda: {"type": kind, "data": data}))
 
             if event_kind == "shell-no-action":
@@ -1301,15 +1323,11 @@ def test_sdk_worker_empty_batch_adds_no_messages_and_emits_native_events(
                 )
                 emit("assistant.idle", {})
             elif shell_event:
-                count = (
-                    33
-                    if event_kind == "shell-limit"
-                    else (
-                        32
-                        if event_kind == "shell-32"
-                        else (2 if event_kind.startswith("shell-") else 1)
-                    )
-                )
+                count = {
+                    "shell-limit": 33,
+                    "shell-32": 32,
+                    "shell-three-wrapped": 3,
+                }.get(event_kind, 2 if event_kind.startswith("shell-") else 1)
                 ids = [f"tool-{index}" for index in range(count)]
                 if event_kind == "shell-duplicate-request":
                     ids[1] = ids[0]
@@ -1331,15 +1349,38 @@ def test_sdk_worker_empty_batch_adds_no_messages_and_emits_native_events(
                 for index, identity in enumerate(ids):
                     if event_kind == "shell-missing" and index == 1:
                         continue
+                    denial: dict[str, object] = {
+                        "toolCallId": "unmatched" if event_kind == "shell-unmatched" else identity,
+                        "success": event_kind == "shell-success",
+                        "error": {"code": "denied"},
+                    }
+                    if event_kind == "shell-denial-null":
+                        denial["result"] = None
+                    if event_kind == "shell-three-wrapped":
+                        text = "Permission denied by fixture policy."
+                        denial["error"] = {"code": "denied", "message": text}
+                        denial["result"] = {
+                            "content": text,
+                            "detailedContent": text,
+                            "structuredContent": {"shellId": f"fixture-shell-{index}"},
+                        }
+                    if event_kind in {"shell-denial-output", "shell-denial-mismatch"}:
+                        denial["error"] = {
+                            "code": "denied",
+                            "message": "Permission denied by fixture policy.",
+                        }
+                        denial["result"] = {
+                            "content": "Unrelated command output.",
+                            "detailedContent": "Unrelated command output.",
+                            "structuredContent": {"shellId": "fixture-shell"},
+                        }
+                        if event_kind == "shell-denial-output":
+                            denial["result"] = {"stdout": "Unrelated command output."}
+                    if event_kind == "shell-denial-execution":
+                        denial["shellExecution"] = {"exitCode": 0}
                     emit(
                         "tool.execution_complete",
-                        {
-                            "toolCallId": "unmatched"
-                            if event_kind == "shell-unmatched"
-                            else identity,
-                            "success": event_kind == "shell-success",
-                            "error": {"code": "denied"},
-                        },
+                        denial,
                     )
                     if event_kind == "shell-duplicate" and index == 0:
                         emit(
@@ -1406,10 +1447,24 @@ def test_sdk_worker_empty_batch_adds_no_messages_and_emits_native_events(
     assert events[0]["type"] == "ithrl.copilot.input"
     assert events[-1]["type"] == "ithrl.copilot.complete"
     assert events[-1]["success"] is (exit_code == 0)
-    if exit_code == 0 and event_kind in {"shell-two", "shell-32"}:
+    if exit_code == 0 and event_kind in {"shell-two", "shell-32", "shell-three-wrapped"}:
         completions = [event for event in events if event["type"] == "tool.execution_complete"]
-        assert len(completions) == (32 if event_kind == "shell-32" else 2)
+        assert len(completions) == (
+            32 if event_kind == "shell-32" else (3 if event_kind == "shell-three-wrapped" else 2)
+        )
         assert len({event["data"]["toolCallId"] for event in completions}) == len(completions)
+        if event_kind == "shell-three-wrapped":
+            for index, event in enumerate(completions):
+                assert event["data"] == {
+                    "toolCallId": f"tool-{index}",
+                    "success": False,
+                    "error": {"code": "denied", "message": "Permission denied by fixture policy."},
+                    "result": {
+                        "content": "Permission denied by fixture policy.",
+                        "detailedContent": "Permission denied by fixture policy.",
+                        "structuredContent": {"shellId": f"fixture-shell-{index}"},
+                    },
+                }
     actual_forwards = min(forwards, 1) if policy_verified and context_verified else 0
     assert events[-1]["provider_calls_started"] == actual_forwards
     assert recorded.get("physical_forwards", 0) == actual_forwards
@@ -1424,3 +1479,438 @@ def test_sdk_worker_empty_batch_adds_no_messages_and_emits_native_events(
     assert "Captured fixture guidance" not in repr(
         [event for event in events if event["type"] != "system.message"]
     )
+
+
+def test_restored_input_repr_keeps_messages_and_history_private() -> None:
+    restored = worker._RestoredInput(
+        ("Private system", "Private guidance", "Private task"), [{"output": "Private output"}]
+    )
+    assert "Private" not in repr(restored)
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["missing", "duplicate", "orphan", "failed", "nontext", "extra-turn", "assistant-text"],
+)
+def test_restored_tool_history_requires_complete_text_batches(change: str) -> None:
+    call = {"toolCallId": "a", "name": "read", "arguments": {}}
+    request = {
+        "type": "assistant.message",
+        "data": {
+            "content": "Explanation" if change == "assistant-text" else "",
+            "toolRequests": [call, call] if change == "duplicate" else [call],
+        },
+    }
+    completion = {
+        "type": "tool.execution_complete",
+        "data": {
+            "toolCallId": "b" if change == "orphan" else "a",
+            "success": change != "failed",
+            "result": {"content": None if change == "nontext" else "Result"},
+        },
+    }
+    records = [request]
+    if change == "extra-turn":
+        records.append(request)
+    if change != "missing":
+        records.append(completion)
+    with pytest.raises(worker.WorkerError, match="Copilot restored"):
+        worker._restored_tools(iter(records))
+
+
+_REPLAY_SYSTEM = "Fixture captured guidance."
+_REPLAY_GUIDANCE = "Fixture runtime sandbox guidance."
+_REPLAY_TASK = "Effective task."
+
+
+def _replay_records(instruction: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {"type": "session.start"},
+        {"type": "session.context_changed"},
+        instruction,
+        {
+            "type": "user.message",
+            "data": {"content": "Raw task.", "transformedContent": _REPLAY_TASK},
+        },
+        {
+            "type": "system.message",
+            "data": {"role": "system", "content": _REPLAY_SYSTEM},
+        },
+        {
+            "type": "assistant.message",
+            "data": {
+                "content": "",
+                "toolRequests": [
+                    {"toolCallId": "a", "name": "read", "type": "function", "arguments": {}},
+                    {"toolCallId": "b", "name": "list", "arguments": {}},
+                ],
+            },
+        },
+        # The SDK emits parallel results in call order, not finish order.
+        {
+            "type": "tool.execution_complete",
+            "data": {
+                "toolCallId": "b",
+                "success": True,
+                "isUserRequested": False,
+                "result": {"content": "Listing.", "contents": [], "citableSources": None},
+            },
+        },
+        {
+            "type": "tool.execution_complete",
+            "data": {"toolCallId": "a", "success": True, "result": {"content": "Diagnostic."}},
+        },
+    ]
+
+
+def _replay_body() -> dict[str, Any]:
+    return {
+        "model": "fixture-model",
+        "input": [
+            {
+                "type": "message",
+                "role": "system",
+                "content": [
+                    {
+                        "type": "input_text",
+                        "text": _REPLAY_SYSTEM,
+                        "prompt_cache_breakpoint": {"mode": "explicit"},
+                    }
+                ],
+            },
+            {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": _REPLAY_GUIDANCE}],
+            },
+            {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": _REPLAY_TASK}],
+            },
+            {
+                "type": "function_call",
+                "id": "fc_a",
+                "call_id": "a",
+                "status": "completed",
+                "name": "read",
+                "arguments": "{}",
+            },
+            {
+                "type": "function_call",
+                "id": "fc_b",
+                "call_id": "b",
+                "status": "completed",
+                "name": "list",
+                "arguments": "{}",
+            },
+            {"type": "function_call_output", "call_id": "a", "output": "Diagnostic."},
+            {"type": "function_call_output", "call_id": "b", "output": "Listing."},
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    "change", ["omitted", "duplicate", "late", "system", "task", "role", "extra", "override"]
+)
+def test_restored_post_rejects_changed_delivery(change: str) -> None:
+    body = _replay_body()
+    messages = body["input"]
+    if change == "omitted":
+        del messages[1]
+    elif change == "duplicate":
+        messages.append(messages[1])
+    elif change == "late":
+        messages[1], messages[2] = messages[2], messages[1]
+    elif change == "system":
+        messages[0]["content"][0]["text"] = "Default system."
+    elif change == "task":
+        messages[2]["content"][0]["text"] = "Raw task."
+    elif change == "role":
+        messages[1]["role"] = "system"
+    elif change == "extra":
+        messages[1]["content"].append(messages[1]["content"][0])
+    elif change == "override":
+        body["instructions"] = "Another instruction."
+    outgoing = httpx.Request("POST", "https://api.githubcopilot.com/responses", json=body)
+    with pytest.raises(worker.WorkerError, match="restored inference input"):
+        worker._managed_request(
+            outgoing,
+            _context(),
+            session_id="session-1",
+            restored=worker._RestoredInput(
+                (_REPLAY_SYSTEM, _REPLAY_GUIDANCE, _REPLAY_TASK),
+                _replay_body()["input"][3:],
+            ),
+        )
+
+
+def test_restored_arguments_preserve_model_visible_number_spelling() -> None:
+    body = _replay_body()
+    _, call = worker._restored_call(
+        {"toolCallId": "a", "name": "read", "arguments": {"threshold": 0.00001}}
+    )
+    restored = worker._RestoredInput(
+        (_REPLAY_SYSTEM, _REPLAY_GUIDANCE, _REPLAY_TASK), [call, *body["input"][4:]]
+    )
+    body["input"][3]["arguments"] = '{"threshold":1e-05}'
+    worker._verify_restored_guidance(body, restored)
+    body["input"][3]["arguments"] = '{"threshold":0.00001}'
+    with pytest.raises(worker.WorkerError, match="restored inference input"):
+        worker._verify_restored_guidance(body, restored)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "valid",
+        "replay",
+        "replay-mismatch",
+        "replay-drop",
+        "replay-extra",
+        "replay-arguments",
+        "replay-result",
+        "replay-order",
+        "replay-subagent",
+        "replay-custom",
+        "replay-program",
+        "replay-server",
+        "replay-compacted",
+        "replay-binary",
+        "replay-contents",
+        "replay-citation",
+        "replay-deferred",
+        "replay-attachment",
+        "replay-host",
+        "replay-fresh",
+        "malformed-source",
+        "developer",
+        "captured",
+        "restored",
+        "duplicate",
+        "late",
+        "after-forward",
+        "after-denial",
+        "authority",
+        "ephemeral",
+        "encoding",
+        "nonfinite",
+        "nonserializable",
+    ],
+)
+def test_initial_runtime_guidance_is_checked_by_worker_and_host_parser(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    change: str,
+) -> None:
+    request = _request(tmp_path)
+    replay = change.startswith("replay")
+    bad_delivery = replay and change not in ("replay", "replay-fresh")
+    request["systemMessage"] = _REPLAY_SYSTEM if replay or change == "captured" else None
+    if change == "after-denial":
+        request["target"] = "shell-action"
+    instruction = {
+        "type": "instruction.update",
+        "data": {
+            "authority": "runtime",
+            "boundary": "nextModelRequest",
+            "content": _REPLAY_GUIDANCE,
+            "fallback": "rebuildSystemPrompt",
+            "lifetime": "persistent",
+            "name": "sandbox-guidance",
+        },
+    }
+    if change == "authority":
+        instruction["data"]["authority"] = "host"
+    elif change == "ephemeral":
+        instruction["ephemeral"] = True
+    elif change == "encoding":
+        instruction["data"]["content"] = "\ud800"
+    elif change == "nonfinite":
+        instruction["data"]["content"] = float("nan")  # ty: ignore[invalid-assignment]
+    elif change == "nonserializable":
+        instruction["data"]["content"] = object()  # ty: ignore[invalid-assignment]
+    native = Path(request["nativeSession"])
+    native.write_bytes(b'{"type":"session.start"}\n')
+    outgoing = _outgoing()
+    if change == "malformed-source":
+        native.write_bytes(b'{"type":"session.start","type":"session.start"}\n')
+    if change == "developer":
+        native.write_bytes(
+            native.read_bytes()
+            + b'{"type":"system.message","data":{"role":"developer","content":"Guidance."}}\n'
+        )
+    if replay:
+        records = _replay_records(instruction)
+        if change == "replay-subagent":
+            records[-1]["agentId"] = "other"
+        elif change == "replay-custom":
+            records[5]["data"]["toolRequests"][0]["type"] = "custom"
+        elif change == "replay-program":
+            records[-1]["data"]["programToolCallId"] = "program"
+        elif change == "replay-server":
+            records[5]["data"]["serverTools"] = {
+                "provider": "openai",
+                "functionCallNamespaces": {"a": "fixture"},
+            }
+        elif change == "replay-compacted":
+            records.append({"type": "session.compaction_complete", "data": {"success": True}})
+        elif change == "replay-binary":
+            records[-1]["data"]["result"]["binaryResultsForLlm"] = [
+                {
+                    "type": "image",
+                    "mimeType": "image/png",
+                    "byteLength": 40,
+                    "omittedReason": "too_large",
+                }
+            ]
+        elif change == "replay-contents":
+            records[-1]["data"]["result"]["contents"] = [{"type": "text", "text": "Other."}]
+        elif change == "replay-citation":
+            records[-1]["data"]["result"]["citableSources"] = [{"id": "s", "content": "Other."}]
+        elif change == "replay-deferred":
+            records[-1]["data"]["result"]["toolReferences"] = ["deferred_tool"]
+        elif change == "replay-attachment":
+            records[3]["data"]["attachments"] = [
+                {"type": "blob", "mimeType": "image/png", "data": "iVBORw0KGgo="}
+            ]
+        elif change == "replay-host":
+            records[3]["data"]["hostInstructionsAfter"] = [
+                {"messageId": "fixture", "role": "system", "content": "Fixture guidance."}
+            ]
+        native.write_bytes(b"".join(json.dumps(row).encode() + b"\n" for row in records))
+        body = _replay_body()
+        if change == "replay-mismatch":
+            body["input"][1]["content"][0]["text"] = "Unrelated instruction."
+        elif change == "replay-drop":
+            del body["input"][3:]
+        elif change == "replay-extra":
+            body["input"].append(body["input"][-1])
+        elif change == "replay-arguments":
+            body["input"][3]["arguments"] = '{"path":"other"}'
+        elif change == "replay-result":
+            body["input"][-1]["output"] = "Stale result."
+        elif change == "replay-order":
+            body["input"][-2:] = reversed(body["input"][-2:])
+        outgoing = httpx.Request("POST", "https://api.githubcopilot.com/responses", json=body)
+    if change == "restored":
+        native.write_bytes(native.read_bytes() + json.dumps(instruction).encode() + b"\n")
+    native.chmod(0o600)
+    recorded: dict[str, Any] = {"forwards": 0}
+
+    class Session:
+        def __init__(self) -> None:
+            self.rpc = self
+
+        async def send_messages(self, _message: object) -> SimpleNamespace:
+            def emit(kind: str, **data: object) -> None:
+                recorded["on_event"](SimpleNamespace(to_dict=lambda: {"type": kind, "data": data}))
+
+            def update() -> None:
+                recorded["on_event"](SimpleNamespace(to_dict=lambda: instruction))
+
+            recorded["on_event"](SimpleNamespace(to_dict=_permission_event))
+            if request["systemMessage"] is not None:
+                emit("system.message", content=request["systemMessage"])
+            if change == "late":
+                emit("assistant.turn_start", turnId="fixture-turn")
+            if not bad_delivery and change not in ("after-forward", "after-denial", "replay"):
+                update()
+                if change == "duplicate":
+                    update()
+            if change != "late":
+                emit("assistant.turn_start", turnId="fixture-turn")
+            emit("model.call_start", turnId="fixture-turn", model=request["model"])
+            permitted = change in ("valid", "replay", "after-forward", "after-denial")
+            if permitted:
+                await recorded["handler"].send_request(outgoing, _context())
+                emit(
+                    "model.call_finished",
+                    turnId="fixture-turn",
+                    model=request["model"],
+                    outcome="success",
+                )
+                tools = []
+                if change == "after-denial":
+                    tools = [
+                        {
+                            "toolCallId": "fixture-call",
+                            "name": "bash",
+                            "arguments": {"command": "pwd"},
+                        }
+                    ]
+                emit(
+                    "assistant.message",
+                    messageId="fixture-message",
+                    turnId="fixture-turn",
+                    model=request["model"],
+                    content="Fixture complete." if not tools else "",
+                    toolRequests=tools,
+                )
+                if tools:
+                    emit(
+                        "tool.execution_start",
+                        toolCallId="fixture-call",
+                        toolName="bash",
+                        turnId="fixture-turn",
+                        model=request["model"],
+                        arguments={"command": "pwd"},
+                    )
+                    emit(
+                        "tool.execution_complete",
+                        toolCallId="fixture-call",
+                        turnId="fixture-turn",
+                        model=request["model"],
+                        success=False,
+                        error={"code": "denied"},
+                    )
+                if change not in ("valid", "replay"):
+                    update()
+            else:
+                with pytest.raises(worker.WorkerError):
+                    await recorded["handler"].send_request(outgoing, _context())
+            emit("assistant.turn_end", turnId="fixture-turn")
+            emit("assistant.idle")
+            return SimpleNamespace(message_ids=[])
+
+    _install_event_sdk(monkeypatch, Session, recorded)
+    scans = 0
+    source_records = worker._source_records
+
+    def counted_records(data: bytes) -> Iterator[dict[str, object]]:
+        nonlocal scans
+        scans += 1
+        return source_records(data)
+
+    monkeypatch.setattr(worker, "_source_records", counted_records)
+    successful = change in ("valid", "replay")
+    assert asyncio.run(worker._run_session(Path("/fixture/copilot"), request)) == (
+        0 if successful else 70
+    )
+    output = capsys.readouterr().out.encode()
+    documents = [json.loads(line) for line in output.splitlines()]
+    assert scans == 1
+    updates = [event for event in documents if event["type"] == "instruction.update"]
+    if bad_delivery or change in ("nonfinite", "nonserializable", "replay"):
+        assert not updates
+    else:
+        assert updates == [instruction] * (2 if change == "duplicate" else 1)
+    assert recorded["stopped"]
+    assert recorded["forwards"] == int(successful or change in ("after-forward", "after-denial"))
+    options = {
+        "expected": request["target"],
+        "native_session": native.read_bytes(),
+        "system_message": request["systemMessage"],
+        "expected_model": request["model"],
+    }
+    if successful:
+        assert parse_output(output, **options).final_text == "Fixture complete."
+        assert scans == (2 if change == "valid" else 1)  # Host independently checks fresh guidance.
+    else:
+        assert documents[-1]["failure_code"] == (
+            "inference-request-refused" if bad_delivery else "invalid-instruction-update"
+        )
+        with pytest.raises(CopilotProtocolError) as caught:
+            parse_output(output, **options)
+        assert "Fixture runtime" not in str(caught.value)

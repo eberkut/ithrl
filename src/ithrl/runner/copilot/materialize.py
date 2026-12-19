@@ -18,6 +18,7 @@ from ithrl.extraction import validate_extracted_case
 from ithrl.mutation import MutationError, TextAppend, append_message_text, message_text
 from ithrl.runner.contracts import PreparedAttempt, _validate_attempt_identities
 from ithrl.runner.copilot.policy import CAPTURE_TYPE, MATERIALIZATION, SOURCE_SCHEMA
+from ithrl.runner.copilot.worker import WorkerError, _source_guidance
 from ithrl.text_sections import (
     TextSectionCatalog,
     TextSectionError,
@@ -104,6 +105,7 @@ def materialize_copilot_attempt(attempt: PreparedAttempt) -> CopilotMaterializat
     except AdapterError:
         _unsupported("the retained Copilot context has invalid native relationships")
     candidate_records = candidate_session.records
+    _validate_restored_guidance(candidate_records)
     _validate_complete_tool_work(candidate_records)
     return CopilotMaterialization(
         native_session=native_session,
@@ -152,6 +154,10 @@ def _materialize_session(
     boundary = decision.selector.context_before_line
     retained = frozenset(attempt.candidate.retained_context_ids)
     selected = _selected_context(attempt.evidence.context.nodes, records, boundary, retained)
+    if _validate_restored_guidance(records[:boundary]) and not any(
+        record["type"] == "instruction.update" for _, _, record in selected
+    ):
+        _unsupported("the candidate removes captured Copilot instruction context")
     try:
         fixed_input = decision_input_node_id(
             session, decision.selector, attempt.evidence.context, records=records
@@ -278,6 +284,15 @@ def _mutate_record(
     except (UnicodeError, ValueError):
         _unsupported("mutation cannot be encoded as a native Copilot record")
     return encoded + ending
+
+
+def _validate_restored_guidance(records: tuple[JsonObject, ...]) -> bool:
+    """Return whether the prefix contains a supported instruction update."""
+    try:
+        _, restored = _source_guidance(records)
+        return restored is not None
+    except WorkerError:
+        _unsupported("restored Copilot instruction updates require unsupported replay semantics")
 
 
 def _validate_complete_tool_work(records: tuple[JsonObject, ...]) -> None:

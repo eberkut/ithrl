@@ -37,6 +37,11 @@ SUPPORTED_EVENTS = frozenset(
         "prompt_cache_break",
         "system.message",
         "commands.changed",
+        "instruction.update",
+        # Decode failure tails so they cannot mask an earlier provider error.
+        # Neither event is accepted in a successful turn.
+        "assistant.turn_retry",
+        "agent.interrupted",
         "assistant.idle",
         "assistant.message",
         "assistant.reasoning",

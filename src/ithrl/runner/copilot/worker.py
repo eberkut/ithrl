@@ -12,6 +12,10 @@ import ssl
 import stat
 import sys
 import threading
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass
+from io import BytesIO
+from itertools import chain, islice
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Never, Protocol, cast, override
 from urllib.parse import SplitResult, urlsplit
@@ -55,6 +59,7 @@ _ALLOWED_EVENTS = frozenset(
         "session.mcp_servers_loaded",
         "system.message",
         "commands.changed",
+        "instruction.update",
         "pending_messages.modified",
         "prompt_cache_break",
         "session.usage_info",
@@ -104,6 +109,326 @@ def _valid_commands_changed(data: object) -> bool:
             )
             for command in commands
         )
+    )
+
+
+def _is_initial_sandbox_guidance(event: Mapping[str, object]) -> bool:
+    """Recognize runtime sandbox guidance; callers prove its position and origin."""
+
+    data = event.get("data")
+    if (
+        event.get("agentId") is not None
+        or event.get("ephemeral", False) is not False
+        or not isinstance(data, dict)
+        or not {"authority", "boundary", "content", "fallback", "lifetime", "name"}
+        <= data.keys()
+        <= {"authority", "boundary", "content", "fallback", "lifetime", "name", "postInitial"}
+        or data.get("postInitial", False) is not False
+        or data.get("authority") != "runtime"
+        or data.get("boundary") != "nextModelRequest"
+        or data.get("fallback") != "rebuildSystemPrompt"
+        or data.get("lifetime") != "persistent"
+        or data.get("name") != "sandbox-guidance"
+        or not isinstance(data.get("content"), str)
+    ):
+        return False
+    try:
+        return 0 < len(data["content"].encode("utf-8")) <= _MAX_OUTPUT_LINE_BYTES
+    except UnicodeError:
+        return False
+
+
+def _source_records(native: bytes) -> Iterator[dict[str, object]]:
+    # Stream ordinary JSONL without copying the entire history into a list.
+    for line in native.splitlines() if b"\r" in native else BytesIO(native):
+        record = json.loads(
+            line,
+            object_pairs_hook=_object_without_duplicates,
+            parse_constant=_reject_constant,
+        )
+        if not isinstance(record, dict) or not isinstance(record.get("type"), str):
+            raise ValueError
+        yield record
+
+
+def _has_captured_instructions(record: Mapping[str, object]) -> bool:
+    if record["type"] != "user.message":
+        return record["type"] in (
+            "instruction.update",
+            "system.message",
+            "skill.invoked",
+            "skill.context_delivered",
+            "skill.context_delivered_ref",
+        )
+    data = record.get("data")
+    return isinstance(data, dict) and (
+        data.get("hostInstructionsBefore") not in (None, [])
+        or data.get("hostInstructionsAfter") not in (None, [])
+    )
+
+
+def _instruction_source_is_fresh(native: bytes | None) -> bool:
+    """Fresh runtime guidance requires a source with no captured instructions."""
+
+    if not native or len(native) > MAX_NATIVE_SESSION_BYTES:
+        return False
+    try:
+        return not any(_has_captured_instructions(record) for record in _source_records(native))
+    except (ValueError, RecursionError, WorkerError):
+        return False
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _RestoredInput:
+    messages: tuple[str, str, str]
+    tools: list[dict[str, object]]
+
+
+def _has_direct_tool_origin(data: Mapping[str, object]) -> bool:
+    """The SDK can attribute a call on the request, start or completion alone."""
+    user_requested = data.get("isUserRequested")
+    return (user_requested is None or user_requested is False) and all(
+        data.get(field) is None
+        for field in (
+            "agentId",
+            "parentToolCallId",
+            "caller",
+            "programToolCallId",
+            "serverTools",
+            "mcpServerName",
+            "mcpServerDisplayName",
+            "mcpConfigServerName",
+            "mcpConfigSource",
+            "mcpToolName",
+            "mcpTransport",
+            "mcpMeta",
+            "mcpResultMeta",
+        )
+    )
+
+
+def _restored_call(call: object) -> tuple[str, dict[str, object]]:
+    if (
+        not isinstance(call, dict)
+        or call.get("type", "function") != "function"
+        or not _has_direct_tool_origin(call)
+        or not isinstance(key := call.get("toolCallId"), str)
+        or not key
+        or not isinstance(call.get("name"), str)
+        or not isinstance(call.get("arguments"), dict)
+    ):
+        raise WorkerError("Copilot restored tool request is invalid")
+    return key, {
+        "type": "function_call",
+        "id": f"fc_{key}",
+        "call_id": key,
+        "name": call["name"],
+        "status": "completed",
+        "arguments": json.dumps(call["arguments"], ensure_ascii=False, separators=(",", ":")),
+    }
+
+
+def _require_primary_record(record: Mapping[str, object]) -> None:
+    # Older Copilot event logs carried subagent ownership inside the event data.
+    data = record.get("data")
+    if record.get("agentId") is not None or (
+        isinstance(data, dict)
+        and (data.get("agentId") is not None or data.get("parentToolCallId") is not None)
+    ):
+        raise WorkerError("Copilot restored subagent history is unsupported")
+
+
+def _passive_replay_event(kind: object, data: dict[str, object]) -> bool:
+    """Only skip records known to leave the restored conversation intact."""
+    if kind == "session.compaction_complete":
+        outcome = data.get("outcome")
+        # Older successful compactions have no outcome and replaced history.
+        if data.get("success") is False:
+            return outcome in (None, "failed", "discarded")
+        return data.get("success") is True and outcome == "discarded"
+    if kind == "session.truncation":
+        for removed, before, after in (
+            (
+                "messagesRemovedDuringTruncation",
+                "preTruncationMessagesLength",
+                "postTruncationMessagesLength",
+            ),
+            (
+                "tokensRemovedDuringTruncation",
+                "preTruncationTokensInMessages",
+                "postTruncationTokensInMessages",
+            ),
+        ):
+            counts = (data.get(removed), data.get(before), data.get(after))
+            if not all(type(n) is int and n >= 0 for n in counts):
+                return False
+            if data[removed] != 0 or data[before] != data[after]:
+                return False
+        return True
+    return kind in (
+        "assistant.turn_start",
+        "assistant.turn_end",
+        "assistant.usage",
+        "model.turn_started",
+        "model.call_start",
+        "model.call_finished",
+        "model.call_final_result",
+        "session.compaction_start",
+        "session.compaction_summarized",
+        "session.tool_baseline",
+        "session.usage_checkpoint",
+        "session.usage_info",
+        "session.usage_record",
+        "tool.execution_start",
+    )
+
+
+def _restored_tools(records: Iterator[Mapping[str, object]]) -> list[dict[str, object]]:
+    """Project complete tool batches in request order, regardless of completion order."""
+    items: list[dict[str, object]] = []
+    pending: dict[str, dict[str, object]] = {}
+    seen: set[str] = set()
+    for record in records:
+        _require_primary_record(record)
+        kind = record["type"]
+        data = record.get("data")
+        if not isinstance(data, dict) or not _has_direct_tool_origin(data):
+            raise WorkerError("Copilot restored tool history is invalid")
+        if kind == "assistant.message":
+            calls = data.get("toolRequests")
+            if pending or data.get("content") != "" or not isinstance(calls, list) or not calls:
+                raise WorkerError("Copilot restored assistant message is unsupported")
+            for call in calls:
+                key, item = _restored_call(call)
+                if key in seen:
+                    raise WorkerError("Copilot restored tool request is repeated")
+                seen.add(key)
+                items.append(item)
+                pending[key] = {"type": "function_call_output", "call_id": key}
+            items.extend(pending.values())
+        elif kind == "tool.execution_complete":
+            key = data.get("toolCallId")
+            result = data.get("result")
+            if (
+                not isinstance(key, str)
+                or key not in pending
+                or data.get("success") is not True
+                or not isinstance(result, dict)
+                or not _has_direct_tool_origin(result)
+                or not isinstance(result.get("content"), str)
+                or any(
+                    result.get(field) not in (None, [])
+                    for field in (
+                        "binaryResultsForLlm",
+                        "contents",
+                        "citableSources",
+                        "toolReferences",
+                    )
+                )
+            ):
+                raise WorkerError("Copilot restored tool result is unsupported")
+            pending.pop(key)["output"] = result["content"]
+        elif not _passive_replay_event(kind, data):
+            raise WorkerError("Copilot restored instruction sequence is unsupported")
+    if pending:
+        raise WorkerError("Copilot restored tool results are incomplete")
+    return items
+
+
+def _source_guidance(
+    records: Iterable[Mapping[str, object]],
+) -> tuple[bool, _RestoredInput | None]:
+    """Determine freshness and restored input together from one native record stream."""
+    stream = iter(records)
+    prefix = tuple(islice(stream, 5))
+    kinds = tuple(record["type"] for record in prefix)
+    if "instruction.update" not in kinds:
+        fresh = bool(prefix)
+        for record in chain(prefix, stream):
+            if record["type"] == "instruction.update":
+                raise WorkerError("Copilot instruction update is not initial")
+            if _has_captured_instructions(record):
+                fresh = False
+        return fresh, None
+    for record in prefix:
+        _require_primary_record(record)
+    if kinds != (
+        "session.start",
+        "session.context_changed",
+        "instruction.update",
+        "user.message",
+        "system.message",
+    ) or not _is_initial_sandbox_guidance(prefix[2]):
+        raise WorkerError("Copilot restored instruction sequence is unsupported")
+    instruction, user, system = (record.get("data") for record in prefix[2:])
+    if (
+        not isinstance(instruction, dict)
+        or not isinstance(user, dict)
+        or user.get("attachments") not in (None, [])
+        or _has_captured_instructions(prefix[3])
+        or not isinstance(system, dict)
+    ):
+        raise WorkerError("Copilot restored instruction context is invalid")
+    prompt = system.get("content")
+    task = user.get("transformedContent", user.get("content"))
+    if (
+        system.get("role") != "system"
+        or not isinstance(prompt, str)
+        or not prompt
+        or not isinstance(task, str)
+        or not task
+    ):
+        raise WorkerError("Copilot restored instruction context is invalid")
+    guidance = cast(str, instruction["content"])  # Validated by _is_initial_sandbox_guidance.
+    if guidance in prompt or guidance in task:
+        raise WorkerError("Copilot restored guidance is repeated in its source")
+    return False, _RestoredInput((prompt, guidance, task), _restored_tools(stream))
+
+
+def _is_denied_shell_completion(data: dict[str, object]) -> bool:
+    """Recognize denial-only native payloads; callers prove identity and policy."""
+
+    error = data.get("error")
+    if (
+        data.get("success") is not False
+        or not _has_direct_tool_origin(data)
+        or not isinstance(error, dict)
+        or error.get("code") != "denied"
+        or any(
+            data.get(field) is not None
+            for field in (
+                "stdout",
+                "stderr",
+                "output",
+                "exitCode",
+                "shellExecution",
+                "fileEdits",
+                "toolUsage",
+            )
+        )
+    ):
+        return False
+    result = data.get("result")
+    if result is None:
+        return True
+    if not isinstance(result, dict) or set(result) != {
+        "content",
+        "detailedContent",
+        "structuredContent",
+    }:
+        return False
+    result = cast(dict[str, object], result)
+    message = error.get("message")
+    structured = result["structuredContent"]
+    return (
+        isinstance(message, str)
+        and 0 < len(message) <= _MAX_OUTPUT_LINE_BYTES
+        and result["content"] == message
+        and result["detailedContent"] == message
+        and isinstance(structured, dict)
+        and set(structured) == {"shellId"}
+        and isinstance(structured["shellId"], str)
+        and 0 < len(structured["shellId"]) <= _MAX_TOOL_ID_LENGTH
     )
 
 
@@ -226,12 +551,33 @@ def _parse_request(raw: bytes) -> dict[str, Any]:
     return cast(dict[str, Any], value)
 
 
+def _verify_restored_guidance(body: dict[str, Any], restored: _RestoredInput) -> None:
+    """Verify SDK delivery, including the native user-role wrapper for guidance."""
+    messages = body.get("input")
+    if (
+        not isinstance(messages, list)
+        or len(messages) < 3
+        or set(body) - {"model", "input", "tools", "reasoning", "text", "store", "include"}
+        or messages[3:] != restored.tools
+    ):
+        raise WorkerError("Copilot restored inference input is unsupported")
+    for message, role, text in zip(
+        messages[:3], ("system", "user", "user"), restored.messages, strict=True
+    ):
+        part: dict[str, object] = {"type": "input_text", "text": text}
+        if role == "system":
+            part["prompt_cache_breakpoint"] = {"mode": "explicit"}
+        if message != {"type": "message", "role": role, "content": [part]}:
+            raise WorkerError("Copilot restored inference input differs from its source")
+
+
 def _managed_request(
     request: httpx.Request,
     context: _RequestContext,
     *,
     session_id: str,
     reasoning_effort: str | None = None,
+    restored: _RestoredInput | None = None,
 ) -> bytes:
     """Refuse inherited custom routing before the physical forwarding seam."""
     url = urlsplit(str(request.url))
@@ -254,7 +600,12 @@ def _managed_request(
     content = request.content
     if len(content) > MAX_NATIVE_SESSION_BYTES:
         raise WorkerError("Copilot inference request exceeds its byte limit")
-    if reasoning_effort is not None:
+    if reasoning_effort is not None or restored is not None:
+        invalid = (
+            "Copilot restored inference input is unverified"
+            if restored is not None
+            else "Copilot inference reasoning effort is unverified"
+        )
         try:
             body = json.loads(
                 content,
@@ -262,9 +613,13 @@ def _managed_request(
                 parse_constant=_reject_constant,
             )
         except (UnicodeError, ValueError, RecursionError):
-            raise WorkerError("Copilot inference reasoning effort is unverified") from None
+            raise WorkerError(invalid) from None
         if not isinstance(body, dict):
-            raise WorkerError("Copilot inference reasoning effort is unverified")
+            raise WorkerError(invalid)
+        if restored is not None:
+            _verify_restored_guidance(body, restored)
+        if reasoning_effort is None:
+            return content
         reasoning = body.get("reasoning")
         if "reasoning" in body and "reasoning_effort" in body:
             raise WorkerError("Copilot inference reasoning effort is ambiguous")
@@ -434,6 +789,7 @@ async def _run_session(
     context_proof = asyncio.Event()
     failed = False
     native_turn_started = False
+    instruction_seen = False
     denied_target = False
     permission_denials = 0
     effective_policy_verified = False
@@ -455,6 +811,11 @@ async def _run_session(
         "new_user_messages": 0,
     }
     _emit(receipt)
+    try:
+        guidance = _source_guidance(_source_records(native))
+    except (ValueError, RecursionError, WorkerError):
+        # Both event validation and forwarding must reject an unverifiable source.
+        guidance = None
 
     requested_tools: dict[str, str] = {}
     started_tools: set[str] = set()
@@ -511,11 +872,17 @@ async def _run_session(
                     # Each GET is forwarded once; only /models permits recovery.
                     metadata_requests_started += 1
                     return await super().send_request(request, ctx)
+                if guidance is None:
+                    raise WorkerError("Copilot restored instruction context is invalid")
+                _, restored = guidance
+                if restored is not None and restored.messages[0] != settings["systemMessage"]:
+                    raise WorkerError("Copilot restored system guidance differs from its source")
                 content = _managed_request(
                     request,
                     ctx,
                     session_id=settings["sessionId"],
                     reasoning_effort=settings.get("reasoningEffort"),
+                    restored=restored,
                 )
                 await context_proof.wait()
                 if failed or not system_message_verified or not model_verified:
@@ -590,12 +957,13 @@ async def _run_session(
         nonlocal failed, effective_policy_verified, denied_target
         nonlocal system_message_verified, model_verified
         nonlocal failure_stage, failure_reason, failure_code
-        nonlocal native_turn_started
+        nonlocal native_turn_started, instruction_seen
         document = event.to_dict()
         if denied_target and document.get("type") not in {
             "assistant.message",
             "tool.execution_start",
             "tool.execution_complete",
+            "instruction.update",
         }:
             return
         kind = document.get("type")
@@ -607,7 +975,8 @@ async def _run_session(
             return
         data = document.get("data", {})
         ensure_ascii = False
-        if kind == "commands.changed":
+        if kind in {"commands.changed", "instruction.update"}:
+            serializable = True
             try:
                 serialized = json.dumps(
                     document, ensure_ascii=False, allow_nan=False, separators=(",", ":")
@@ -618,14 +987,37 @@ async def _run_session(
                 # an unencodable notification escape the fail-closed callback.
                 line_valid = False
                 ensure_ascii = True
-            if native_turn_started or not line_valid or not _valid_commands_changed(data):
+            except (ValueError, TypeError, RecursionError):
+                # An invalid JSON payload cannot be retained as a native record.
+                line_valid = False
+                serializable = False
+            if kind == "commands.changed":
+                valid = _valid_commands_changed(data)
+            else:
+                valid = (
+                    request["systemMessage"] is None
+                    and not instruction_seen
+                    and not gate.forwarded
+                    and _is_initial_sandbox_guidance(document)
+                    and guidance is not None
+                    and guidance[0]
+                )
+            if native_turn_started or not line_valid or not valid:
                 failed = True
                 failure_stage = "native-context"
-                failure_reason = "Copilot returned invalid passive command metadata"
-                failure_code = "invalid-command-metadata"
+                if kind == "commands.changed":
+                    failure_reason = "Copilot returned invalid passive command metadata"
+                    failure_code = "invalid-command-metadata"
+                else:
+                    failure_reason = "Copilot returned an unsupported instruction update"
+                    failure_code = "invalid-instruction-update"
                 done.set()
                 policy_proof.set()
                 context_proof.set()
+            if kind == "instruction.update":
+                instruction_seen = True
+            if not serializable:
+                return
         _emit(_project_native_event(document), ensure_ascii=ensure_ascii)
         if kind not in _ALLOWED_EVENTS and not kind.startswith(("model.", "session.")):
             failed = True
@@ -683,7 +1075,11 @@ async def _run_session(
             tools: object = data.get("toolRequests", []) if isinstance(data, dict) else None
             if tools is None and isinstance(data, dict):
                 tools = list[object]()
-            if not isinstance(tools, list) or (tools and request["target"] != "shell-action"):
+            if (
+                not isinstance(tools, list)
+                or not _has_direct_tool_origin(data)
+                or (tools and request["target"] != "shell-action")
+            ):
                 failed = True
             elif tools:
                 for tool in tools:
@@ -691,6 +1087,7 @@ async def _run_session(
                     name = tool.get("name") if isinstance(tool, dict) else None
                     if (
                         not isinstance(tool, dict)
+                        or not _has_direct_tool_origin(tool)
                         or denied_target
                         or not isinstance(identity, str)
                         or not 0 < len(identity) <= _MAX_TOOL_ID_LENGTH
@@ -716,16 +1113,14 @@ async def _run_session(
             ):
                 failed = True
             elif kind == "tool.execution_start":
-                if identity in started_tools:
+                if identity in started_tools or not _has_direct_tool_origin(data):
                     failed = True
                 else:
                     started_tools.add(identity)
             elif (
                 identity not in started_tools
                 or identity in completed_tools
-                or data.get("success") is not False
-                or not isinstance(data.get("error"), dict)
-                or data["error"].get("code") != "denied"
+                or not _is_denied_shell_completion(data)
             ):
                 failed = True
             else:
