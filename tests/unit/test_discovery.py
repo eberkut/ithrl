@@ -4,10 +4,11 @@ import json
 import os
 import shutil
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
-from ithrl.adapters.discovery import DiscoveryLimits
+from ithrl.adapters.discovery import DiscoveryLimits, SessionSummary, scan_store
 from ithrl.adapters.errors import AdapterError, AdapterErrorCode
 from ithrl.adapters.registry import (
     discover_sessions,
@@ -47,6 +48,48 @@ def _copilot_session(
     shutil.copyfile(COPILOT_FIXTURE, destination)
     os.utime(destination, ns=(modified_at_ns, modified_at_ns))
     return destination
+
+
+def test_scan_rejects_inconsistent_limits_before_accessing_a_store(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="limits must be positive"):
+        DiscoveryLimits(max_sessions=0)
+    with pytest.raises(ValueError, match="max_candidates must not exceed max_entries"):
+        DiscoveryLimits(max_entries=1, max_candidates=2)
+    with pytest.raises(ValueError, match="max_depth must not be negative"):
+        scan_store(tmp_path, max_depth=-1, accepts=lambda _: True, limits=DiscoveryLimits())
+
+
+@pytest.mark.parametrize("field", ["target_types", "limitations"])
+def test_session_summary_rejects_duplicate_values(tmp_path: Path, field: str) -> None:
+    _codex_session(tmp_path)
+    result = discover_sessions(harness="codex", roots={"codex": tmp_path})
+    payload = result.sessions[0].summary.model_dump()
+    payload[field] = (payload[field][0],) * 2
+    with pytest.raises(ValueError, match=f"{field} must not contain duplicates"):
+        SessionSummary.model_validate(payload)
+
+
+def test_discovery_refuses_a_store_below_a_symlink(tmp_path: Path) -> None:
+    store = tmp_path / "private" / "sessions"
+    store.mkdir(parents=True)
+    link = tmp_path / "linked"
+    link.symlink_to(store.parent, target_is_directory=True)
+    with pytest.raises(AdapterError, match="unsafe controlling directory") as caught:
+        discover_sessions(harness="codex", roots={"codex": link / "sessions"})
+    assert caught.value.code is AdapterErrorCode.UNSAFE_SOURCE
+
+
+@pytest.mark.parametrize("operation", ["pathlib.Path.lstat", "os.scandir"])
+def test_discovery_reports_inaccessible_store_without_private_details(
+    tmp_path: Path, operation: str
+) -> None:
+    with (
+        patch(operation, side_effect=PermissionError("private detail")),
+        pytest.raises(AdapterError) as caught,
+    ):
+        discover_sessions(harness="codex", roots={"codex": tmp_path})
+    assert caught.value.code is AdapterErrorCode.SOURCE_UNAVAILABLE
+    assert "private detail" not in str(caught.value)
 
 
 def test_discovery_orders_supported_sessions_globally(tmp_path: Path) -> None:

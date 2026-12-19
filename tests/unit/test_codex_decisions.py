@@ -16,6 +16,7 @@ from ithrl.adapters.codex.context import (
     decision_input_node_id,
     editable_text,
     editable_tool_output_text,
+    removal_constraints,
 )
 from ithrl.adapters.codex.decisions import enumerate_decisions
 from ithrl.adapters.contracts import NativeSession, ParsingLimits, SourceFacts
@@ -144,6 +145,11 @@ def test_trigger_selection_skips_assistant_messages_and_derived_nodes(
         decision_input_node_id((*context.nodes, derived), session.records, decision.selector)
         == context.nodes[2].id
     )
+    assert removal_constraints((*context.nodes, derived), session.records) == (
+        context.nodes[2].id,
+        {},
+    )
+    assert removal_constraints(context.nodes[:2], session.records) == (None, {})
     assert editable_text(session, decision.selector, context) == ()
     assert not context.nodes[4].mutable
     assert "opaque-context-frozen" in decision.limitations

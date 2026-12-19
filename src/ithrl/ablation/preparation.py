@@ -206,8 +206,6 @@ def _validate_capacity(profile: AblationProfile, cost: SamplingAttemptCost) -> N
         for data in (initial_data, final_data):
             # Both parents are subtrees of the bounded expanded envelope.
             text = json.dumps(data, indent=2)
-            if len(text.encode()) > MAX_ABLATION_BYTES:
-                raise AblationError("ablation-evidence-capacity")
             loads_json(text, label="ablation parent reservation")
             AblationState.model_validate_json(text)
     except AblationError:

@@ -16,7 +16,7 @@ from ithrl.adapters.copilot.context import compile_context
 from ithrl.adapters.copilot.decisions import _completed_turns, _shell_actions, enumerate_decisions
 from ithrl.adapters.errors import AdapterError, AdapterErrorCode
 from ithrl.behavior import FinalResponseTarget, ShellActionTarget
-from ithrl.context import JsonValue, content_digest
+from ithrl.context import ContextNode, JsonValue, content_digest
 
 FIXTURE = Path(__file__).parents[1] / "fixtures/copilot-session/events.jsonl"
 
@@ -326,6 +326,18 @@ def test_context_preserves_tool_request_start_and_completion_dependencies() -> N
     assert by_line[16].kind == "skill.invoked"
     assert not by_line[17].mutable
     assert by_line[17].kind == "fixture.unknown_event"
+
+    derived = ContextNode(
+        id="derived",
+        kind="user.message",
+        path="/derived",
+        source="derived",
+        mutable=False,
+        digest=content_digest("derived"),
+    )
+    user, owners = copilot_context.removal_constraints((*context.nodes, derived), session.records)
+    assert user == by_line[2].id
+    assert owners == {start.id: request.id, completion.id: request.id}
 
 
 def test_first_turn_without_native_input_refuses_editable_context() -> None:

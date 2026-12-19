@@ -101,6 +101,18 @@ def _recorded_codex_profile(
     return evidence, experiment, plan
 
 
+def test_missing_recorded_materializer_refuses_native_reconstruction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithrl.native_materialization import _MATERIALIZERS
+
+    evidence, experiment, plan = _recorded_codex_profile(tmp_path)
+    candidate = prepare_candidate(evidence, plan)
+    monkeypatch.delitem(_MATERIALIZERS, "codex")
+    with pytest.raises(ValueError, match="recorded-materialization-unavailable"):
+        recorded_candidate_materialization(evidence, experiment, plan, candidate)
+
+
 def test_recorded_materialization_refuses_valid_candidate_from_another_runner_profile(
     tmp_path: Path,
 ) -> None:
@@ -140,8 +152,8 @@ def test_recorded_materialization_refuses_valid_plan_for_another_experiment(tmp_
 
 
 def test_copilot_ablation_groups_sibling_tool_calls(tmp_path: Path) -> None:
-    from ithrl.ablation.contracts import AblationConfiguration
-    from ithrl.ablation.preparation import bind_ablation_profile
+    from ithrl.ablation.contracts import AblationConfiguration, AblationError, AblationProfile
+    from ithrl.ablation.preparation import bind_ablation_profile, recorded_ablation_cost
     from ithrl.families.contracts import FamilyLimits
     from ithrl.mutation import ContextSelection
     from native_support.copilot import _add_sibling_call, _tool_output_text_records
@@ -205,3 +217,12 @@ def test_copilot_ablation_groups_sibling_tool_calls(tmp_path: Path) -> None:
     assert profile.examined_work == 4 * graph_work + 7 * (graph_work + 4)
     assert len({root.neighbor_slot for root in roots}) == 1
     assert all(root.incremental_removed_context_ids == group for root in roots)
+
+    data = profile.model_dump()
+    data["original_workspace"] = None
+    with pytest.raises(ValueError, match="native settings differ"):
+        AblationProfile.model_validate(data)
+    data = profile.model_dump()
+    data["configuration"]["limits"]["max_provider_calls"] = profile.maximum_attempts - 1
+    with pytest.raises(AblationError, match="ablation-provider-budget-insufficient"):
+        recorded_ablation_cost(AblationProfile.model_validate(data))

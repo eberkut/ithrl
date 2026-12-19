@@ -189,6 +189,8 @@ def test_real_completed_family_round_trips_with_source_binding(
         "child-slot-differs-from-procedure",
         "child-delivery-differs-from-profile",
         "unrepresentable-utc-selection-time",
+        "unrepresentable-utc-recording-time",
+        "changed-child-procedure",
     ],
 )
 def test_loader_refuses_forged_complete_family(
@@ -330,11 +332,57 @@ def test_loader_refuses_forged_complete_family(
         state["members"][0]["procedure"]["slot"] = "neighbor-1"
     elif violation == "child-delivery-differs-from-profile":
         state["members"][0]["materialization_digest"] = "f" * 64
+    elif violation == "changed-child-procedure":
+        state["members"][0]["procedure"]["freshness_seconds"] += 1
+    elif violation == "unrepresentable-utc-recording-time":
+        payload["recorded_at"] = "0001-01-01T00:00:00+01:00"
     else:
         state["started_at"] = "0001-01-01T00:00:00+01:00"
     path = _private_json(tmp_path, payload)
     with pytest.raises(ValueError, match=r"^cannot load private ablation evidence$"):
         load_ablation_result(path, fixture.evidence)
+
+
+@pytest.mark.parametrize(
+    ("violation", "reason"),
+    [
+        ("foreign-schedule", "fixed schedule"),
+        ("future-plan", "original/context intent"),
+        ("missing-calibration", "complete eligible calibration"),
+        ("grading", "grading evidence is unsupported"),
+    ],
+)
+def test_review_requires_the_prescribed_ungraded_calibrations(
+    family: Family, violation: str, reason: str
+) -> None:
+    payload = family[1].model_dump(mode="json")
+    block = payload["blocks"][-1]
+    progress = payload["runs"][-1]["blocks"][-1]
+    if violation == "foreign-schedule":
+        for plan in (block["plan"], progress["plan"]):
+            plan["block_id"] = "other-calibration"
+    elif violation == "future-plan":
+        progress.update(observations=[], archived=False)
+        block["attempts"] = []
+        for plan in (block["plan"], progress["plan"]):
+            plan["frozen_at"] = (family[1].recorded_at + timedelta(seconds=1)).isoformat()
+    elif violation == "missing-calibration":
+        payload["blocks"].pop()
+        payload["runs"][-1]["blocks"].pop()
+    else:
+        observation = block["attempts"][-1]["observation"]
+        observation["outcome"] = "no_match"
+        attempt = observation["attempt_evidence"]
+        attempt["grading"] = {
+            "config_digest": "0" * 64,
+            "candidate_digest": observation["candidate_digest"],
+            "response_digest": "0" * 64,
+            "attempt_id": attempt["attempt_id"],
+            "status": "fail",
+            "elapsed_milliseconds": 0,
+        }
+    with pytest.raises(ValueError, match=reason):
+        AblationEvidence.model_validate_json(json.dumps(payload))
 
 
 @pytest.mark.parametrize("violation", ["partial", "late", "model-drift"])
@@ -451,7 +499,7 @@ def test_publication_refuses_replacing_frozen_history(
     assert path.read_bytes() == before
 
 
-@pytest.mark.parametrize("rewrite", ["candidate", "selection-time", "schedule"])
+@pytest.mark.parametrize("rewrite", ["candidate", "selection-time", "schedule", "early-open"])
 def test_loader_rederives_final_plans_before_any_confirmation_observation(
     family: Family, tmp_path: Path, rewrite: str
 ) -> None:
@@ -465,7 +513,14 @@ def test_loader_rederives_final_plans_before_any_confirmation_observation(
     path = _private_json(tmp_path, payload)
     _assert_unresolved(load_ablation_result(path, family[0].evidence))
     plan = payload["state"]["confirmation_plans"][0]
-    if rewrite == "candidate":
+    if rewrite == "early-open":
+        opened = family[1].blocks[-1].attempts[-1].observation.recorded_at - timedelta(
+            microseconds=1
+        )
+        payload["state"]["confirmation_opened_at"] = opened.isoformat()
+        for final in payload["state"]["confirmation_plans"]:
+            final["frozen_at"] = opened.isoformat()
+    elif rewrite == "candidate":
         plan["candidate_digest"] = "f" * 64
     elif rewrite == "selection-time":
         plan["selected_at"] = (

@@ -2,16 +2,20 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from ithrl.ablation.contracts import AblationError
+from ithrl.ablation.engine import _Campaign, create_ablation_run, snapshot_ablation
 from ithrl.ablation.results import ablation_report, load_ablation_result
-from native_support.ablation import campaign, run
+from native_support.ablation import campaign, now, run
 from native_support.comparison import CountingRunner
 
 pytestmark = pytest.mark.skipif(
@@ -19,13 +23,59 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.mark.parametrize("change", ["materialization", "execution", "location"])
+def test_changed_preparation_refuses_new_family(
+    tmp_path: Path, change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithrl.ablation import engine
+
+    fixture, profile, _ = campaign(tmp_path)
+    runs = profile.case_path / ".runs"
+    before = set(runs.iterdir())
+    prepared, path = fixture.prepared, profile.case_path
+    if change == "materialization":
+        monkeypatch.setattr(engine, "candidate_materialization", lambda *args, **kwargs: "f" * 64)
+        error = "ablation-current-materialization-mismatch"
+    elif change == "execution":
+        prepared = replace(
+            prepared,
+            resource_limits=prepared.resource_limits.model_copy(
+                update={"max_wall_time_seconds": 2}
+            ),
+        )
+        error = "ablation-current-execution-mismatch"
+    else:
+        path = tmp_path / "other"
+        error = "ablation-case-location-mismatch"
+    with pytest.raises(AblationError, match=error):
+        create_ablation_run(
+            case_path=path,
+            evidence=fixture.evidence,
+            prepared=prepared,
+            profile=profile,
+            store=fixture.store,
+        )
+    assert set(runs.iterdir()) == before
+    assert not fixture.runner.attempts
+
+
+def test_invalid_action_cannot_start_collection(tmp_path: Path) -> None:
+    fixture, _, parent = campaign(tmp_path)
+    action: Any = "discover"
+    with pytest.raises(AblationError, match="ablation-action-invalid"):
+        run(fixture, parent, action)
+    with parent.acquire_lock():
+        owner = _Campaign(fixture.evidence, fixture.prepared, parent, fixture.store, now)
+        with pytest.raises(AblationError, match="ablation-calibration-review-required"):
+            owner.open_confirmation()
+    assert not fixture.runner.attempts
+
+
 @pytest.mark.parametrize("rollback", ["opening", "publication"])
 def test_clock_rollback_during_review_leaves_confirmation_uncommitted(
     tmp_path: Path,
     rollback: str,
 ) -> None:
-    from ithrl.ablation.engine import _Campaign
-
     fixture, _, parent = campaign(tmp_path)
     review = run(fixture, parent)
     assert review.state.phase == "review"
@@ -110,3 +160,57 @@ def test_candidate_calibration_failure_is_terminal_without_confirmation(tmp_path
     before = len(fixture.runner.attempts)
     assert run(fixture, parent, "resume") == final
     assert len(fixture.runner.attempts) == before
+
+
+def test_confirmation_rechecks_canonical_calibration_and_selection(tmp_path: Path) -> None:
+    fixture, _, parent = campaign(tmp_path)
+    early = snapshot_ablation(parent, fixture.store)
+    review = run(fixture, parent)
+    with parent.acquire_lock():
+        owner = _Campaign(fixture.evidence, fixture.prepared, parent, fixture.store, now)
+        path = owner.state.profile.case_path / "results" / (owner.state.run_id + ".json")
+        # A stale snapshot cannot hide a clock rollback before the observed attempts.
+        path.write_text(early.model_dump_json(), encoding="utf-8")
+        owner.clock = lambda: early.recorded_at
+        with pytest.raises(AblationError, match="ablation-clock-precedes-progress"):
+            owner.open_confirmation()
+        path.write_text(review.model_dump_json(), encoding="utf-8")
+        owner.clock = now
+        child = owner.child(owner.state.members[0])
+        saved = child.path.read_bytes()
+        payload = json.loads(saved)
+        payload["blocks"][0]["archived"] = False
+        child.path.write_text(json.dumps(payload), encoding="utf-8")
+        with pytest.raises(AblationError, match="ablation-calibration-review-required"):
+            owner.open_confirmation()
+        child.path.write_bytes(saved)
+        owner.open_confirmation()
+        payload = json.loads(saved)
+        payload["selection"] = {
+            "checkpoint_digest": "f" * 64,
+            "selected_at": owner.state.selected_at.isoformat(),
+            "plan": owner.state.confirmation_plans[0].model_dump(mode="json"),
+        }
+        child.path.write_text(json.dumps(payload), encoding="utf-8")
+        with pytest.raises(AblationError, match="ablation-child-selection-mismatch"):
+            asyncio.run(owner.confirm())
+    assert len(fixture.runner.attempts) == 18
+
+
+def test_snapshot_failure_preserves_execution_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture, _, parent = campaign(tmp_path)
+
+    async def fail(owner: _Campaign) -> None:
+        def unavailable(self: _Campaign) -> None:
+            raise OSError("snapshot unavailable")
+
+        monkeypatch.setattr(_Campaign, "snapshot", unavailable)
+        raise RuntimeError("collection failed")
+
+    monkeypatch.setattr(_Campaign, "calibrate", fail)
+    with pytest.raises(RuntimeError, match="collection failed") as caught:
+        run(fixture, parent)
+    assert isinstance(caught.value.__cause__, OSError)
+    assert not fixture.runner.attempts

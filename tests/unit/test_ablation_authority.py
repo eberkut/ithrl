@@ -8,12 +8,13 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
 
 from ithrl.ablation.authority import AblationAuthority
-from ithrl.ablation.contracts import AblationChild, AblationError
+from ithrl.ablation.contracts import AblationChild, AblationError, AblationState
 from ithrl.ablation.engine import _Campaign
 from ithrl.ablation.storage import AblationStateFile, replace_state
 from ithrl.families.collection import make_confirmation_plan
@@ -76,7 +77,9 @@ def test_authority_refuses_clocks_that_precede_its_authority(
         owner.authority.validate(state_file=authority.child, store=store, plan=plan, now=timestamp)
 
 
-@pytest.mark.parametrize("binding", ["store", "child", "candidate", "calibration-id", "phase"])
+@pytest.mark.parametrize(
+    "binding", ["store", "child", "uninitialized", "candidate", "calibration-id", "phase"]
+)
 def test_authority_refuses_foreign_or_unfrozen_collection(
     authority: AuthorityFixture, tmp_path: Path, binding: str
 ) -> None:
@@ -93,6 +96,10 @@ def test_authority_refuses_foreign_or_unfrozen_collection(
     elif binding == "child":
         child = authority.fixture.state
         message = "ablation-foreign-child"
+    elif binding == "uninitialized":
+        child = owner.file.child_file(owner.state, owner.state.members[1])
+        child.path.parent.mkdir(mode=0o700)
+        message = "ablation-child-intent-mismatch"
     elif binding == "candidate":
         plan = SamplingBlockPlan.model_validate({**plan.model_dump(), "candidate_digest": "f" * 64})
         message = "ablation-plan-binding-mismatch"
@@ -238,6 +245,17 @@ def test_reviewed_confirmation_requires_every_selection_and_the_exact_receipt(
                 ).refusal
                 == "ablation-confirmation-not-ready"
             )
+            # A sibling lost its archive marker after the review was frozen.
+            sibling = parent.child_file(frozen, frozen.members[1])
+            saved = sibling.path.read_bytes()
+            payload = json.loads(saved)
+            payload["blocks"][0]["archived"] = False
+            sibling.path.write_text(json.dumps(payload), encoding="utf-8")
+            with pytest.raises(AblationError, match="ablation-confirmation-manifest-invalid"):
+                owner.authority.validate(
+                    state_file=child, store=fixture.store, plan=plan, now=now()
+                )
+            sibling.path.write_bytes(saved)
             parent.write(replace_state(frozen, calibration_review_digest="f" * 64))
             with pytest.raises(AblationError, match="ablation-calibration-review-mismatch"):
                 owner.authority.validate(
@@ -335,3 +353,46 @@ def test_parent_state_is_bound_to_its_canonical_file(
         foreign.path.chmod(0o600)
         with pytest.raises(AblationError, match="ablation-state-location-mismatch"):
             foreign.load(store)
+
+
+def test_initialized_child_lost_after_parent_validation(
+    authority: AuthorityFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner = authority.owner
+    load = owner.file.load
+
+    def lose_child(store: ObservationStore) -> AblationState:
+        state = load(store)
+        authority.child.path.unlink()
+        return state
+
+    monkeypatch.setattr(owner.file, "load", lose_child)
+    with pytest.raises(AblationError, match="ablation-initialized-child-missing"):
+        owner.child(owner.state.members[0])
+    assert not authority.child.path.exists()
+
+
+def test_child_progress_before_initialization_marker_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture, _, parent = campaign(tmp_path)
+    with parent.acquire_lock():
+        owner = _Campaign(fixture.evidence, fixture.prepared, parent, fixture.store, now)
+        initial = parent.path.read_bytes()
+        member = owner.state.members[0]
+        plan = owner.calibration_plan(member)
+        # Reproduce an interrupted initialization with a visible child and no marker.
+        parent.path.write_bytes(initial)
+        owner.state = parent.load(fixture.store)
+        create = parent.ensure_collection_child
+
+        def advance(*args: Any, **kwargs: Any) -> SampledRunStateFile:
+            file = create(*args, **kwargs)
+            with file.acquire_lock(fixture.store, recover_store=False):
+                file.admit_block(fixture.store, plan)
+            return file
+
+        monkeypatch.setattr(parent, "ensure_collection_child", advance)
+        with pytest.raises(AblationError, match="ablation-uninitialized-child-progress"):
+            owner.child(member)
+        assert parent.path.read_bytes() == initial

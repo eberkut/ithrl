@@ -177,28 +177,34 @@ class AblationEvidence(Contract):
             != content_digest([block.model_dump(mode="json") for _, block in calibrations])
         ):
             raise ValueError("ablation review differs from its recorded calibration")
-        if state.phase == "complete":
-            if len(runs) != len(children):
-                raise ValueError("complete ablation requires every child")
-            for child, plan in zip(state.members, state.confirmation_plans, strict=True):
-                run = runs[child.run_id]
-                block = block_map.get(plan.block_id)
-                progress = next(
-                    (progress for progress in run.blocks if progress.plan == plan), None
-                )
-                if (
-                    run.pending is not None
-                    or run.selection is None
-                    or block is None
-                    or progress is None
-                    or not progress.archived
-                    or not block.complete
-                    or not self.block_eligible(block)
-                ):
-                    raise ValueError(
-                        "complete ablation requires all archived eligible final evidence"
-                    )
+        if state.phase == "complete" and not self._final_blocks(runs, block_map):
+            raise ValueError("complete ablation requires all archived eligible final evidence")
         return self
+
+    def _final_blocks(
+        self, runs: dict[str, SampledRunState], blocks: dict[str, SamplingBlockEvidence]
+    ) -> tuple[SamplingBlockEvidence, ...]:
+        """Resolve the whole frozen family or withhold every marginal result."""
+        state = self.state
+        selection_digest = state.selection_digest
+        final = []
+        for child, plan in zip(state.members, state.confirmation_plans, strict=True):
+            run, block = runs.get(child.run_id), blocks.get(plan.block_id)
+            if (
+                run is None
+                or run.pending is not None
+                or run.selection
+                != SampledFinalSelection(
+                    checkpoint_digest=selection_digest, selected_at=state.selected_at, plan=plan
+                )
+                or not any(p.plan == plan and p.archived for p in run.blocks)
+                or block is None
+                or not block.complete
+                or not self.block_eligible(block)
+            ):
+                return ()
+            final.append(block)
+        return tuple(final)
 
     def block_eligible(self, block: SamplingBlockEvidence) -> bool:
         profile = self.state.profile
@@ -232,39 +238,22 @@ class AblationEvidence(Contract):
 
     def confirmation(self) -> MinimalityConfirmation:
         """Release all marginal diagnostics only after the complete eligible family."""
-        unresolved = MinimalityConfirmation(None, None, None, None)
-        if self.state.phase != "complete":
-            return unresolved
-        run_map = {run.run_id: run for run in self.runs}
-        block_map = {block.plan.block_id: block for block in self.blocks}
-        samples: list[tuple[BinomialSample, BinomialSample]] = []
-        for child, plan in zip(self.state.members, self.state.confirmation_plans, strict=True):
-            run, block = run_map.get(child.run_id), block_map.get(plan.block_id)
-            if run is None or block is None or run.pending is not None or run.selection is None:
-                return unresolved
-            expected = SampledFinalSelection(
-                checkpoint_digest=self.state.selection_digest,
-                selected_at=self.state.selected_at,
-                plan=plan,
+        blocks = self.state.phase == "complete" and self._final_blocks(
+            {run.run_id: run for run in self.runs},
+            {block.plan.block_id: block for block in self.blocks},
+        )
+        if not blocks:
+            return MinimalityConfirmation(None, None, None, None)
+        samples = tuple(
+            (
+                BinomialSample(block.original_counts.matches, block.original_counts.valid),
+                BinomialSample(block.candidate_counts.matches, block.candidate_counts.valid),
             )
-            progress = next((p for p in run.blocks if p.plan == plan), None)
-            if (
-                run.selection != expected
-                or progress is None
-                or not progress.archived
-                or not block.complete
-                or not self.block_eligible(block)
-            ):
-                return unresolved
-            samples.append(
-                (
-                    BinomialSample(block.original_counts.matches, block.original_counts.valid),
-                    BinomialSample(block.candidate_counts.matches, block.candidate_counts.valid),
-                )
-            )
+            for block in blocks
+        )
         config = self.state.profile.configuration
         return confirm_minimality(
-            tuple(samples),
+            samples,
             required=config.confirmation_targets(len(self.state.profile.neighbors)),
             alpha=config.alpha,
             margin=config.margin,

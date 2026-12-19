@@ -248,9 +248,8 @@ def removal_constraints(
         if node.kind == "assistant.message":
             _remember_requests(data, node.id, requests)
         elif node.kind in {"tool.execution_start", "tool.execution_complete"}:
-            call = _string(data.get("toolCallId"))
-            if call is not None and call in requests:
-                owners[node.id] = requests[call]
+            # Parsing requires a preceding assistant request for every tool event.
+            owners[node.id] = requests[cast(str, data["toolCallId"])]
     return user, owners
 
 
