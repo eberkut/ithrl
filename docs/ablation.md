@@ -154,6 +154,10 @@ workspace. Keep it at the same path for the rest of the run.
     ithrl inspect ablate COPIED_RESULT.json --case CASE --format json
     ```
 
+    Keep the build that produced the snapshot. Inspection rebuilds the neighborhood from the
+    source case. If an upgrade changes which records must stay fixed or which tool calls form
+    a group, the new build can reject an intact snapshot. Use the original build to verify it.
+
 Native calibration, confirmation and active resume require `--acknowledge-model-execution` within
 separately approved limits. A saved profile or preparation command grants no execution authority.
 Returned actions remain observations and must be denied.

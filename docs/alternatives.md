@@ -93,7 +93,11 @@ workspace. Keep it at the same path for the rest of the run.
     ```
 
     Members are fixed integer slots `1` and `2`; a nonexistent slot is refused. Inspection reads
-    the published snapshot without starting a harness or opening the observation database.
+    only the published snapshot. It needs no source case, harness or observation database.
+
+    To verify discovery against the source case, keep the build that produced the snapshot.
+    Source verification rebuilds the removal catalog. Changes to fixed inputs or tool-call
+    grouping can produce a different catalog even when the case is unchanged.
 
 ## Configure an investigation
 
