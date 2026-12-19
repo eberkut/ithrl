@@ -153,6 +153,30 @@ def _ids(indexes: frozenset[int], offset: int = 0) -> tuple[str, ...]:
 
 @settings(max_examples=60, deadline=1000)
 @given(graph=removal_graphs())
+def test_grouped_closure_matches_repeated_expansion(graph: RemovalGraph) -> None:
+    # The first prerequisite owns the group. Reaching a child can pull its siblings in.
+    owners = {i: parents[0] for i, parents in enumerate(graph.parents) if parents}
+    expected = graph.prior
+    while True:
+        expanded = graph.expected(expected | {owners[i] for i in expected if i in owners})
+        if expanded == expected:
+            break
+        expected = expanded
+    texts = (*(f"record-{i}" for i in range(len(graph.parents))), "TRIGGER")
+    evidence, _, _ = _evidence(texts, (*graph.parents, ()))
+    charges: list[int] = []
+    actual = evidence.context.dependency_closure(
+        _ids(graph.prior),
+        removal_owners={f"ctx-{i}": f"ctx-{owner}" for i, owner in owners.items()},
+        charge=charges.append,
+    )
+    assert actual == frozenset(_ids(expected))
+    edges = sum(parent in expected for parents in graph.parents for parent in parents)
+    assert sum(charges) == len(expected) + edges + len(expected.intersection(owners))
+
+
+@settings(max_examples=60, deadline=1000)
+@given(graph=removal_graphs())
 def test_additional_dependency_closure_preserves_the_frozen_reference(graph: RemovalGraph) -> None:
     # The edited field is independent; the generated blocks follow it.
     texts = ("KEEP\n\nOLD\n\nEND", *(f"record-{i}" for i in range(len(graph.parents))), "TRIGGER")

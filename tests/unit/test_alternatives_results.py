@@ -87,11 +87,8 @@ def _snapshot(tmp_path: Path, *, members: int = 0, samples: int = 20) -> Alterna
         experiment=fixture.prepared.experiment,
         execution_plan=fixture.prepared.execution_plan,
         original=original,
-        catalog=tuple(
-            node.id
-            for node in fixture.evidence.context.nodes
-            if node.mutable and not node.protected
-        ),
+        # Synthetic inputs A through F are removable. G is the fixed task.
+        catalog=tuple(node.id for node in fixture.evidence.context.nodes[:6]),
     )
     run_id = f"alternatives-{'1' * 32}"
     family_digest = content_digest({"run_id": run_id, "profile_digest": profile.digest})

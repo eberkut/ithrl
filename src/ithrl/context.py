@@ -7,7 +7,7 @@ import hashlib
 import json
 import math
 from collections import defaultdict, deque
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from enum import Enum, auto
 from functools import cached_property
 from itertools import pairwise
@@ -279,7 +279,13 @@ class ContextGraph(BaseModel):
         }
         return self.nodes, by_id, dependants
 
-    def dependency_closure(self, remove_ids: Iterable[str]) -> frozenset[str]:
+    def dependency_closure(
+        self,
+        remove_ids: Iterable[str],
+        *,
+        removal_owners: Mapping[str, str] | None = None,
+        charge: Callable[[int], None] | None = None,
+    ) -> frozenset[str]:
         """Also remove dependent items so the remaining graph stays valid."""
 
         requested = frozenset(remove_ids)
@@ -292,7 +298,20 @@ class ContextGraph(BaseModel):
         pending = deque(sorted(requested))
         while pending:
             removed = pending.popleft()
-            for dependant in dependants.get(removed, ()):
+            children = dependants.get(removed, ())
+            owner = removal_owners.get(removed) if removal_owners else None
+            if charge is not None:
+                # Count the visited node and its outgoing edges even for unsafe removals.
+                charge(1 + len(children) + (owner is not None))
+            # Some native operations must be removed together, even when a
+            # member is reached indirectly through another dependency.
+            if owner is not None:
+                if owner not in by_id:
+                    raise ContextGraphError("unknown removal owner")
+                if owner not in closure:
+                    closure.add(owner)
+                    pending.append(owner)
+            for dependant in children:
                 if dependant not in closure:
                     closure.add(dependant)
                     pending.append(dependant)

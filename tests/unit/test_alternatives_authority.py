@@ -351,6 +351,10 @@ def test_discovery_plan_requires_committed_active_proposal_and_exact_partition(
                 authority.validate(
                     state_file=file, store=fixture.store, plan=forged, now=datetime.now(UTC)
                 )
+            fixed, _ = fixture.evidence.removal_domain()
+            task = proposal.model_copy(update={"requested_removals": tuple(fixed)})
+            with pytest.raises(AlternativesError, match="plan-binding"):
+                authority.proposal_closure(task)
 
 
 def _selected_state(

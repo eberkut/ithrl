@@ -363,8 +363,17 @@ def test_completed_screen_is_reconciled_after_parent_checkpoint_interruption(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from ithrl.alternatives.engine import _Campaign
+    from ithrl.case import CaseEvidence
 
-    fixture, _, state = _campaign(tmp_path, max_proposals=1)
+    domain = CaseEvidence.removal_domain
+
+    def grouped(evidence: CaseEvidence) -> tuple[frozenset[str], dict[str, str]]:
+        # Model an indivisible pair across the first chunk boundary in a fake runner.
+        a, f = evidence.context.nodes[0].id, evidence.context.nodes[5].id
+        return domain(evidence)[0], {a: f, f: a}
+
+    monkeypatch.setattr(CaseEvidence, "removal_domain", grouped)
+    fixture, profile, state = _campaign(tmp_path, max_proposals=1)
     publish = _Campaign.update
 
     def interrupt(self: _Campaign, **changes: object) -> None:
@@ -385,6 +394,15 @@ def test_completed_screen_is_reconciled_after_parent_checkpoint_interruption(
     assert len(resumed.state.trials) == 1
     assert resumed.state.active_proposal is None
     assert len(fixture.runner.attempts) == count
+    trial = resumed.state.trials[0]
+    sibling = fixture.evidence.context.nodes[5].id
+    assert sibling not in profile.catalog
+    assert trial.effective_removals == (*trial.proposal.requested_removals, sibling)
+    path = profile.case_path / "results" / f"{resumed.state.run_id}.json"
+    assert load_alternatives_result(path, fixture.evidence) == resumed
+    monkeypatch.setattr(CaseEvidence, "removal_domain", domain)
+    with pytest.raises(ValueError, match="source catalog"):
+        resumed.validate_for_case(fixture.evidence)
 
 
 def test_completed_member_calibration_survives_review_publication_interruption(

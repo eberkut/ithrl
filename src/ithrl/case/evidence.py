@@ -187,6 +187,15 @@ class CaseEvidence:
     def digest(self) -> str:
         return self._digest
 
+    def removal_domain(self) -> tuple[frozenset[str], dict[str, str]]:
+        """Bind the fixed decision inputs and indivisible native removal groups."""
+        from ithrl.extraction import extracted_removal_domain
+
+        fixed, owners = extracted_removal_domain(self)
+        if self.has_request:
+            fixed = fixed.union(self._fixed_request_ids(self._context.nodes))
+        return fixed, owners
+
     def materialize(
         self, remove_ids: Iterable[str] = (), *, mutation: TextMutation | None = None
     ) -> JsonObject:
@@ -244,16 +253,23 @@ class CaseEvidence:
         return request
 
     def _protect_section_fixed_input(self, removed: frozenset[str]) -> None:
+        by_id = self._context.by_id
+        if self._fixed_request_ids(by_id[node_id] for node_id in removed):
+            raise MutationError("section removal cannot change the current decision input")
+
+    def _fixed_request_ids(self, nodes: Iterable[ContextNode]) -> set[str]:
         inputs = self._exact_request().get("input")
         if not isinstance(inputs, list) or not inputs:
-            return
+            return set()
         fixed = ("input", str(len(inputs) - 1))
-        for node in self._context.nodes:
-            if node.id not in removed or node.path is None:
+        ids = set()
+        for node in nodes:
+            if node.path is None:
                 continue
             path = decode_pointer(node.path)
             if path[: len(fixed)] == fixed or fixed[: len(path)] == path:
-                raise MutationError("section removal cannot change the current decision input")
+                ids.add(node.id)
+        return ids
 
     def editable_text(self) -> tuple[EditableText, ...]:
         """Discover prior-user text from preserved evidence without runtime operations."""

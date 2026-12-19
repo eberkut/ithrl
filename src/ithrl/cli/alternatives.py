@@ -124,13 +124,25 @@ def _refuse(
         if isinstance(error, (AlternativesError, PreparationError))
         else "alternatives-input-invalid"
     )
-    message = "Alternative workflow refused; verify private inputs and explicit settings."
-    if code == "alternatives-unbound-store-recovery-unsupported":
-        message = (
+    message = {
+        "alternatives-catalog-work-limit": (
+            "The removal groups exceed the dependency traversal limit. "
+            "Prepare a smaller case with fewer overlapping dependencies."
+        ),
+        "alternatives-no-editable-context": (
+            "No removal group leaves all required records and edits intact. "
+            "Choose a case with removable context or omit the background selection."
+        ),
+        "alternatives-fixed-input-change": (
+            "The background selection edits a fixed input. "
+            "Keep the latest native user message and the triggering input unchanged."
+        ),
+        "alternatives-unbound-store-recovery-unsupported": (
             "This workflow cannot recover a store without a bound run. Preserve the database "
             "and journal; use a new private store for discovery. See the Alternatives guide's "
             "recovery procedure."
-        )
+        ),
+    }.get(code, "Alternative workflow refused; verify private inputs and explicit settings.")
     if isinstance(error, ValidationError):
         flags: dict[tuple[int | str, ...], str] = {
             ("margin",): "--margin",

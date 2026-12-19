@@ -14,14 +14,56 @@ from ithrl.alternatives.contracts import (
 from ithrl.alternatives.inference import validate_preservation_parameters
 from ithrl.case import CaseEvidence
 from ithrl.case.filesystem import read_safe_bytes
+from ithrl.context import UnsafeRemovalError
 from ithrl.execution import ResolvedExecutionPlan, resolve_execution_plan
 from ithrl.execution.budget import SamplingAttemptCost, sampling_attempt_cost
 from ithrl.experiment import AnyExperimentDefinition, SampledExperimentDefinition
-from ithrl.extraction import validate_experiment_target, validate_extracted_case
+from ithrl.extraction import validate_experiment_target
 from ithrl.families.storage import read_private_input as read_family_input
 from ithrl.results.validation import loads_json
 from ithrl.runner import prepare_candidate
 from ithrl.workflow import OraclePrerequisiteError, validate_oracle_prerequisites
+
+_MAX_CATALOG_WORK = 1_000_000
+
+
+def discovery_catalog(
+    evidence: CaseEvidence,
+    configuration: AlternativesConfiguration,
+    fixed: frozenset[str],
+    owners: dict[str, str],
+) -> tuple[str, ...]:
+    """Keep the first eligible source root for each distinct whole-group removal."""
+    edited = {edit.context_id for edit in configuration.background.edits}
+    if edited & fixed:
+        raise AlternativesError("alternatives-fixed-input-change")
+    excluded = fixed | edited
+    graph = evidence.context
+    remaining = _MAX_CATALOG_WORK
+
+    def charge(work: int) -> None:
+        nonlocal remaining
+        remaining -= work
+        if remaining < 0:
+            raise AlternativesError("alternatives-catalog-work-limit")
+
+    catalog: list[str] = []
+    seen: set[frozenset[str]] = set()
+    for node in graph.nodes:
+        if not node.mutable or node.protected or node.id in excluded:
+            continue
+        try:
+            closure = graph.dependency_closure((node.id,), removal_owners=owners, charge=charge)
+        except UnsafeRemovalError:
+            continue
+        if excluded.isdisjoint(closure) and closure not in seen:
+            catalog.append(node.id)
+            # The dependency DAG alone cannot have identical single-root closures.
+            if owners:
+                seen.add(closure)
+    if not catalog:
+        raise AlternativesError("alternatives-no-editable-context")
+    return tuple(catalog)
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,7 +153,7 @@ def bind_alternatives_profile(
         )
         if execution_plan.grading is not None or experiment.grading is not None:
             raise AlternativesError("alternatives-grading-unsupported")
-        validate_extracted_case(evidence)
+        fixed, owners = evidence.removal_domain()
         if evidence.decision is not None:
             validate_experiment_target(
                 evidence.decision, experiment.target, require_observed_match=False
@@ -128,12 +170,8 @@ def bind_alternatives_profile(
         if not resolved.ready or resolved.plan != execution_plan:
             raise AlternativesError("alternatives-recorded-execution-mismatch")
         original = prepare_candidate(evidence, execution_plan)
+        catalog = discovery_catalog(evidence, configuration, fixed, owners)
         prepare_candidate(evidence, execution_plan, mutation=configuration.background)
-        catalog = tuple(
-            node.id for node in evidence.context.nodes if node.mutable and not node.protected
-        )
-        if not catalog:
-            raise AlternativesError("alternatives-no-editable-context")
         profile = AlternativesProfile(
             case_path=case_path.absolute(),
             original_workspace=original_workspace,

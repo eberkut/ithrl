@@ -8,7 +8,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ithrl.context import MAX_CONTEXT_NODES
+from ithrl.context import MAX_CONTEXT_NODES, ContextGraph
 from ithrl.reduce.search import removal_candidates
 from ithrl.statistics import BinomialSample
 
@@ -60,6 +60,12 @@ class DiscoveryProposal(_Contract):
     @property
     def excluded_ids(self) -> tuple[str, ...]:
         return () if self.anchor is None else (self.anchor,)
+
+    def closure(self, graph: ContextGraph, owners: dict[str, str]) -> frozenset[str]:
+        """Expand the proposal identically during discovery and source-assisted replay."""
+        return graph.dependency_closure(
+            (*self.base_removals, *self.requested_removals), removal_owners=owners
+        )
 
 
 class DiscoveryTrial(_Contract):

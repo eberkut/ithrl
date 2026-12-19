@@ -17,7 +17,7 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-from ithrl.alternatives.contracts import AlternativesProfile
+from ithrl.alternatives.contracts import AlternativesError, AlternativesProfile
 from ithrl.alternatives.preparation import load_alternatives_profile
 from ithrl.alternatives.storage import AlternativesStateFile
 from ithrl.case import CaseWorkspace
@@ -233,6 +233,43 @@ def test_whole_record_background_selection_is_refused(inputs: Inputs, tmp_path: 
     )
     assert result.exit_code == 2
     assert "alternatives-whole-record-seed-unsupported" in result.output
+
+
+@pytest.mark.parametrize("output_format", ["json", "human"])
+@pytest.mark.parametrize(
+    ("code", "remedy"),
+    [
+        ("alternatives-catalog-work-limit", "Prepare a smaller case"),
+        ("alternatives-no-editable-context", "omit the background selection"),
+        ("alternatives-fixed-input-change", "Keep the latest native user message"),
+    ],
+)
+def test_catalog_refusal_explains_the_remedy(
+    inputs: Inputs,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    output_format: str,
+    code: str,
+    remedy: str,
+) -> None:
+    workspace, source = inputs
+    output = tmp_path / "plan"
+    monkeypatch.setattr(
+        "ithrl.alternatives.preparation.discovery_catalog",
+        Mock(side_effect=AlternativesError(code)),
+    )
+    args = arguments(workspace, source, output)
+    args[-1] = output_format
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 2
+    if output_format == "json":
+        report = json.loads(result.output)
+        assert report["error_code"] == code
+        assert remedy in report["message"]
+    else:
+        assert remedy in " ".join(result.output.split())
+    assert str(tmp_path) not in result.output
+    assert not output.exists()
 
 
 def test_missing_statistical_settings_name_the_required_options(

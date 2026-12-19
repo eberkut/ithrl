@@ -25,6 +25,7 @@ from ithrl.adapters.registry import (
     editable_session_text,
     editable_session_tool_output_text,
     parse_session_bytes,
+    session_removal_domain,
 )
 from ithrl.behavior import BehaviorTarget, evaluate_target
 from ithrl.case import (
@@ -151,6 +152,14 @@ def validate_extracted_case(evidence: CaseEvidence) -> NativeSession | None:
     """Re-derive a logical-session case and return its verified native session."""
 
     return _rederive_extracted_case(evidence)
+
+
+def extracted_removal_domain(evidence: CaseEvidence) -> tuple[frozenset[str], dict[str, str]]:
+    """Locate protected inputs and whole operations in the verified decision prefix."""
+    session = _rederive_extracted_case(evidence)
+    if session is None or evidence.decision is None:
+        return frozenset(), {}
+    return session_removal_domain(session, evidence.decision.selector, evidence.context)
 
 
 def editable_extracted_text(evidence: CaseEvidence) -> tuple[EditableText, ...]:

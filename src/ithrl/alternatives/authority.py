@@ -6,6 +6,7 @@ from datetime import datetime
 from typing import cast
 
 from ithrl.alternatives.contracts import AlternativesError, AlternativesState, FamilyChild
+from ithrl.alternatives.search import DiscoveryProposal
 from ithrl.alternatives.storage import (
     AlternativesStateFile,
     initial_child_state,
@@ -62,6 +63,14 @@ class FamilyAuthority:
         self._evidence = CaseWorkspace.open(state.profile.case_path).load()
         if self._evidence.digest != state.profile.original.case_digest:
             raise AlternativesError("alternative-source-changed")
+        self._fixed, self._owners = self._evidence.removal_domain()
+
+    def proposal_closure(self, proposal: DiscoveryProposal) -> frozenset[str]:
+        """Bind the engine and each dispatch to the same verified source groups."""
+        removed = proposal.closure(self._evidence.context, self._owners)
+        if removed & self._fixed:
+            raise AlternativesError("alternative-plan-binding-mismatch")
+        return removed
 
     def _state(self, store: ObservationStore) -> AlternativesState:
         self.state_file.require_lock()
@@ -83,16 +92,18 @@ class FamilyAuthority:
         )
         for current in runs:
             child = current.child
+            removed = child.candidate.removed_context_ids
             if (
                 child.procedure.background != config.background
                 or child.procedure.freshness_seconds != config.freshness_seconds
                 or child.procedure.confirmation.original.required_valid != config.original_samples
                 or child.procedure.confirmation.candidate.required_valid != config.candidate_samples
+                or not self._fixed.isdisjoint(removed)
                 or child.candidate
                 != prepare_candidate(
                     self._evidence,
                     state.profile.execution_plan,
-                    child.candidate.removed_context_ids,
+                    self._evidence.context.dependency_closure(removed, removal_owners=self._owners),
                     mutation=config.background,
                 )
             ):
@@ -170,7 +181,7 @@ class FamilyAuthority:
                 candidate = prepare_candidate(
                     self._evidence,
                     state.profile.execution_plan,
-                    (*proposal.base_removals, *proposal.requested_removals),
+                    self.proposal_closure(proposal),
                     mutation=state.profile.configuration.background,
                 )
                 block_id = f"discovery-{len(state.trials):02d}"

@@ -288,6 +288,16 @@ def _tool_output_text_records(text: str, target: CopilotTarget) -> list[dict[str
     return records
 
 
+def _add_sibling_call(records: list[dict[str, Any]], *, ordinal: int) -> None:
+    """Add a parallel call to the prior tool turn in _tool_output_text_records."""
+    requests = records[3]["data"]["toolRequests"]
+    requests.append({**requests[0], "toolCallId": "sibling"})
+    records[6:6] = [
+        _record(i, row["type"], {**row["data"], "toolCallId": "sibling"})
+        for i, row in enumerate(records[4:6], ordinal)
+    ]
+
+
 def _case(
     tmp_path: Path,
     target: CopilotTarget,

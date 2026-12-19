@@ -94,6 +94,19 @@ def test_dependency_closure_removes_dependants() -> None:
     assert graph.materialize(request, {"B"})["input"] == [request["input"][0]]
 
 
+def test_removal_owner_applies_to_indirect_dependencies_and_preserves_protection() -> None:
+    request = _request()
+    graph = _graph(request)
+    owners = {"C": "A"}
+    assert graph.dependency_closure({"B"}, removal_owners=owners) == {"A", "B", "C"}
+    assert graph.dependency_closure({"B"}) == {"B", "C"}
+    with pytest.raises(ContextGraphError, match="unknown removal owner"):
+        graph.dependency_closure({"B"}, removal_owners={"C": "missing"})
+    protected = ContextGraph(nodes=(_node(request, "A", 0, protected=True), *graph.nodes[1:]))
+    with pytest.raises(UnsafeRemovalError):
+        protected.dependency_closure({"B"}, removal_owners=owners)
+
+
 def test_dependency_closure_refuses_unknown_node() -> None:
     graph = _graph(_request())
 

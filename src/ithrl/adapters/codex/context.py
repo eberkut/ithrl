@@ -130,6 +130,24 @@ def _tool_output_fields(output: JsonValue | None) -> tuple[tuple[str, str], ...]
     )
 
 
+def removal_constraints(
+    nodes: tuple[ContextNode, ...], records: tuple[JsonObject, ...]
+) -> tuple[str | None, dict[str, str]]:
+    """Locate the latest user-role message. Call dependencies are already in the graph."""
+    for node in reversed(nodes):
+        if node.selector is None:
+            continue
+        record = records[node.selector.line - 1]
+        payload = _object(record.get("payload"))
+        if (
+            record.get("type") == "response_item"
+            and payload.get("type") == "message"
+            and payload.get("role") == "user"
+        ):
+            return node.id, {}
+    return None, {}
+
+
 def decision_input_node_id(
     nodes: tuple[ContextNode, ...], records: tuple[JsonObject, ...], selector: DecisionSelector
 ) -> str:

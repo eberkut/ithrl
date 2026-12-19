@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import socket
 import subprocess
 from pathlib import Path
@@ -21,6 +22,8 @@ from ithrl.ablation.preparation import (
     load_ablation_profile,
     validate_ablation_profile,
 )
+from ithrl.adapters import enumerate_decisions
+from ithrl.adapters.registry import parse_session_bytes
 from ithrl.behavior import FinalResponseTarget
 from ithrl.case import CaptureFacts, CaseEvidence, CaseManifest, ProvenanceFacts, ReplayFacts
 from ithrl.context import ContextGraph, ContextNode, JsonObject, JsonValue, content_digest
@@ -32,9 +35,12 @@ from ithrl.experiment import (
     SampledFamilyCollectionPlan,
     StructuralOracleConfig,
 )
+from ithrl.extraction import extract_decision
 from ithrl.families.contracts import FamilyLimits
 from ithrl.mutation import ContextSelection, TextMutation
 from ithrl.workflow import prepare_experiment
+from native_support.codex import _tool_output_text_records as codex_records
+from native_support.copilot import _tool_output_text_records as copilot_records
 
 
 def toy(
@@ -118,6 +124,39 @@ def bind(
         selection=selection or ContextSelection(),
         **kwargs,
     )
+
+
+@pytest.mark.parametrize("harness", ["codex", "copilot"])
+@pytest.mark.parametrize("continuation", [False, True])
+def test_native_ablation_keeps_the_request_across_tool_continuations(
+    tmp_path: Path, harness: str, continuation: bool
+) -> None:
+    if harness == "codex":
+        records = codex_records("Diagnostic evidence")
+        request, result, follow_up = 3, 8, 9
+    else:
+        records = copilot_records("Diagnostic evidence", "final-response")
+        request, result, follow_up = 1, 5, 7
+    if continuation:
+        del records[follow_up]
+    session = parse_session_bytes(b"\n".join(json.dumps(row).encode() for row in records))
+    decision = enumerate_decisions(session)[-1]
+    evidence = extract_decision(
+        session,
+        decision_id=decision.decision_id,
+        target_id=decision.targets[0].target_id,
+        case_path=tmp_path / "case",
+    ).load()
+    nodes = evidence.context.nodes
+    expected = {nodes[request].id, nodes[result].id} if continuation else {nodes[follow_up].id}
+    fixed, owners = evidence.removal_domain()
+    assert fixed == expected
+    if harness == "copilot":
+        group = {n.id for n in nodes[3:6]}
+        for root in group:
+            assert evidence.context.dependency_closure([root], removal_owners=owners) == group
+    else:
+        assert owners == {}
 
 
 def test_pure_preparation_never_dispatches_or_constructs_runtime(
@@ -304,16 +343,16 @@ def test_source_bytes_and_dependency_edges_are_charged_before_reconstruction(
     monkeypatch.setattr(preparation, "recorded_candidate_materialization", recorded)
     profile = bind(evidence, tmp_path)
     request_bytes = len(canonical_json_bytes(evidence.request))
-    # Full-original, selected context and two removable roots; the fixed input
-    # still incurs its closure examination before being excluded.
-    assert len(dispatched) == 4
-    assert profile.examined_materialization_bytes == 4 * request_bytes
-    assert profile.examined_work == 8 * (3 + 1)
+    # Selection equals the original. Only the two removals need further reconstruction.
+    # The fixed input still incurs its closure examination before being excluded.
+    assert len(dispatched) == 3
+    assert profile.examined_materialization_bytes == 3 * request_bytes
+    assert profile.examined_work == 7 * (3 + 1)
     dispatched.clear()
-    monkeypatch.setattr(preparation, "MAX_PREPARATION_BYTES", 3 * request_bytes)
+    monkeypatch.setattr(preparation, "MAX_PREPARATION_BYTES", 2 * request_bytes)
     with pytest.raises(AblationError, match="ablation-preparation-byte-limit"):
         bind(evidence, tmp_path)
-    assert len(dispatched) == 3
+    assert len(dispatched) == 2
 
 
 def test_expanded_evidence_structure_is_reserved_before_profile_admission(
