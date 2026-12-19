@@ -23,10 +23,12 @@ even though `uvx` runs Library Skills itself in isolation:
 uvx library-skills scan --all --json
 ```
 
-Before installing, confirm the scan entry is named `ithrl` and comes from package `ithrl`.
-Check the installed CLI version with `uv run ithrl --version`. `--all` includes transitive
-dependencies.
-For Claude Code, add `--claude` when installing to also create `.claude/skills/ithrl`.
+The scan includes transitive dependencies. Check that the skill named `ithrl` comes from
+package `ithrl` and verify the CLI version with `uv run ithrl --version`.
+
+The following command creates a standalone copy. Omit `--copy` to use the default symlink,
+which tracks the installed package. For Claude Code, add `--claude` to also create
+`.claude/skills/ithrl`.
 
 ```bash
 uvx library-skills install --skill ithrl --copy
@@ -54,14 +56,17 @@ skill directory. A pinned tag or commit selects skill content; it does not verif
 
 ## Verify and update
 
-Both routes copy the same skill and its references. Ask the agent to investigate a specific decision
-in a saved session, inspect an existing result or prepare a controlled context intervention.
-Installing or activating it grants no provider-call approval. Native execution
-still requires review of the provider, safety policy and call/time limits described in
+Both examples copy the same skill and its references. Ask the agent to investigate a specific
+decision in a saved session, inspect an existing result or prepare a controlled context
+intervention. Installing or activating it grants no provider-call approval. Native execution still
+requires review of the provider, safety policy and call/time limits described in
 [native runs](native-runs.md).
 
-Use one installer per destination. Before an update, identify the existing copy and preserve any
-local changes. Library Skills refuses to replace a real directory; remove only a known,
+Use one installer per destination. Run `uvx library-skills list --all --json` to check
+installation status for the Python project route.
+
+Before an update, identify the existing copy and preserve any local changes.
+Library Skills refuses to replace a real directory; remove only a known,
 replaceable installed copy before running it again. Vercel can replace that directory during
 installation.
 

@@ -7,32 +7,43 @@
 </div>
 <!-- rumdl-enable MD033 -->
 
-`ithrl` turns saved coding-agent sessions into debugging experiments. Find a smaller context that
-preserves a selected behavior, test a text append that changes it, or compare two selected contexts.
-Passive compaction inspection reads recorded operations and results without model calls.
+Use `ithrl` to investigate one decision in a saved coding-agent session. Inspect the recorded
+context, choose a behavior to track and test how changing the context affects that behavior.
 
 ## Start here
 
-Choose the task you want to complete:
+[Install ithrl](https://github.com/eberkut/ithrl/blob/main/README.md#install) and
+[run the bundled example](https://github.com/eberkut/ithrl/blob/main/README.md#try-it) to try a
+reduction without a model account. For your own investigation, start with a
+[saved decision](native-runs.md#select-a-saved-decision) or ask a coding agent to use the
+[ithrl skill](agent-skill.md).
 
-| Task | Start with |
+| Question | Guide |
 | --- | --- |
-| Try ithrl without an agent or model account | [Install ithrl](https://github.com/eberkut/ithrl/blob/main/README.md#install), then [run the bundled example](https://github.com/eberkut/ithrl/blob/main/README.md#try-it) |
-| Use a saved session | [Select a decision and extract a case](native-runs.md#select-a-saved-decision) |
-| Find a smaller context that preserves a behavior | [Native reduction](reduction.md) |
-| Search for text appends that decrease the target's match rate | [Context fuzzing](fuzzing.md) |
-| Test whether a selected context change repairs or degrades behavior | [Context comparison](comparison.md) |
-| Discover structurally distinct preserving contexts without a provider | [Alternative contexts](alternatives.md) |
-| Test an interaction between two declared context components without a provider | [Declared interactions](interactions.md) |
-| Test a frozen candidate's complete single-removal neighborhood without a provider | [Single-removal ablation](ablation.md) |
-| Inspect compaction without model calls | [Recorded operations and captured results](results.md#inspect-recorded-compaction) |
-| Inspect saved results or estimate token costs | [Results and privacy](results.md) |
-| Use ithrl through a coding agent | [Agent skill](agent-skill.md) |
+| What did the agent repeat after compaction? | [Inspect recorded operations and results](results.md#inspect-recorded-compaction) |
+| How much context can I remove while preserving a behavior? | [Reduce context](reduction.md) |
+| Can appending text make the behavior less likely? | [Fuzz prior user text](fuzzing.md) |
+| What happens if I remove a specific piece of evidence? | [Prepare a comparison](comparison.md#prepare-a-declared-removal) |
+| Does a proposed change improve or degrade the behavior? | [Compare two contexts](comparison.md) |
+| What did a saved run establish and what did it cost? | [Interpret results](results.md) and [estimate token costs](results.md#estimate-token-costs) |
 
-The [worked reduction](research/ordinary-session-investigation.md),
-[comparisons](research/comparative-debugging.md) and
-[tool output investigations](research/tool-output-interventions.md) show how to interpret the
-experimental results.
+Check [supported inputs](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs)
+before running an experiment on a saved session. Native execution sends reconstructed context
+to the provider. [Passive inspection](results.md#inspect-recorded-compaction) makes no model calls.
+
+## Explore context effects without a provider
+
+The [bundled example](comparison.md#try-without-a-provider) contains two clues. Its local runner
+matches the target only when both remain.
+[Export the example profile](comparison.md#export-the-example-profile) once, then use it to explore
+the questions below. For these three workflows, native execution remains unqualified on Codex and
+Copilot. The [qualification study](research/explanation-qualification.md) explains why.
+
+| Question | Guide |
+| --- | --- |
+| Can two distinct smaller contexts preserve the same behavior? | [Discover alternatives](alternatives.md) |
+| Does the effect of one component depend on the presence of another? | [Test an interaction](interactions.md) |
+| Does every eligible single removal break preservation? | [Test single-removal ablations](ablation.md) |
 
 ## Reference and background
 

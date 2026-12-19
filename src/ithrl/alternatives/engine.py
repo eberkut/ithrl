@@ -351,9 +351,7 @@ class _Campaign:
         if proposal is None:
             raise AlternativesError("alternatives-proposal-missing")
         try:
-            closure = self.evidence.context.dependency_closure(
-                (*proposal.base_removals, *proposal.requested_removals)
-            )
+            closure = self.authority.proposal_closure(proposal)
         except UnsafeRemovalError:
             return DiscoveryTrial(proposal=proposal, status="invalid", refusal="candidate-invalid")
         if any(

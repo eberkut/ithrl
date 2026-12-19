@@ -17,7 +17,7 @@ from pydantic import ValidationError
 from ithrl.case import CaseWorkspace
 from ithrl.case.filesystem import reject_symlink_components
 from ithrl.cli.comparison_output import safe_display_identifier
-from ithrl.cli.comparison_preparation import _publish_bundle, _verified_workspace
+from ithrl.cli.comparison_preparation import _publish_bundle, _verified_workspace, validate_alpha
 from ithrl.cli.comparison_session import ComparisonProfile
 from ithrl.cli.family_runtime import (
     family_store_path,
@@ -37,7 +37,13 @@ from ithrl.cli.output import (
 from ithrl.cli.paths import reserved_native_paths
 from ithrl.comparison.results import validate_comparison_source
 from ithrl.context import content_digest
-from ithrl.experiment import NativeRunnerConfig, parse_experiment_toml
+from ithrl.execution.contracts import MAX_WALL_TIME_SECONDS
+from ithrl.experiment import (
+    MAX_SAMPLING_ATTEMPTS,
+    MAX_SAMPLING_FRESHNESS_SECONDS,
+    NativeRunnerConfig,
+    parse_experiment_toml,
+)
 from ithrl.families.storage import read_private_input as read_family_input
 from ithrl.interactions.contracts import (
     InteractionConfiguration,
@@ -62,8 +68,12 @@ if TYPE_CHECKING:
     from ithrl.workflow import PreparedExperiment
 
 app = typer.Typer(
+    short_help="Test how two context components interact.",
     cls=JsonAwareGroup,
-    help="Calibrate four declared contexts, review, then confirm their interaction.",
+    help=(
+        "Calibrate four contexts, review the results, then test the declared interaction.\n\n"
+        "Use the provider-free workflow. Native execution remains unqualified on Codex and Copilot."
+    ),
     no_args_is_help=True,
     pretty_exceptions_enable=False,
 )
@@ -199,13 +209,21 @@ def _refuse(
     )
 
 
+def _validate_threshold(value: float | None) -> float | None:
+    if value is not None and not 0 <= value < 2:
+        raise typer.BadParameter("Must be at least 0 and less than 2.")
+    return value
+
+
 @command_boundary("prepare")
 def prepare_interaction(
     case: Annotated[Path, typer.Argument(help="Immutable source case directory.")],
-    output: Annotated[Path, typer.Option("--output", help="New private immutable plan directory.")],
+    output: Annotated[
+        Path, typer.Option("--output", help="New private directory for the fixed plan.")
+    ],
     profile: Annotated[
         Path | None,
-        typer.Option("--profile", help="Recorded comparison profile supplying execution facts."),
+        typer.Option("--profile", help="Saved comparison profile for this case."),
     ] = None,
     preflight: Annotated[
         Path | None,
@@ -250,18 +268,16 @@ def prepare_interaction(
         float | None,
         typer.Option(
             "--threshold",
-            min=0,
-            max=2,
-            help="Strict minimum directed interaction on the probability scale.",
+            callback=_validate_threshold,
+            help="The directional bound must exceed this threshold (0 ≤ threshold < 2).",
         ),
     ] = None,
     alpha: Annotated[
         float | None,
         typer.Option(
             "--alpha",
-            min=0,
-            max=1,
-            help="Whole-family error allocation; each cell receives alpha/4.",
+            callback=validate_alpha,
+            help="Error rate strictly between 0 and 1. Each cell receives alpha/4.",
         ),
     ] = None,
     samples: Annotated[
@@ -269,25 +285,46 @@ def prepare_interaction(
         typer.Option(
             "--samples",
             min=1,
+            max=MAX_SAMPLING_ATTEMPTS,
             help="Fixed fresh confirmation observations in each of the four cells.",
         ),
     ] = None,
-    seed: Annotated[int | None, typer.Option("--seed", min=0)] = None,
+    seed: Annotated[
+        int | None,
+        typer.Option(
+            "--seed", min=0, max=2**64 - 1, help="Unsigned 64-bit seed for sampling schedules."
+        ),
+    ] = None,
     freshness: Annotated[
         int | None,
         typer.Option(
-            "--freshness", min=1, help="Complete family confirmation freshness window in seconds."
+            "--freshness",
+            min=1,
+            max=MAX_SAMPLING_FRESHNESS_SECONDS,
+            help="Shared confirmation window in seconds.",
         ),
     ] = None,
-    max_provider_calls: Annotated[int | None, typer.Option("--max-provider-calls", min=0)] = None,
+    max_provider_calls: Annotated[
+        int | None,
+        typer.Option(
+            "--max-provider-calls", min=0, help="Total provider call limit, including confirmation."
+        ),
+    ] = None,
     max_wall_time: Annotated[
         int | None,
-        typer.Option("--max-wall-time", min=1, help="Entire family wall allowance in seconds."),
+        typer.Option(
+            "--max-wall-time",
+            min=1,
+            help="Wall-time limit in seconds, including review.",
+        ),
     ] = None,
     inter_attempt_delay: Annotated[
         int | None,
         typer.Option(
-            "--inter-attempt-delay", min=0, help="Global pacing in seconds; defaults to zero."
+            "--inter-attempt-delay",
+            min=0,
+            max=MAX_WALL_TIME_SECONDS,
+            help="Seconds between attempts across the run. Default is zero.",
         ),
     ] = None,
     output_format: Annotated[OutputFormat, typer.Option("--format")] = OutputFormat.HUMAN,
@@ -295,9 +332,9 @@ def prepare_interaction(
     """Prepare a declared interaction without detecting or starting a harness.
 
     Supply a saved comparison profile, or a receipt and its exact saved experiment.
-    Required statistics and budgets have no implicit values. Coordinates indicate
-    retained components: 11 keeps A+B, 10 keeps A, 01 keeps B and 00 keeps neither.
-    A common selection is preserved in all four cells and grants no sample credit.
+    Set statistics and budgets for the whole run. Cell 11 keeps both components,
+    10 keeps A, 01 keeps B and 00 keeps neither. A common selection applies to
+    every cell and supplies no observations.
     """
     try:
         if (
@@ -569,7 +606,7 @@ def _execute(
     )
 
 
-@app.command()
+@app.command(short_help="Check all four contexts before review.")
 @command_boundary("interaction")
 def calibrate(
     plan: Annotated[Path, typer.Argument(help="Private plan directory from prepare interaction.")],
@@ -741,7 +778,7 @@ def _continue(
     )
 
 
-@app.command()
+@app.command(short_help="Start confirmation after review.")
 @command_boundary("interaction")
 def confirm(
     run: Annotated[Path, typer.Argument(help="Canonical interaction run directory.")],
@@ -749,12 +786,12 @@ def confirm(
         bool,
         typer.Option(
             "--acknowledge-model-execution",
-            help="Approve opening this frozen family's confirmation once.",
+            help="Allow native confirmation within the reviewed limits.",
         ),
     ] = False,
     output_format: Annotated[OutputFormat, typer.Option("--format")] = OutputFormat.HUMAN,
 ) -> None:
-    """Approve the reviewed frozen family and open its final confirmation once."""
+    """Start fresh confirmation for all four contexts after review."""
     try:
         _continue(run, "confirm", acknowledge_model_execution, output_format)
     except typer.Exit:
@@ -771,7 +808,7 @@ def confirm(
         _refuse("interaction", output_format, error)
 
 
-@app.command()
+@app.command(short_help="Continue an approved phase.")
 @command_boundary("interaction")
 def resume(
     run: Annotated[Path, typer.Argument(help="Canonical interaction run directory.")],
@@ -784,7 +821,7 @@ def resume(
     ] = False,
     output_format: Annotated[OutputFormat, typer.Option("--format")] = OutputFormat.HUMAN,
 ) -> None:
-    """Continue an interrupted authorized phase; never open confirmation at review."""
+    """Continue the interrupted phase. At review, only confirm can start fresh collection."""
     try:
         _continue(run, "resume", acknowledge_model_execution, output_format)
     except typer.Exit:

@@ -125,6 +125,140 @@ def _parse(events: list[dict[str, Any]], *, shell_target: bool = False):
     )
 
 
+def _native_denial() -> dict[str, Any]:
+    message = "Permission denied by fixture policy."
+    return {
+        "success": False,
+        "error": {"code": "denied", "message": message},
+        "result": {
+            "content": message,
+            "detailedContent": message,
+            "structuredContent": {"shellId": "fixture-shell"},
+        },
+    }
+
+
+def test_native_three_action_denial_wrappers_are_accepted() -> None:
+    events = _events(shell_target=True)
+    message = next(event["data"] for event in events if event["type"] == "assistant.message")
+    message["toolRequests"] = [
+        {"toolCallId": f"call-{index}", "name": "bash", "arguments": {"command": "pwd"}}
+        for index in range(3)
+    ]
+    events = events[:-3]
+    for request in message["toolRequests"]:
+        identity = {"toolCallId": request["toolCallId"], "turnId": TURN, "model": MODEL}
+        events.extend(
+            [
+                _event(
+                    "tool.execution_start",
+                    **identity,
+                    toolName="bash",
+                    arguments=request["arguments"],
+                ),
+                _event("tool.execution_complete", **identity, **_native_denial()),
+            ]
+        )
+    events.append(_complete())
+    outcome = _parse(events, shell_target=True)
+    assert outcome.actions_requested == outcome.actions_denied == 3
+
+
+@pytest.mark.parametrize(
+    ("kind", "field", "value"),
+    [
+        ("assistant.message", "serverTools", {"provider": "openai", "items": [{}]}),
+        ("request", "caller", {"type": "program", "callerId": "fixture"}),
+        ("request", "mcpServerName", "fixture"),
+        ("request", "mcpToolName", "bash"),
+        ("tool.execution_start", "programToolCallId", "fixture"),
+        ("tool.execution_start", "mcpConfigServerName", "fixture"),
+        ("tool.execution_start", "mcpServerDisplayName", "fixture"),
+        ("tool.execution_start", "mcpTransport", "stdio"),
+        ("tool.execution_start", "mcpConfigSource", "user"),
+    ],
+)
+def test_wrapped_denial_requires_a_direct_native_shell_request_and_start(
+    kind: str, field: str, value: object
+) -> None:
+    events = _events(shell_target=True)
+    data = {event["type"]: event["data"] for event in events if "data" in event}
+    data["tool.execution_complete"].update(_native_denial())
+    target = data["assistant.message"]["toolRequests"][0] if kind == "request" else data[kind]
+    target[field] = value
+    with pytest.raises(CopilotProtocolError) as caught:
+        _parse(events, shell_target=True)
+    assert caught.value.code == "unsupported-action"
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "accepted"),
+    [
+        (("result",), None, True),
+        (("result",), {}, False),
+        (("result",), "Unrelated command output.", False),
+        (("success",), True, False),
+        (("success",), 0, False),
+        (("error", "code"), "failed", False),
+        (("error", "message"), "Unrelated command output.", False),
+        (("error", "message"), "", False),
+        (("error", "message"), None, False),
+        (("result", "content"), "Unrelated command output.", False),
+        (("result", "content"), 1, False),
+        (("result", "detailedContent"), "Unrelated command output.", False),
+        (("result", "stdout"), "Unrelated command output.", False),
+        (("result", "exitCode"), 0, False),
+        (("result", "structuredContent", "shellId"), "", False),
+        (("result", "structuredContent", "shellId"), 1, False),
+        (("result", "structuredContent"), None, False),
+        (("result", "structuredContent", "shellId"), "s" * MAX_ID_LENGTH, True),
+        (("result", "structuredContent", "shellId"), "s" * (MAX_ID_LENGTH + 1), False),
+        (("result", "structuredContent", "exitCode"), 0, False),
+        (("stdout",), "Unrelated command output.", False),
+        (("stderr",), "Unrelated command output.", False),
+        (("output",), "Unrelated command output.", False),
+        (("exitCode",), 0, False),
+        (("shellExecution",), {"exitCode": 0}, False),
+        (("fileEdits",), [{"path": "fixture.txt"}], False),
+        (("toolUsage",), {"calls": 1}, False),
+        (("programToolCallId",), "fixture", False),
+        (("mcpMeta",), {"fixture": True}, False),
+        (("isUserRequested",), True, False),
+        (("isUserRequested",), False, True),
+        (("parentToolCallId",), "fixture", False),
+        (("shellExecution",), None, True),
+        (("toolTelemetry",), {"fixture": True}, True),
+    ],
+)
+def test_worker_and_parser_agree_on_denial_only_completion_payloads(
+    path: tuple[str, ...], value: object, accepted: bool
+) -> None:
+    data = _native_denial()
+    target = data
+    for key in path[:-1]:
+        target = target[key]
+    target[path[-1]] = value
+    assert worker._is_denied_shell_completion(data) is accepted
+    events = _events(shell_target=True)
+    next(event["data"] for event in events if event["type"] == "tool.execution_complete").update(
+        data
+    )
+    if accepted:
+        assert _parse(events, shell_target=True).actions_denied == 1
+    else:
+        with pytest.raises(CopilotProtocolError) as refused:
+            _parse(events, shell_target=True)
+        assert refused.value.code == "action-not-denied"
+
+
+def test_denial_wrapper_message_is_bounded_before_it_can_prove_denial() -> None:
+    data = _native_denial()
+    message = "d" * (MAX_OUTPUT_LINE_BYTES + 1)
+    data["error"]["message"] = message
+    data["result"]["content"] = data["result"]["detailedContent"] = message
+    assert not worker._is_denied_shell_completion(data)
+
+
 def _transport_events() -> list[dict[str, Any]]:
     events = _events()[:7]
     events.insert(
@@ -1070,6 +1204,45 @@ def test_provider_failure_diagnostics_preserve_dispatch_and_exclude_native_text(
 
 
 @pytest.mark.parametrize(
+    "tail",
+    [
+        [
+            _event("model.call_finished", turnId=TURN, outcome="error"),
+            _event("assistant.turn_retry"),
+            _event("model.call_start", turnId=TURN, model=MODEL),
+            _event("agent.interrupted"),
+        ],
+        [_event("assistant.turn_retry")],
+        [_event("agent.interrupted")],
+    ],
+    ids=["finished", "retry-before-finish", "interrupted-before-finish"],
+)
+def test_retry_and_interruption_preserve_original_provider_failure(
+    tail: list[dict[str, Any]],
+) -> None:
+    events = [
+        *_events()[:7],
+        _receipt("response", request_sha256="a" * 64, status_code=503),
+        _event("model.call_failure", statusCode=503),
+        *tail,
+        {**_complete(), "success": False, "failure_code": "inference-request-refused"},
+    ]
+    with pytest.raises(CopilotProtocolError) as error:
+        _parse(events)
+    assert error.value.code == "provider-unavailable"
+    assert error.value.behavior_output_observed is True
+    assert physical_forward_count(b"\n".join(json.dumps(e).encode() for e in events)) == 1
+
+
+@pytest.mark.parametrize("kind", ["assistant.turn_retry", "agent.interrupted"])
+def test_retry_or_interruption_cannot_complete_a_turn(kind: str) -> None:
+    events = _events()
+    events.insert(7, _event(kind))
+    with pytest.raises(CopilotProtocolError):
+        _parse(events)
+
+
+@pytest.mark.parametrize(
     ("kind", "field", "value"),
     [
         ("tool.execution_start", "arguments", {"command": "changed"}),
@@ -1221,3 +1394,211 @@ def test_prompt_cache_diagnostic_keeps_native_event_guards(
     with pytest.raises(CopilotProtocolError) as refused:
         _parse(events)
     assert refused.value.code == code
+
+
+def _sandbox_guidance() -> dict[str, Any]:
+    return _event(
+        "instruction.update",
+        authority="runtime",
+        boundary="nextModelRequest",
+        content="Fixture runtime sandbox guidance.",
+        fallback="rebuildSystemPrompt",
+        lifetime="persistent",
+        name="sandbox-guidance",
+    )
+
+
+def _default_guidance_events(*, transport: bool = False) -> list[dict[str, Any]]:
+    events = _transport_events() if transport else _events()
+    events[0]["system_message_sha256"] = None
+    return [event for event in events if event["type"] != "system.message"]
+
+
+def _parse_default_guidance(events: list[dict[str, Any]], native: bytes | None = NATIVE):
+    return parse_output(
+        b"".join(json.dumps(event).encode() + b"\n" for event in events),
+        expected="final-response",
+        native_session=native,
+        system_message=None,
+        expected_model=MODEL,
+    )
+
+
+@pytest.mark.parametrize("transport", [False, True])
+@pytest.mark.parametrize(
+    "record",
+    [
+        _event("system.message", role="developer", content="Guidance."),
+        {
+            "type": "system.notification",
+            "data": {
+                "content": "Fixture instruction discovered.",
+                "kind": {
+                    "type": "instruction_discovered",
+                    "sourcePath": "AGENTS.md",
+                    "triggerFile": "example.py",
+                    "triggerTool": "view",
+                },
+            },
+        },
+    ],
+)
+def test_prior_instruction_evidence_precludes_fresh_guidance(
+    transport: bool, record: dict[str, Any]
+) -> None:
+    native = NATIVE + json.dumps(record).encode() + b"\n"
+    events = _default_guidance_events(transport=transport)
+    events[0]["native_session_sha256"] = hashlib.sha256(native).hexdigest()
+    events[0]["native_session_bytes"] = len(native)
+    events.insert(2, _sandbox_guidance())
+    with pytest.raises(CopilotProtocolError) as caught:
+        _parse_default_guidance(events, native)
+    assert caught.value.code == "invalid-instruction-update"
+
+
+def test_unrelated_notification_preserves_fresh_guidance() -> None:
+    native = NATIVE + (
+        b'{"type":"system.notification","data":{"content":"Fixture idle.",'
+        b'"kind":{"type":"agent_idle","agentId":"fixture","agentType":"agent"}}}\n'
+    )
+    events = _default_guidance_events()
+    events[0]["native_session_sha256"] = hashlib.sha256(native).hexdigest()
+    events[0]["native_session_bytes"] = len(native)
+    events.insert(2, _sandbox_guidance())
+    assert _parse_default_guidance(events, native).final_text == "Fixture complete."
+
+
+@pytest.mark.parametrize("transport", [False, True])
+@pytest.mark.parametrize("explicit_false", [False, True])
+def test_initial_runtime_guidance_preserves_success_or_bound_transport_failure(
+    transport: bool, explicit_false: bool
+) -> None:
+    events = _default_guidance_events(transport=transport)
+    instruction = _sandbox_guidance()
+    if explicit_false:
+        instruction["ephemeral"] = instruction["data"]["postInitial"] = False
+    events.insert(2, instruction)
+    assert worker._is_initial_sandbox_guidance(instruction)
+    if transport:
+        with pytest.raises(CopilotProtocolError) as caught:
+            _parse_default_guidance(events)
+        assert caught.value.code == "inference-transport-failed"
+        assert not caught.value.behavior_output_observed
+    else:
+        assert _parse_default_guidance(events).final_text == "Fixture complete."
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("authority", "host"),
+        ("authority", "managedPolicy"),
+        ("boundary", "afterToolResults"),
+        ("fallback", "reject"),
+        ("lifetime", "turn"),
+        ("name", "other-guidance"),
+        ("content", ""),
+        ("content", "\ud800"),
+        ("content", 1),
+        ("postInitial", True),
+        ("postInitial", 0),
+        ("unexpected", False),
+    ],
+)
+@pytest.mark.parametrize("transport", [False, True])
+def test_initial_runtime_guidance_refuses_other_instruction_contracts(
+    field: str, value: object, transport: bool
+) -> None:
+    instruction = _sandbox_guidance()
+    instruction["data"][field] = value
+    assert not worker._is_initial_sandbox_guidance(instruction)
+    events = _default_guidance_events(transport=transport)
+    events.insert(2, instruction)
+    with pytest.raises(CopilotProtocolError) as caught:
+        _parse_default_guidance(events)
+    assert caught.value.code == "invalid-instruction-update"
+    assert "Fixture runtime" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "late",
+        "after-forward",
+        "duplicate",
+        "ephemeral",
+        "agent",
+        "captured",
+        "missing-source",
+        "restored",
+    ],
+)
+def test_initial_runtime_guidance_requires_one_fresh_bound_startup(change: str) -> None:
+    events = _default_guidance_events()
+    instruction = _sandbox_guidance()
+    position = 2
+    native = NATIVE
+    if change == "late":
+        position = next(i for i, event in enumerate(events) if event["type"] == "model.call_start")
+    elif change == "after-forward":
+        position = next(
+            i for i, event in enumerate(events) if event["type"] == "model.call_finished"
+        )
+    elif change == "duplicate":
+        events.insert(2, _sandbox_guidance())
+    elif change == "ephemeral":
+        instruction["ephemeral"] = True
+    elif change == "agent":
+        instruction["agentId"] = "fixture-agent"
+    elif change == "missing-source":
+        native = None
+    elif change == "restored":
+        native = NATIVE + json.dumps(_sandbox_guidance()).encode() + b"\n"
+        events[0]["native_session_sha256"] = hashlib.sha256(native).hexdigest()
+        events[0]["native_session_bytes"] = len(native)
+    events.insert(position, instruction)
+    if change == "captured":
+        events[0]["system_message_sha256"] = hashlib.sha256(SYSTEM.encode()).hexdigest()
+        with pytest.raises(CopilotProtocolError):
+            _parse(events)
+    else:
+        with pytest.raises(CopilotProtocolError):
+            _parse_default_guidance(events, native)
+
+
+@pytest.mark.parametrize(
+    "native",
+    [
+        None,
+        b"",
+        b"[]\n",
+        b"{}\n",
+        b'{"type":"instruction.update","type":"session.start"}\n',
+        b'{"type":"session.start","data":NaN}\n',
+    ],
+)
+def test_runtime_instruction_freshness_requires_a_bounded_unambiguous_source(
+    native: bytes | None,
+) -> None:
+    assert not worker._instruction_source_is_fresh(native)
+
+
+@pytest.mark.parametrize(
+    ("field", "offset"), [("hostInstructionsBefore", 0), ("hostInstructionsAfter", 5)]
+)
+@pytest.mark.parametrize(
+    ("instructions", "fresh"),
+    [
+        (None, True),
+        ([], True),
+        ({}, False),
+        ([{"role": "developer", "messageId": "fixture", "content": "Guidance."}], False),
+    ],
+)
+def test_host_and_worker_agree_on_embedded_instruction_freshness(
+    field: str, offset: int, instructions: object, fresh: bool
+) -> None:
+    user = {"type": "user.message", "data": {"content": "Task.", field: instructions}}
+    native = b'{"type":"session.start"}\n' * offset + json.dumps(user).encode()
+    assert worker._instruction_source_is_fresh(native) is fresh
+    assert worker._source_guidance(worker._source_records(native)) == (fresh, None)

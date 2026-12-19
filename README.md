@@ -26,15 +26,17 @@ With [uv](https://docs.astral.sh/uv/):
 uv tool install 'ithrl[all]'
 ```
 
-This installs all features. You can also use `pipx install 'ithrl[all]'` or, in an existing virtual
-environment, `python -m pip install 'ithrl[all]'`. For a smaller installation, use `ithrl` without
-extras, or select `'ithrl[fuzz]'` for context fuzzing, `'ithrl[compare]'` for context comparison,
-`'ithrl[alternatives]'` for bounded alternative discovery, `'ithrl[interaction]'` for declared
-two-component interactions, or `'ithrl[ablation]'` for complete single-removal ablations.
+The `all` extra installs the statistical dependencies for every workflow. You can also use
+`pipx install 'ithrl[all]'` or, in an existing virtual environment,
+`python -m pip install 'ithrl[all]'`. For a smaller installation, install `ithrl` alone or choose
+the extra for your workflow: `fuzz`, `compare`, `alternatives`, `interaction` or `ablation`.
 
-Tested on Python 3.12–3.14. Linux is required for native runners and for preparing or running
-alternative, interaction and ablation workflows. APIs and saved formats may change before 1.0; keep
-your source sessions and record the version used for each case.
+The test suite covers Python 3.12–3.14. Linux is required for native execution, publishing a
+prepared comparison bundle and running the alternatives, interaction and ablation workflows.
+
+The [documentation site](https://eberkut.github.io/ithrl/) follows `main`. Check
+`ithrl --version` and `ithrl --help` for the installed release. Before 1.0, APIs and saved formats
+can change. Keep the source session and the build that produced each case and result.
 
 ## Try it
 
@@ -86,13 +88,13 @@ Choose a workflow for your debugging question:
 | Task | Command | Guide |
 | --- | --- | --- |
 | Create a case from a saved decision | `ithrl extract` | [Select a decision](https://github.com/eberkut/ithrl/blob/main/docs/native-runs.md#select-a-saved-decision) |
-| Find a smaller context that preserves the behavior | `ithrl prepare shrink`, then `ithrl shrink` | [Context reduction](https://github.com/eberkut/ithrl/blob/main/docs/reduction.md) |
-| Find text appends that decrease the target's match rate | `ithrl fuzz` | [Context fuzzing](https://github.com/eberkut/ithrl/blob/main/docs/fuzzing.md) |
-| Test a declared removal from original or retained context | `ithrl prepare compare`, then `ithrl compare` | [Prepare an ablation](https://github.com/eberkut/ithrl/blob/main/docs/comparison.md#prepare-a-declared-removal) |
+| Find a smaller context that preserves the behavior | `ithrl shrink` with a plan from `ithrl prepare shrink` for native runs | [Context reduction](https://github.com/eberkut/ithrl/blob/main/docs/reduction.md) |
+| Find appended text that lowers the target's match rate | `ithrl fuzz` | [Context fuzzing](https://github.com/eberkut/ithrl/blob/main/docs/fuzzing.md) |
+| Test a declared removal from original or retained context | `ithrl prepare compare`, then `ithrl compare` | [Prepare a comparison](https://github.com/eberkut/ithrl/blob/main/docs/comparison.md#prepare-a-declared-removal) |
 | Test a selected context change | `ithrl compare` | [Context comparison](https://github.com/eberkut/ithrl/blob/main/docs/comparison.md) |
-| Discover a bounded family of preserving contexts | `ithrl prepare alternatives`, then `ithrl alternatives` | [Alternative contexts](https://github.com/eberkut/ithrl/blob/main/docs/alternatives.md) |
+| Look for up to two distinct contexts that preserve the target | `ithrl prepare alternatives`, then `ithrl alternatives` | [Alternative contexts](https://github.com/eberkut/ithrl/blob/main/docs/alternatives.md) |
 | Test an interaction between two declared context components | `ithrl prepare interaction`, then `ithrl interaction` | [Declared interactions](https://github.com/eberkut/ithrl/blob/main/docs/interactions.md) |
-| Test a frozen candidate's complete single-removal neighborhood | `ithrl prepare ablate`, then `ithrl ablate` | [Single-removal ablation](https://github.com/eberkut/ithrl/blob/main/docs/ablation.md) |
+| Test whether removing any one more group breaks preservation | `ithrl prepare ablate`, then `ithrl ablate` | [Single-removal ablation](https://github.com/eberkut/ithrl/blob/main/docs/ablation.md) |
 | Inspect saved context, compaction or results without model calls | `ithrl inspect` | [Results and privacy](https://github.com/eberkut/ithrl/blob/main/docs/results.md) |
 | Estimate costs from recorded or hypothetical token usage | `ithrl cost` | [Token-cost estimates](https://github.com/eberkut/ithrl/blob/main/docs/results.md#estimate-token-costs) |
 
@@ -101,7 +103,8 @@ boundaries (`inspect sections`), source-bound tool output (`inspect tool`) and r
 across compaction (`inspect reacquire`). Default inspection output omits captured text but may
 include local paths. Review output before sharing it.
 
-For example, extract a saved session file:
+To extract a case, replace `path/to/session.jsonl` with a saved session file. Choose a new output
+path in a private directory. The case contains a copy of the session.
 
 ```bash
 ithrl extract path/to/session.jsonl --output .ithrl/case
@@ -110,47 +113,42 @@ ithrl extract path/to/session.jsonl --output .ithrl/case
 Extraction makes no provider calls. Native experiments require Linux, usable Bubblewrap, an
 installed harness and model access. Review the provider, safety controls and request/time limits in
 the [native-run guide](https://github.com/eberkut/ithrl/blob/main/docs/native-runs.md) before
-execution. Returned actions are observed and denied. Cases contain copied session content; keep them
-private.
+execution. Native execution sends reconstructed context to the provider. Returned actions are
+observed and denied.
 
 ## Supported inputs
 
-| Input | Extracted decisions | Reduction | Fuzzing | Comparison | Alternatives | Passive inspection |
-| --- | --- | --- | --- | --- | --- | --- |
-| Bundled synthetic example | Synthetic tool request | Deterministic local runner | Local fake runner | Local fake runner | Local fake runner | — |
-| Codex CLI rollouts | Final responses | Experimental native runner; [paragraph-removal measurements](https://github.com/eberkut/ithrl/blob/main/docs/measurements.md#ordinary-session-paragraph-removal) | Experimental prior-user text appends | Experimental final-response [context bundles](https://github.com/eberkut/ithrl/blob/main/docs/research/comparative-debugging.md) and [tool output text spans](https://github.com/eberkut/ithrl/blob/main/docs/research/tool-output-interventions.md) under their qualified profiles | Unqualified | Exact recorded-operation and captured-result comparisons across compaction |
-| Copilot CLI session events | Final responses and shell requests | Experimental final-response paragraph removal and denied `bash` runner | Experimental prior-user text appends for final-response targets | Experimental final-response and denied `bash` [context bundles](https://github.com/eberkut/ithrl/blob/main/docs/research/comparative-debugging.md); final-response [tool output text spans](https://github.com/eberkut/ithrl/blob/main/docs/research/tool-output-interventions.md) under their qualified profiles | Unqualified | Exact recorded-operation and captured-result comparisons across compaction |
+The bundled example uses a synthetic tool request and a deterministic local runner. It supports
+reduction, fuzzing, comparison, alternatives, interactions and single-removal ablation without
+a model account. Passive compaction inspection requires a saved session.
 
-[Alternative discovery](https://github.com/eberkut/ithrl/blob/main/docs/alternatives.md),
-[declared interactions](https://github.com/eberkut/ithrl/blob/main/docs/interactions.md) and
-[single-removal ablation](https://github.com/eberkut/ithrl/blob/main/docs/ablation.md) have
-provider-free validation only. Native reconstruction and existing comparison qualification do not
-qualify these family workflows.
+For saved sessions, extraction and passive inspection work offline. Native runners are
+experimental. Support is limited to the tested profiles below.
 
-Passive inspection reads saved evidence without a harness or model access. The
-[worked investigation](https://github.com/eberkut/ithrl/blob/main/docs/research/passive-compaction-investigation.md)
-records the qualified native profiles, ordinary examples and interpretation limits.
+| Workflow | Codex CLI rollouts | GitHub Copilot CLI session events |
+| --- | --- | --- |
+| Extract a decision | Final response | Final response or shell request |
+| Inspect compaction | Compare recorded operations and results exactly | Compare recorded operations and results exactly |
+| Reduce context | Final response, including paragraph removal | Final response, including paragraph removal, or denied `bash` request |
+| Fuzz prior user text | Append text for a final-response target | Append text for a final-response target |
+| Compare context bundles | Final response | Final response or denied `bash` request |
+| Delete a tool output text span for comparison | Final response | Final response |
+| Discover alternatives, test interactions or run single-removal ablation | Unqualified | Unqualified |
 
-Native fuzzing appends text to eligible prior user input while preserving the fixed triggering
-input. The
-[fuzzing walkthrough](https://github.com/eberkut/ithrl/blob/main/docs/fuzzing.md)
-covers a local example and native execution.
+For **one declared removal**, use
+[`ithrl prepare compare`](https://github.com/eberkut/ithrl/blob/main/docs/comparison.md#prepare-a-declared-removal).
+The comparison profile determines which native inputs you can use. Testing **every eligible
+single removal** with `ithrl ablate` is a different experiment. The
+[qualification study](https://github.com/eberkut/ithrl/blob/main/docs/research/explanation-qualification.md)
+explains why controlled runs did not establish ordinary native use for the three provider-free
+workflows.
 
-[Worked comparisons](https://github.com/eberkut/ithrl/blob/main/docs/research/comparative-debugging.md)
-test complete context changes in ordinary Codex and Copilot investigations. For localized changes,
-[select a source-bound tool output text span](https://github.com/eberkut/ithrl/blob/main/docs/comparison.md#select-tool-output-text);
-the
-[tool output study](https://github.com/eberkut/ithrl/blob/main/docs/research/tool-output-interventions.md)
-records qualified final-response profiles and outcomes.
-
-Ordinary Codex and Copilot paragraph-removal experiments passed fresh confirmation at a
-20-percentage-point preservation margin. See the
-[measurements](https://github.com/eberkut/ithrl/blob/main/docs/measurements.md#saved-session-experiments)
-for completed and unsuccessful outcomes, costs and qualification limits, and the
-[worked investigation](https://github.com/eberkut/ithrl/blob/main/docs/research/ordinary-session-investigation.md)
-for a developer's interpretation. Check
+Check
 [native compatibility](https://github.com/eberkut/ithrl/blob/main/docs/native-runs.md#compatibility-and-measurements)
-before using an installed harness.
+before collection. The
+[measurements](https://github.com/eberkut/ithrl/blob/main/docs/measurements.md) record tested
+versions, costs and unsuccessful runs. For examples of what the evidence supports, see the
+[worked investigations](https://github.com/eberkut/ithrl/blob/main/docs/research/index.md).
 
 ## Documentation
 
@@ -159,9 +157,7 @@ The [documentation site](https://eberkut.github.io/ithrl/) provides the guides a
 [troubleshooting](https://eberkut.github.io/ithrl/troubleshooting/).
 For development, see [Contributing](https://github.com/eberkut/ithrl/blob/main/CONTRIBUTING.md) and
 [architecture](https://github.com/eberkut/ithrl/blob/main/docs/architecture.md).
-The [roadmap](https://github.com/eberkut/ithrl/blob/main/ROADMAP.md) records direction;
-[research](https://github.com/eberkut/ithrl/blob/main/docs/research/index.md) records methods and
-evidence.
+See the [roadmap](https://github.com/eberkut/ithrl/blob/main/ROADMAP.md) for future direction.
 
 For help, bugs or proposals, see [Support](https://github.com/eberkut/ithrl/blob/main/SUPPORT.md).
 Report vulnerabilities through

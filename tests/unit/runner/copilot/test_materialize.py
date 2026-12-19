@@ -1067,3 +1067,340 @@ def test_tool_span_refuses_removed_parent_and_forged_source_identity(tmp_path: P
     with pytest.raises(CopilotMaterializationError) as caught:
         materialize_copilot_attempt(attempt)
     assert caught.value.code is CopilotMaterializationErrorCode.CHANGED_EVIDENCE
+
+
+@pytest.mark.parametrize(
+    "source", ["hostInstructionsBefore", "hostInstructionsAfter", "skill.invoked"]
+)
+def test_removing_last_instruction_source_cannot_enable_fresh_guidance(
+    tmp_path: Path, source: str
+) -> None:
+    records = _history_records()
+    if source == "skill.invoked":
+        records.insert(8, _record(12, source, {"content": "Fixture skill.", "name": "fixture"}))
+        kind = source
+    else:
+        records[1]["data"][source] = [
+            {"messageId": "fixture", "role": "developer", "content": "Fixture guidance."}
+        ]
+        kind = "user.message"
+    evidence = _evidence(tmp_path, records)
+    node = next(node for node in evidence.context.nodes if node.kind == kind)
+    materialize_copilot_attempt(_attempt(evidence))
+    with pytest.raises(CopilotMaterializationError, match="instruction context") as caught:
+        materialize_copilot_attempt(_attempt(evidence, node.id))
+    assert caught.value.code == CopilotMaterializationErrorCode.UNSUPPORTED_CONTEXT
+
+
+@pytest.mark.parametrize("keep_instructions", [False, True])
+def test_prior_user_removal_preserves_guidance_eligibility(
+    tmp_path: Path, keep_instructions: bool
+) -> None:
+    records = _history_records()
+    if keep_instructions:
+        for index in (1, 8):
+            records[index]["data"]["hostInstructionsBefore"] = [
+                {
+                    "messageId": f"fixture-{index}",
+                    "role": "developer",
+                    "content": "Fixture guidance.",
+                }
+            ]
+    evidence = _evidence(tmp_path, records)
+    prior = next(node for node in evidence.context.nodes if node.kind == "user.message")
+    candidate = materialize_copilot_attempt(_attempt(evidence, prior.id))
+    assert b"Private historical prompt." not in candidate.native_session
+    assert (b"fixture-8" in candidate.native_session) is keep_instructions
+
+
+def test_restored_instruction_update_is_not_treated_as_fresh_runtime_guidance(
+    tmp_path: Path,
+) -> None:
+    records = _direct_records()
+    records.insert(1, _record(9, "instruction.update", {"content": "Fixture archived guidance."}))
+    evidence = _evidence(tmp_path, records)
+    with pytest.raises(CopilotMaterializationError, match="unsupported replay semantics") as caught:
+        materialize_copilot_attempt(_attempt(evidence))
+    assert caught.value.code == CopilotMaterializationErrorCode.UNSUPPORTED_CONTEXT
+
+
+def _add_restored_guidance(records: list[dict[str, Any]]) -> None:
+    instruction = _record(
+        21,
+        "instruction.update",
+        {
+            "authority": "runtime",
+            "boundary": "nextModelRequest",
+            "content": "Fixture sandbox.",
+            "fallback": "rebuildSystemPrompt",
+            "lifetime": "persistent",
+            "name": "sandbox-guidance",
+        },
+    )
+    records[1:1] = [_record(20, "session.context_changed", {"cwd": "/fixture"}), instruction]
+    system = _record(12, "system.message", {"role": "system", "content": "Fixture system."})
+    records.insert(4, system)
+
+
+@pytest.mark.parametrize("kind", ["model.message", "skill.invoked"])
+def test_restored_guidance_rejects_unverifiable_history_even_if_removed(
+    tmp_path: Path, kind: str
+) -> None:
+    records = _direct_records()
+    _add_restored_guidance(records)
+    records.insert(5, _record(22, kind, {"content": "Fixture history.", "name": "fixture"}))
+    evidence = _evidence(tmp_path, records)
+    node = next(node for node in evidence.context.nodes if node.kind == kind)
+    for removals in ((), (node.id,)):
+        with pytest.raises(CopilotMaterializationError, match="unsupported replay semantics"):
+            materialize_copilot_attempt(_attempt(evidence, *removals))
+
+
+def _restored_tool_history() -> list[dict[str, Any]]:
+    records = _history_records()
+    records[3]["data"]["content"] = ""
+    del records[8]  # The tool completion is the fixed input.
+    _add_restored_guidance(records)
+    return records
+
+
+def _assert_unsupported_batch(tmp_path: Path, records: list[dict[str, Any]]) -> None:
+    evidence = _evidence(tmp_path, records)
+    batch = next(node.id for node in evidence.context.nodes if node.kind == "assistant.message")
+    for removals in ((), (batch,)):
+        with pytest.raises(CopilotMaterializationError, match="unsupported replay semantics"):
+            materialize_copilot_attempt(_attempt(evidence, *removals))
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        "user.message",
+        "system.message",
+        "assistant.message",
+        "tool.execution_start",
+        "tool.execution_complete",
+    ],
+)
+@pytest.mark.parametrize("marker", ["agentId", "data.agentId", "data.parentToolCallId"])
+def test_restored_guidance_rejects_subagent_history(tmp_path: Path, kind: str, marker: str) -> None:
+    records = _restored_tool_history()
+    record = next(record for record in records if record["type"] == kind)
+    owner = record["data"] if marker.startswith("data.") else record
+    owner[marker.removeprefix("data.")] = "other"
+    _assert_unsupported_batch(tmp_path, records)
+
+
+@pytest.mark.parametrize(
+    ("kind", "field", "value"),
+    [
+        ("request", "type", "custom"),
+        ("request", "type", None),
+        ("request", "caller", {"type": "program", "callerId": "fixture"}),
+        ("request", "mcpServerName", "fixture"),
+        ("assistant.message", "serverTools", {"provider": "openai", "items": [{}]}),
+        ("tool.execution_start", "programToolCallId", "fixture"),
+        ("tool.execution_start", "mcpToolName", "read"),
+        ("tool.execution_complete", "programToolCallId", "fixture"),
+        ("tool.execution_complete", "isUserRequested", True),
+    ],
+)
+def test_restored_batch_requires_direct_function_calls_even_if_removed(
+    tmp_path: Path, kind: str, field: str, value: object
+) -> None:
+    records = _restored_tool_history()
+    event = "assistant.message" if kind == "request" else kind
+    data = next(row["data"] for row in records if row["type"] == event)
+    target = data["toolRequests"][0] if kind == "request" else data
+    target[field] = value
+    _assert_unsupported_batch(tmp_path, records)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("contents", [{"type": "image", "mimeType": "image/png", "data": "YWJj"}]),
+        ("contents", [{"type": "audio", "mimeType": "audio/wav", "data": "YWJj"}]),
+        ("contents", [{"type": "text", "text": "Additional evidence."}]),
+        ("citableSources", [{"id": "source", "content": "Additional evidence."}]),
+        ("toolReferences", ["deferred_tool"]),
+        ("mcpMeta", {"fixture": True}),
+        ("mcpResultMeta", {"fixture": True}),
+    ],
+)
+def test_restored_batch_refuses_unsupported_results_even_if_removed(
+    tmp_path: Path, field: str, value: object
+) -> None:
+    records = _restored_tool_history()
+    result = next(
+        row["data"]["result"] for row in records if row["type"] == "tool.execution_complete"
+    )
+    result[field] = value
+    _assert_unsupported_batch(tmp_path, records)
+
+
+_NO_TRUNCATION = {
+    "performedBy": "fixture",
+    "tokenLimit": 100,
+    "messagesRemovedDuringTruncation": 0,
+    "tokensRemovedDuringTruncation": 0,
+    "preTruncationMessagesLength": 4,
+    "postTruncationMessagesLength": 4,
+    "preTruncationTokensInMessages": 50,
+    "postTruncationTokensInMessages": 50,
+}
+
+
+@pytest.mark.parametrize(
+    ("kind", "data"),
+    [
+        ("session.context_cleared", {"messagesCleared": 2}),
+        ("session.snapshot_rewind", {"eventsRemoved": 2, "upToEventId": "fixture"}),
+        ("session.compaction_complete", {"success": True, "outcome": "applied"}),
+        ("session.compaction_complete", {"success": True}),
+        ("session.compaction_complete", {"success": False, "outcome": "applied"}),
+        ("session.truncation", {**_NO_TRUNCATION, "messagesRemovedDuringTruncation": 1}),
+        ("session.truncation", {**_NO_TRUNCATION, "tokensRemovedDuringTruncation": 1}),
+        ("session.truncation", {**_NO_TRUNCATION, "postTruncationMessagesLength": 3}),
+        ("session.truncation", {**_NO_TRUNCATION, "postTruncationTokensInMessages": 49}),
+        ("session.truncation", {**_NO_TRUNCATION, "messagesRemovedDuringTruncation": False}),
+        ("session.truncation", {}),
+        ("session.future_event", {}),
+    ],
+)
+def test_restored_guidance_refuses_unverified_history_changes(
+    tmp_path: Path, kind: str, data: dict[str, Any]
+) -> None:
+    records = _direct_records()
+    _add_restored_guidance(records)
+    records.insert(5, _record(22, kind, data))
+    with pytest.raises(CopilotMaterializationError, match="unsupported replay semantics"):
+        materialize_copilot_attempt(_attempt(_evidence(tmp_path, records)))
+
+
+@pytest.mark.parametrize(
+    ("kind", "data"),
+    [
+        ("session.compaction_complete", {"success": False}),
+        ("session.compaction_complete", {"success": True, "outcome": "discarded"}),
+        ("session.truncation", _NO_TRUNCATION),
+    ],
+)
+def test_restored_guidance_retains_history_when_nothing_was_removed(
+    tmp_path: Path, kind: str, data: dict[str, Any]
+) -> None:
+    records = _restored_tool_history()
+    event = _record(22, kind, data)
+    records.insert(-3, event)
+    result = materialize_copilot_attempt(_attempt(_evidence(tmp_path, records)))
+    assert event in _native_records(result.native_session)
+
+
+@pytest.mark.parametrize("change", ["empty", "duplicate", "valid"])
+def test_restored_guidance_checks_edited_task_before_tool_continuation(
+    tmp_path: Path, change: str
+) -> None:
+    records = _restored_tool_history()
+    evidence = _evidence(tmp_path, records)
+    site = evidence.editable_text()[0]
+    if change == "empty":
+        catalog = evidence.text_sections()[0]
+        edit = catalog.removal(tuple(section.id for section in catalog.sections))
+        mutation = TextMutation(edits=(edit,))
+    else:
+        append = TextAppend(
+            context_id=site.context_id,
+            content_index=0,
+            original_text_digest=content_digest(site.original_text),
+            text="Fixture sandbox." if change == "duplicate" else " Additional detail.",
+        )
+        mutation = TextMutation(edits=(append,))
+    attempt = _attempt(evidence, mutation=mutation)
+    if change == "valid":
+        result = materialize_copilot_attempt(attempt)
+        assert _native_records(result.native_session)[3]["data"]["content"] == (
+            site.original_text + " Additional detail."
+        )
+    else:
+        with pytest.raises(CopilotMaterializationError, match="unsupported replay semantics"):
+            materialize_copilot_attempt(attempt)
+
+
+@pytest.mark.parametrize(
+    ("attachments", "supported"),
+    [
+        (None, True),
+        ([], True),
+        ({}, False),
+        ([{"type": "file", "path": "/fixture/a", "displayName": "a"}], False),
+    ],
+)
+def test_restored_task_requires_text_only_input(
+    tmp_path: Path, attachments: object, supported: bool
+) -> None:
+    records = _direct_records()
+    _add_restored_guidance(records)
+    records[3]["data"]["attachments"] = attachments
+    attempt = _attempt(_evidence(tmp_path, records))
+    if supported:
+        materialize_copilot_attempt(attempt)
+    else:
+        with pytest.raises(CopilotMaterializationError, match="unsupported replay semantics"):
+            materialize_copilot_attempt(attempt)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "valid",
+        "missing-system",
+        "duplicate",
+        "late",
+        "ephemeral",
+        "unknown",
+        "changed-role",
+        "skill.context_delivered",
+        "skill.context_delivered_ref",
+        "hostInstructionsBefore",
+        "hostInstructionsAfter",
+        "new-task",
+    ],
+)
+def test_captured_guidance_requires_the_initial_single_task_prefix(
+    tmp_path: Path,
+    change: str,
+) -> None:
+    records = _direct_records()
+    _add_restored_guidance(records)
+    instruction, system = records[2], records[4]
+    if change == "missing-system":
+        del records[4]
+    elif change == "duplicate":
+        records.insert(5, _record(13, "instruction.update", instruction["data"]))
+    elif change == "late":
+        records.insert(4, records.pop(2))
+    elif change == "ephemeral":
+        instruction["ephemeral"] = True
+    elif change == "unknown":
+        instruction["data"]["name"] = "custom"
+    elif change == "changed-role":
+        system["data"]["role"] = "developer"
+    elif change in ("skill.context_delivered", "skill.context_delivered_ref"):
+        field = "contentId" if change == "skill.context_delivered_ref" else "content"
+        records.insert(5, _record(22, change, {field: "fixture", "source": "fixture"}))
+    elif change in ("hostInstructionsBefore", "hostInstructionsAfter"):
+        records[3]["data"][change] = [
+            {"messageId": "fixture", "role": "developer", "content": "Fixture guidance."}
+        ]
+    elif change == "new-task":
+        records.insert(5, _user(13, 1, "Later task"))
+    evidence = _evidence(tmp_path, records)
+    if change == "valid":
+        result = materialize_copilot_attempt(_attempt(evidence))
+        assert result.system_message == system["data"]["content"]
+        assert result.native_session == b"".join(
+            (tmp_path / "events.jsonl").read_bytes().splitlines(keepends=True)[:6]
+        )
+    else:
+        with pytest.raises(CopilotMaterializationError, match="unsupported replay semantics"):
+            materialize_copilot_attempt(_attempt(evidence))

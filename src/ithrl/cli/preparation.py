@@ -43,6 +43,7 @@ from ithrl.workflow import PreparedExperiment
 MAX_PREPARATION_BYTES = 1024 * 1024
 
 preparation_app = typer.Typer(
+    short_help="Prepare private experiment plans offline.",
     cls=JsonAwareGroup,
     help="Prepare private experiment configurations without starting a harness.",
     no_args_is_help=True,
@@ -118,7 +119,7 @@ def save_preflight_receipt(
     )
 
 
-@preparation_app.command("shrink")
+@preparation_app.command("shrink", short_help="Plan a reduction from a preflight receipt.")
 @command_boundary("prepare")
 def prepare_shrink(
     case: Annotated[Path, typer.Argument(help="Extracted native case directory.")],

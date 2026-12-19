@@ -9,6 +9,8 @@ from typing import Any
 
 import pytest
 
+from ithrl.adapters import enumerate_decisions
+from ithrl.adapters.registry import parse_session_bytes
 from ithrl.alternatives.contracts import (
     AlternativesConfiguration,
     AlternativesError,
@@ -16,11 +18,13 @@ from ithrl.alternatives.contracts import (
 )
 from ithrl.alternatives.preparation import (
     bind_alternatives_profile,
+    discovery_catalog,
     load_alternatives_profile,
     read_private_input,
     recorded_alternatives_cost,
     validate_alternatives_profile,
 )
+from ithrl.alternatives.search import next_proposal
 from ithrl.behavior import FinalResponseTarget
 from ithrl.case import CaseEvidence, CaseWorkspace
 from ithrl.case.filesystem import atomic_write
@@ -32,11 +36,14 @@ from ithrl.experiment import (
     SampledExperimentDefinition,
     parse_experiment_toml,
 )
+from ithrl.extraction import extract_decision
 from ithrl.grading.contracts import PatchGradingConfig
 from ithrl.mutation import TextMutation
 from ithrl.runner import prepare_candidate
 from ithrl.synthetic import extract_inference
 from ithrl.workflow import prepare_experiment
+from native_support.copilot import _add_sibling_call, _record, _tool_output_text_records
+from unit.test_ablation_preparation import toy
 
 type Inputs = tuple[CaseWorkspace, CaseEvidence, AlternativesProfile]
 
@@ -85,9 +92,8 @@ def test_recorded_profile_retains_full_original_and_rederives_catalog(
     profile: Inputs, tmp_path: Path
 ) -> None:
     _, evidence, bound = profile
-    assert bound.catalog == tuple(
-        node.id for node in evidence.context.nodes if node.mutable and not node.protected
-    )
+    # The last input is the task even when its graph node is mutable.
+    assert bound.catalog == tuple(node.id for node in evidence.context.nodes[:6])
     assert bound.original.removed_context_ids == ()
     assert bound.original.mutation.is_empty
     assert bound.configuration.maximum_attempts == 143
@@ -102,6 +108,82 @@ def test_revalidation_rejects_caller_authored_catalog(profile: Inputs) -> None:
     forged = bound.model_copy(update={"catalog": tuple(reversed(bound.catalog))})
     with pytest.raises(AlternativesError, match="profile-source-mismatch"):
         validate_alternatives_profile(evidence, forged)
+
+
+def test_native_catalog_keeps_the_task_and_trigger_and_groups_sibling_calls(
+    tmp_path: Path, profile: Inputs
+) -> None:
+    records = _tool_output_text_records("Diagnostic", "final-response")
+    group = records[2:7]
+    # Keep one task across two tool turns. Only the earlier turn can be removed.
+    records[7:8] = [
+        _record(20 + i, row["type"], json.loads(json.dumps(row["data"]).replace("prior-", "last-")))
+        for i, row in enumerate(group)
+    ]
+    _add_sibling_call(records, ordinal=30)
+    session = parse_session_bytes(b"\n".join(json.dumps(row).encode() for row in records))
+    decision = enumerate_decisions(session)[-1]
+    evidence = extract_decision(
+        session,
+        decision_id=decision.decision_id,
+        target_id=decision.targets[0].target_id,
+        case_path=tmp_path / "native",
+    ).load()
+    nodes = evidence.context.nodes
+    fixed, owners = evidence.removal_domain()
+    assert fixed == {nodes[1].id, nodes[12].id}
+    catalog = discovery_catalog(evidence, profile[2].configuration, fixed, owners)
+    assert catalog == (nodes[3].id,)
+    proposal = next_proposal(catalog, ())
+    assert proposal is not None
+    assert proposal.closure(evidence.context, owners) == {node.id for node in nodes[3:8]}
+
+
+def test_catalog_excludes_indirect_fixed_and_protected_removals(profile: Inputs) -> None:
+    evidence = toy(dependencies={2: (0,), 4: (1,)}, protected=(2,))
+    fixed, owners = evidence.removal_domain()
+    assert discovery_catalog(evidence, profile[2].configuration, fixed, owners) == ("node-3",)
+
+
+def test_sparse_catalog_charges_only_visited_pairs(profile: Inputs) -> None:
+    pairs = 600
+    evidence = toy(
+        texts=("record",) * (2 * pairs) + ("editable", "task"),
+        dependencies={i + pairs: (i,) for i in range(pairs)},
+        protected=tuple(range(pairs, 2 * pairs)),
+    )
+    assert discovery_catalog(evidence, profile[2].configuration, *evidence.removal_domain()) == (
+        f"node-{2 * pairs}",
+    )
+
+
+def test_catalog_charges_shared_edges_even_for_unsafe_removals(
+    profile: Inputs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Diamond, protected sink, unrelated editable node and fixed task.
+    evidence = toy(
+        texts=("A", "B", "C", "D", "E", "T"),
+        dependencies={1: (0,), 2: (0,), 3: (1, 2)},
+        protected=(3,),
+    )
+    fixed, owners = evidence.removal_domain()
+    # A visits four nodes and four edges, B and C each cost three, E costs one.
+    monkeypatch.setattr("ithrl.alternatives.preparation._MAX_CATALOG_WORK", 15)
+    assert discovery_catalog(evidence, profile[2].configuration, fixed, owners) == ("node-4",)
+    monkeypatch.setattr("ithrl.alternatives.preparation._MAX_CATALOG_WORK", 14)
+    with pytest.raises(AlternativesError, match="catalog-work-limit"):
+        discovery_catalog(evidence, profile[2].configuration, fixed, owners)
+
+
+def test_catalog_keeps_prerequisites_of_a_frozen_edit(profile: Inputs) -> None:
+    evidence = toy(texts=("A", "B\n\nDetail.", "C", "T"), dependencies={1: (0,)})
+    field = next(item for item in evidence.text_sections() if item.context_id == "node-1")
+    edit = field.removal((field.sections[0].id,))
+    config = profile[2].configuration.model_copy(update={"background": TextMutation(edits=(edit,))})
+    fixed, owners = evidence.removal_domain()
+    assert discovery_catalog(evidence, config, fixed, owners) == ("node-2",)
+    with pytest.raises(AlternativesError, match="fixed-input-change"):
+        discovery_catalog(evidence, config, fixed | {edit.context_id}, owners)
 
 
 @pytest.mark.parametrize(
@@ -189,6 +271,7 @@ def test_paragraph_background_applies_only_to_candidates(profile: Inputs) -> Non
     assert prepared.original == bound.original
     assert prepared.original.mutation.is_empty
     assert candidate.mutation == background
+    assert background.edits[0].context_id not in prepared.catalog
     assert candidate.retained_context_ids == bound.original.retained_context_ids
     assert workspace.load().digest == evidence.digest
 
@@ -283,6 +366,21 @@ def test_six_attempt_calibration_sets_the_minimum_freshness(
     else:
         with pytest.raises(AlternativesError, match="freshness-insufficient"):
             recorded_alternatives_cost(draft)
+
+
+@pytest.mark.parametrize(("count", "width"), [(16_000, 5), (4_000, 240)], ids=["items", "bytes"])
+def test_capacity_reserves_unsampled_proposals(profile: Inputs, count: int, width: int) -> None:
+    # Each rejected proposal can retain both the request and its dependency closure.
+    bound = profile[2]
+    ids = tuple(str(i).zfill(width) for i in range(count))
+    original = bound.original.model_copy(update={"retained_context_ids": ids})
+    wide = bound.model_copy(update={"original": original, "catalog": ids[:-1]})
+    with pytest.raises(AlternativesError, match="alternatives-evidence-capacity"):
+        recorded_alternatives_cost(wide)
+
+    limited = wide.configuration.model_copy(update={"max_proposals": 2})
+    cost = recorded_alternatives_cost(wide.model_copy(update={"configuration": limited}))
+    assert cost.maximum_attempts == bound.configuration.maximum_attempts
 
 
 def test_oversized_prospective_evidence_refuses_before_sampling(profile: Inputs) -> None:

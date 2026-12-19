@@ -232,6 +232,35 @@ def _dependencies(
     return tuple(sorted(dependencies))
 
 
+def removal_constraints(
+    nodes: tuple[ContextNode, ...], records: tuple[JsonObject, ...]
+) -> tuple[str | None, dict[str, str]]:
+    """Locate the latest user message and group tool events with their request message."""
+    user = None
+    requests: dict[str, str] = {}
+    owners: dict[str, str] = {}
+    for node in nodes:
+        if node.selector is None:
+            continue
+        data = _object(records[node.selector.line - 1].get("data"))
+        if node.kind == "user.message":
+            user = node.id
+        if node.kind == "assistant.message":
+            _remember_requests(data, node.id, requests)
+        elif node.kind in {"tool.execution_start", "tool.execution_complete"}:
+            # Parsing requires a preceding assistant request for every tool event.
+            owners[node.id] = requests[cast(str, data["toolCallId"])]
+    return user, owners
+
+
+def _remember_requests(data: JsonObject, node_id: str, requests: dict[str, str]) -> None:
+    tools = data.get("toolRequests")
+    if isinstance(tools, list):
+        # The session parser validates request objects and nonempty tool call IDs.
+        for request in cast(list[JsonObject], tools):
+            requests[cast(str, request["toolCallId"])] = node_id
+
+
 def _remember_tool_relationship(
     record_type: str,
     record: JsonObject,
@@ -241,12 +270,7 @@ def _remember_tool_relationship(
 ) -> None:
     data = _object(record.get("data"))
     if record_type == "assistant.message":
-        tool_requests = data.get("toolRequests")
-        if not isinstance(tool_requests, list):
-            return
-        # The session parser validates request objects and nonempty tool call IDs.
-        for request in cast(list[JsonObject], tool_requests):
-            requests[cast(str, request["toolCallId"])] = node_id
+        _remember_requests(data, node_id, requests)
     elif record_type == "tool.execution_start" and (
         tool_call_id := _string(data.get("toolCallId"))
     ):

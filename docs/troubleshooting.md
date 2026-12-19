@@ -143,7 +143,7 @@ Preparation leaves current native admission unchecked and grants no execution au
 | `preparation-execution-input-conflict` | Use exactly one of `--profile` and `--preflight`. Supply `--experiment` only with a receipt. |
 | `recorded-experiment-mismatch` / `preparation-oracle-mismatch` | Prefer an existing comparison profile, or use the exact saved resolved experiment associated with the receipt. Do not reconstruct a missing predicate or relax identity checks. |
 | `retained-preservation-unproven` | Supply a compatible result with complete eligible preservation confirmation, or explicitly choose `--proposal` to prepare the saved selection without a preservation claim. |
-| `preparation-removal-required` | Select original record, section or span identifiers using `ithrl inspect`. |
+| `preparation-removal-required` | For `--remove`, use record IDs from `CASE/context.jsonl`. For `--section`, use `ithrl inspect sections CASE`. For `--span`, use `ithrl inspect tool CASE` and [select the text range](comparison.md#select-tool-output-text). |
 | `preparation-output-exists` | Choose a new absent output directory. Preparation never replaces an existing bundle. |
 | `preparation-atomic-publication-unsupported` | Publish on Linux with `renameat2(RENAME_NOREPLACE)` support in libc, the kernel and destination filesystem. Other platforms refuse before writing. |
 | `capability-profile-mismatch` / `preparation-profile-mismatch` during detection | Check the native installation and proxy/certificate environment against the source profile. Copilot SDK paths also bind capability identity. Acquire a fresh source profile with the intended target and native choices, then prepare a new bundle; preserve the old pinned inputs. See [native handoff](comparison.md#verify-the-native-handoff). |
@@ -166,6 +166,40 @@ Preparation leaves current native admission unchecked and grants no execution au
 For execution failures, inspect `error_category` and `attempt_evidence.reason_code` under
 `blocks[].attempts[].observation` in the private result before starting another run. Keep raw
 responses private.
+
+## Alternatives, interaction and ablation runs
+
+Use `ithrl inspect alternatives`, `ithrl inspect interaction` or `ithrl inspect ablate` with the
+run directory and `--format json`. Check the recorded charges and
+[what the phase allows](results.md#continue-a-staged-run) before continuing.
+
+| Symptom | Next action |
+| --- | --- |
+| The run stays at `review` after `resume` | Review the selected contexts and calibration evidence. Only the workflow's `confirm` command opens fresh confirmation. |
+| A run refuses continuation after an upgrade | Use the build that created the run, its canonical directory and the original private observation store. Keep the database and any rollback journal together. |
+| A copied ablation snapshot fails inspection | Supply `--case CASE` and the original build so inspection can reconstruct the complete removal domain. |
+| Some observations are present but the report shows no bound | Check for incomplete, ineligible or late confirmation. A partial family cannot support the claim. Preserve all observations and charges. |
+
+If a report fails after execution, check the saved run ID and durable charges. Keep missing
+accounting **unknown**. A reporting error cannot establish that the provider received no
+requests. Never replay an unresolved dispatch or repeat completed confirmation.
+
+Keep the canonical parent and child directories, the original private observation store and
+any [SQLite rollback journal](https://sqlite.org/lockingv3.html#hot_journals). Active continuation
+checks the database identity and private layout under lock before allowing SQLite recovery.
+Recovery cannot initialize an empty store or supply missing observations. Preparation, dry runs,
+inspection and completed or stopped runs perform no database recovery.
+
+If the interrupted store has no run bound to it, preserve the database and journal. Do not edit
+saved identities or delete the journal. A separately authorized new experiment needs a new store
+outside the case, plan and protected workspace. Changed source, execution or implementation
+identities also require a new experiment. Keep the prior evidence and charges separate. Earlier
+samples supply no credit or combined error guarantee.
+
+For the continuation commands, see
+[alternatives](alternatives.md#resume-an-interrupted-run),
+[interactions](interactions.md#resume-an-interrupted-run) or
+[ablation](ablation.md#resume-an-interrupted-run).
 
 ## Provider errors and interruption
 

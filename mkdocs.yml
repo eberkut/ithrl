@@ -59,6 +59,7 @@ nav:
           - Context ablation design: research/ablation-design.md
           - Alternatives and interactions: research/alternatives-and-interactions.md
           - Single-removal minimality: research/single-removal-minimality.md
+          - Explanation workflow qualification: research/explanation-qualification.md
           - Tool output interventions: research/tool-output-interventions.md
       - Roadmap: https://github.com/eberkut/ithrl/blob/main/ROADMAP.md
 # Navigation alone does not restrict which files MkDocs publishes.

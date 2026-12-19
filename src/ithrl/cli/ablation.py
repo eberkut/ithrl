@@ -29,7 +29,12 @@ from ithrl.ablation.preparation import (
 from ithrl.case import CaseWorkspace
 from ithrl.case.filesystem import reject_symlink_components
 from ithrl.cli.comparison_output import safe_display_identifier
-from ithrl.cli.comparison_preparation import _publish_bundle, _verified_workspace
+from ithrl.cli.comparison_preparation import (
+    _publish_bundle,
+    _verified_workspace,
+    validate_alpha,
+    validate_probability_change,
+)
 from ithrl.cli.comparison_session import ComparisonProfile
 from ithrl.cli.family_runtime import (
     family_store_path,
@@ -49,7 +54,12 @@ from ithrl.cli.output import (
 from ithrl.cli.paths import reserved_native_paths
 from ithrl.comparison.preparation import _compatible_retained
 from ithrl.comparison.results import validate_comparison_source
-from ithrl.experiment import NativeRunnerConfig
+from ithrl.execution.contracts import MAX_WALL_TIME_SECONDS
+from ithrl.experiment import (
+    MAX_SAMPLING_ATTEMPTS,
+    MAX_SAMPLING_FRESHNESS_SECONDS,
+    NativeRunnerConfig,
+)
 from ithrl.families.storage import read_private_input as read_family_input
 from ithrl.mutation import ContextSelection
 from ithrl.observations import ObservationStoreRecoveryRequiredError
@@ -65,8 +75,12 @@ if TYPE_CHECKING:
     from ithrl.workflow import PreparedExperiment
 
 app = typer.Typer(
+    short_help="Test every eligible single removal.",
     cls=JsonAwareGroup,
-    help="Calibrate a frozen candidate and its complete removal neighborhood, then confirm minimality.",
+    help=(
+        "Calibrate the candidate and all neighbors, review the results, then test minimality.\n\n"
+        "Use the provider-free workflow. Native execution remains unqualified on Codex and Copilot."
+    ),
     no_args_is_help=True,
     pretty_exceptions_enable=False,
 )
@@ -200,9 +214,11 @@ def prepare_ablation(
     case: Annotated[Path, typer.Argument(help="Immutable source case directory.")],
     profile: Annotated[
         Path,
-        typer.Option("--profile", help="Recorded comparison profile supplying execution facts."),
+        typer.Option("--profile", help="Saved comparison profile for this case."),
     ],
-    output: Annotated[Path, typer.Option("--output", help="New private immutable plan directory.")],
+    output: Annotated[
+        Path, typer.Option("--output", help="New private directory for the fixed plan.")
+    ],
     selection: Annotated[
         Path | None,
         typer.Option(
@@ -223,57 +239,92 @@ def prepare_ablation(
     ] = None,
     margin: Annotated[
         float | None,
-        typer.Option("--margin", min=0, max=1, help="Original-relative preservation tolerance."),
+        typer.Option(
+            "--margin",
+            callback=validate_probability_change,
+            help="Allowed loss in match probability relative to the original (0 ≤ margin < 1).",
+        ),
     ] = None,
     alpha: Annotated[
         float | None,
         typer.Option(
-            "--alpha", min=0, max=1, help="Error allocation for the single conjunction claim."
+            "--alpha",
+            callback=validate_alpha,
+            help="Error rate for the minimality claim. Must be strictly between 0 and 1.",
         ),
     ] = None,
     original_samples: Annotated[
         int | None,
         typer.Option(
-            "--original-samples", min=1, help="Fresh original observations in every final pair."
+            "--original-samples",
+            min=1,
+            max=MAX_SAMPLING_ATTEMPTS,
+            help="Fresh original observations in every final pair.",
         ),
     ] = None,
     candidate_samples: Annotated[
         int | None,
         typer.Option(
-            "--candidate-samples", min=1, help="Final observations of the frozen candidate."
+            "--candidate-samples",
+            min=1,
+            max=MAX_SAMPLING_ATTEMPTS,
+            help="Final observations of the frozen candidate.",
         ),
     ] = None,
     neighbor_samples: Annotated[
         int | None,
         typer.Option(
-            "--neighbor-samples", min=1, help="Final observations of each distinct neighbor."
+            "--neighbor-samples",
+            min=1,
+            max=MAX_SAMPLING_ATTEMPTS,
+            help="Final observations of each distinct neighbor.",
         ),
     ] = None,
-    seed: Annotated[int | None, typer.Option("--seed", min=0)] = None,
+    seed: Annotated[
+        int | None,
+        typer.Option(
+            "--seed", min=0, max=2**64 - 1, help="Unsigned 64-bit seed for sampling schedules."
+        ),
+    ] = None,
     freshness: Annotated[
         int | None,
         typer.Option(
-            "--freshness", min=1, help="One complete-family confirmation window in seconds."
+            "--freshness",
+            min=1,
+            max=MAX_SAMPLING_FRESHNESS_SECONDS,
+            help="Shared confirmation window in seconds.",
         ),
     ] = None,
-    max_provider_calls: Annotated[int | None, typer.Option("--max-provider-calls", min=0)] = None,
+    max_provider_calls: Annotated[
+        int | None,
+        typer.Option(
+            "--max-provider-calls", min=0, help="Total provider call limit, including confirmation."
+        ),
+    ] = None,
     max_wall_time: Annotated[
         int | None,
-        typer.Option("--max-wall-time", min=1, help="Entire family elapsed allowance in seconds."),
+        typer.Option(
+            "--max-wall-time",
+            min=1,
+            help="Wall-time limit in seconds, including review.",
+        ),
     ] = None,
     inter_attempt_delay: Annotated[
         int | None,
         typer.Option(
-            "--inter-attempt-delay", min=0, help="Global pacing in seconds; defaults to zero."
+            "--inter-attempt-delay",
+            min=0,
+            max=MAX_WALL_TIME_SECONDS,
+            help="Seconds between attempts across the run. Default is zero.",
         ),
     ] = None,
     output_format: Annotated[OutputFormat, typer.Option("--format")] = OutputFormat.HUMAN,
 ) -> None:
-    """Prepare a complete frozen single-removal family without starting a harness.
+    """Plan every eligible single removal without starting a harness.
 
-    Exactly one selection source is required. Earlier preservation is provenance,
-    never execution authority or new confirmation evidence. Statistical settings
-    and complete-family budgets have no implicit values.
+    Supply a comparison profile and either a reduction directory (--result)
+    or a saved selection (--selection). Set statistics and budgets for the whole run.
+    Previous results cannot authorize execution or supply confirmation samples.
     """
     try:
         if (selection is None) == (result is None):
@@ -575,7 +626,7 @@ def _execute(
     _finish_result(result, state_file, output_format, exit_code=exit_code, error_code=error_code)
 
 
-@app.command()
+@app.command(short_help="Check the candidate and every neighbor.")
 @command_boundary("ablate")
 def calibrate(
     plan: Annotated[Path, typer.Argument(help="Private plan directory from prepare ablate.")],
@@ -599,11 +650,11 @@ def calibrate(
     ] = None,
     output_format: Annotated[OutputFormat, typer.Option("--format")] = OutputFormat.HUMAN,
 ) -> None:
-    """Calibrate every frozen original/context pair, then stop for whole-family review.
+    """Calibrate the candidate and each neighbor against the original, then stop for review.
 
     Each arm requires three eligible observations. Every original and the selected
     candidate require at least two matches; neighbors may have zero. Calibration
-    contributes no final confirmation samples.
+    observations do not count toward confirmation.
     """
     try:
         profile = load_ablation_profile(plan)
@@ -755,7 +806,7 @@ def _continue(
     )
 
 
-@app.command()
+@app.command(short_help="Start confirmation after review.")
 @command_boundary("ablate")
 def confirm(
     run: Annotated[Path, typer.Argument(help="Canonical ablation run directory.")],
@@ -763,12 +814,12 @@ def confirm(
         bool,
         typer.Option(
             "--acknowledge-model-execution",
-            help="Approve opening this frozen family's confirmation once.",
+            help="Allow native confirmation within the reviewed limits.",
         ),
     ] = False,
     output_format: Annotated[OutputFormat, typer.Option("--format")] = OutputFormat.HUMAN,
 ) -> None:
-    """Approve the reviewed frozen family and open its final confirmation once."""
+    """Start fresh confirmation for the candidate and every neighbor after review."""
     try:
         _continue(run, "confirm", acknowledge_model_execution, output_format)
     except typer.Exit:
@@ -785,7 +836,7 @@ def confirm(
         _refuse("ablate", output_format, error)
 
 
-@app.command()
+@app.command(short_help="Continue an approved phase.")
 @command_boundary("ablate")
 def resume(
     run: Annotated[Path, typer.Argument(help="Canonical ablation run directory.")],
@@ -798,7 +849,7 @@ def resume(
     ] = False,
     output_format: Annotated[OutputFormat, typer.Option("--format")] = OutputFormat.HUMAN,
 ) -> None:
-    """Continue an interrupted authorized phase; never open confirmation at review."""
+    """Continue the interrupted phase. At review, only confirm can start fresh collection."""
     try:
         _continue(run, "resume", acknowledge_model_execution, output_format)
     except typer.Exit:
@@ -830,8 +881,8 @@ def inspect_ablation(
 ) -> None:
     """Validate the removal domain against source without a harness or observation database.
 
-    Canonical run and result paths supply their containing case. For a copied
-    result elsewhere, supply --case explicitly; recorded paths grant no authority.
+    Inspection uses the case containing the run or result. For a copy outside
+    that case, specify the original case with --case.
     """
     try:
         from ithrl.ablation.results import ablation_report, load_ablation_result

@@ -1,32 +1,22 @@
 # Statistically confirmed single-removal minimality
 
-This design for [#63](https://github.com/eberkut/ithrl/issues/63) defines one
-all-or-nothing conclusion: a frozen candidate preserves the target relative to the immutable
-original, and every eligible single-removal neighbor fails that same preservation criterion.
-It supplies the statistical and implementation contract for
-[#101](https://github.com/eberkut/ithrl/issues/101). The
-[ablation workflow](../ablation.md) implements preparation, collection and reporting over the
-shared family machinery. Native Codex and Copilot ablation investigations remain unqualified;
-existing reduction claims and defaults remain unchanged.
+A context is minimal within a declared set of single removals if it preserves the target and
+**every eligible removal takes it outside the preservation margin**. Compare the candidate and
+each of its neighbors with the full original. The claim allows a different, smaller context to
+preserve the same target.
 
-Read [the claim and removal domain](#claim-and-removal-domain) and
-[error control](#fresh-confirmation-and-error-control) to interpret minimality,
-[complete-phase costs](#complete-phase-costs-and-ordinary-usefulness) to evaluate a budget, and
-[the implementation contract](#implementation-contract-for-101) to connect the method to the
-workflow.
+The [design](https://github.com/eberkut/ithrl/issues/63) treats these conditions as one claim.
+Use the [ablation guide](../ablation.md) to run the provider-free example.
 
-Independent numerical checks support error control and identify an attainable strong-contrast
-allocation. They also show poor sensitivity for more variable candidates and neighbors close to the
-preservation margin.
-Those limiting results are part of the design, not qualification failures to discard.
-
-A later ordinary Codex investigation confirmed a retained-context effect on a separately frozen,
-research-side usefulness rubric. The
-[native measurements](../measurements.md#retained-context-semantic-ablation) record the result,
-failed predecessors, measured costs and review-timing amendment. That comparison does not establish
-candidate preservation against the full original or complete-neighborhood minimality. The
-provider-free numerical package and the native observations answer separate parts of the design
-question.
+- **Method.** Define the [removal domain](#claim-and-removal-domain) before collection. The
+  [error analysis](#fresh-confirmation-and-error-control) explains why every comparison must finish.
+- **Cost.** The [power and cost calculations](#complete-phase-costs-and-ordinary-usefulness)
+  show why variable candidates and neighbors close to the margin are difficult to distinguish.
+- **Native evidence.** The
+    [qualification study](explanation-qualification.md#what-the-controlled-task-established) reports
+    complete-neighborhood results on a controlled task. The separate
+    [semantic comparison](../measurements.md#retained-context-semantic-ablation) tested only one
+    removal from a retained Codex context.
 
 ## Claim and removal domain
 
@@ -167,9 +157,8 @@ the analytic guarantee.
 
 Here `alpha=.025` is the proposed allocation for one complete harness family, `delta=.10`, each
 original arm has 20 observations, `C` has 120, and each neighbor has 20. Two such harness families
-would have a `.05` union-bound error ceiling; #103 must allocate its full campaign error before
-collection, including the other workflows. These are explicit study settings, not provider or
-product defaults.
+would have a `.05` union-bound error ceiling. The later studies used separate allocations
+and made no campaign-wide claim. These settings apply only to this proposal.
 
 | Distinct neighbors | Fresh confirmation observations | IUT power: `.99/.99/.20` | Simultaneous-policy power: same rates |
 | --- | ---: | ---: | ---: |
@@ -188,9 +177,8 @@ only `1.66e-11` power: the small allocation cannot detect near-margin losses rel
 
 The two-neighbor formal validation proposal uses
 `O20/C120/N20`, three calibration observations per arm, no replacements, zero pacing and a frozen
-eight-hour final-family freshness window. Each comparison gets its own fresh original. Native
-execution and qualification remain separately approved under
-[#103](https://github.com/eberkut/ithrl/issues/103).
+eight-hour final-family freshness window. Each comparison gets its own fresh original. The
+[qualification study](explanation-qualification.md) reports actual costs separately.
 
 | Reserved item, two neighbors | Amount |
 | --- | ---: |
@@ -220,11 +208,10 @@ complete formal budget, as described below.
 
 The cost model reserves eight control invocations: delivery checks for `O`, `C` and both neighbors;
 exact-original undo checks for `C` and each neighbor; and one effective action-denial challenge.
-These are prospective #103 allowances. Current preparation checks pure reconstruction and undo
-identities, local request caps, schemas and isolation policy. Current preparation has no native
-delivery-only control that proves ingestion without a provider request, so these checks do not
-establish native delivery or observed action denial. The first separately authorized pilot attempts
-must verify native ingestion and denial for any observed actions under the pre-forward policy gates
+These were proposed allowances. Offline preparation checks reconstruction and undo identities,
+local request caps, schemas and isolation policy. It cannot establish native delivery or observed
+action denial. The first separately authorized pilot attempts must verify native ingestion and
+denial for any observed actions under the pre-forward policy gates
 in the [native-run guide](../native-runs.md). Absence of an action is not evidence of denial.
 Reconstruct undos from immutable source instead of modifying the original. Four setup operations
 each receive an inclusive 150-second ceiling; all setup/control work is charged to the same elapsed
@@ -356,7 +343,7 @@ Fresh confirmation used twelve observations per arm, `alpha=.05` and a strictly 
 reference-minus-candidate difference, with the existing exact-binomial endpoint owner. Its error
 statement assumes independent stationary attempts under the fixed execution and grading procedure;
 it does not establish grader accuracy. Calibration and all earlier observations received no fresh
-confirmation credit. This standalone allocation supplies no combined guarantee with future #103
+confirmation credit. This standalone allocation supplies no combined guarantee with the later
 comparisons.
 
 Confirmation used an authorized amended review procedure and does not meet the original
@@ -375,11 +362,10 @@ not a shipped semantic-target interface. Native minimality qualification needs a
 target that measures its intended outcome, fresh full-original preservation and the complete
 eligible neighbor family. This comparison supplies none of those future observations.
 
-## Implementation contract for #101
+## Implementation contract
 
-The provider-free [ablation workflow](../ablation.md) implements this method with one parent over
-collection-only children: `preservation` for `C`, then `neighbor-1` through `neighbor-8` for the
-complete effective neighborhood. The
+The [ablation workflow](../ablation.md) uses one parent run with a `preservation` child for `C` and
+one child for each effective neighbor, numbered `neighbor-1` through at most `neighbor-8`. The
 [architecture](../architecture.md#complete-single-removal-ablation) owns persistence, capacity
 limits, admission and recovery; the guide owns preparation, commands and private evidence handling.
 Existing shrink, fuzz, comparison, alternative and interaction policies remain separate.
@@ -400,9 +386,9 @@ source-derived domains and aliases, frozen edits, partial and interrupted famili
 accounting, completed-run non-replay, private publication and installed distributions. The
 [source package](https://github.com/eberkut/ithrl/tree/main/research/minimality) reproduces the
 numerical evidence; provider-free implementation checks establish neither native delivery nor
-ordinary usefulness. Native support requires the separately approved integrated campaign in
-[#103](https://github.com/eberkut/ithrl/issues/103). This design grants no provider authorization
-or qualification credit to synthetic evidence.
+ordinary usefulness. Native support requires useful, complete ordinary investigations on both
+harnesses. This design grants no provider authorization or qualification credit to synthetic
+evidence.
 
 ## Reproduce and inspect
 

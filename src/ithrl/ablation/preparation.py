@@ -30,13 +30,12 @@ from ithrl.context import (
     MAX_JSON_ITEMS,
     UnsafeRemovalError,
     canonical_json_bytes,
-    decode_pointer,
     validate_json_limits,
 )
 from ithrl.execution import ResolvedExecutionPlan, resolve_execution_plan
 from ithrl.execution.budget import SamplingAttemptCost, sampling_attempt_cost
 from ithrl.experiment import AnyExperimentDefinition, SampledExperimentDefinition
-from ithrl.extraction import validate_experiment_target, validate_extracted_case
+from ithrl.extraction import validate_experiment_target
 from ithrl.families.storage import read_private_json
 from ithrl.mutation import ContextSelection
 from ithrl.native_materialization import recorded_candidate_materialization
@@ -58,8 +57,8 @@ class _PreparationBudget:
     examined_work: int = 0
     examined_bytes: int = 0
 
-    def graph(self) -> None:
-        self.examined_work += self.graph_work
+    def graph(self, *, owner_edges: int = 0) -> None:
+        self.examined_work += self.graph_work + owner_edges
         if self.examined_work > MAX_PREPARATION_WORK:
             raise AblationError("ablation-preparation-work-limit")
 
@@ -163,13 +162,14 @@ def _validate_capacity(profile: AblationProfile, cost: SamplingAttemptCost) -> N
             "confirmation_opened_at": (epoch + timedelta(seconds=1)).isoformat(),
             "calibration_review_digest": "0" * 64,
         }
+        selection_digest = initial.selection_digest
         runs, blocks = [], []
         for run, plan in zip(child_states, plans, strict=True):
             plan_data = plan.model_dump(mode="json")
             # Calibration has at most this metadata shape and six schedule slots.
             calibration_data = {**plan_data, "schedule": ["baseline"] * max(6, len(plan.schedule))}
             selection = SampledFinalSelection(
-                checkpoint_digest=initial.selection_digest, selected_at=epoch, plan=plan
+                checkpoint_digest=selection_digest, selected_at=epoch, plan=plan
             ).model_dump(mode="json")
             runs.append(
                 {
@@ -206,8 +206,6 @@ def _validate_capacity(profile: AblationProfile, cost: SamplingAttemptCost) -> N
         for data in (initial_data, final_data):
             # Both parents are subtrees of the bounded expanded envelope.
             text = json.dumps(data, indent=2)
-            if len(text.encode()) > MAX_ABLATION_BYTES:
-                raise AblationError("ablation-evidence-capacity")
             loads_json(text, label="ablation parent reservation")
             AblationState.model_validate_json(text)
     except AblationError:
@@ -243,35 +241,13 @@ def _materialization(
         raise AblationError("ablation-unsupported-reconstruction") from None
 
 
-def _fixed_input(evidence: CaseEvidence) -> frozenset[str]:
-    fixed = set()
-    session = validate_extracted_case(evidence)
-    if session is not None and evidence.decision is not None:
-        from ithrl.adapters.registry import decision_input_node_id
-
-        trigger = decision_input_node_id(
-            session, evidence.decision.selector, evidence.context, records=session.records
-        )
-        if trigger is not None:
-            fixed.add(trigger)
-    if evidence.has_request:
-        inputs = evidence._exact_request().get("input")
-        if isinstance(inputs, list) and inputs:
-            current = ("input", str(len(inputs) - 1))
-            for node in evidence.context.nodes:
-                if node.path is not None:
-                    pointer = decode_pointer(node.path)
-                    if pointer[: len(current)] == current or current[: len(pointer)] == pointer:
-                        fixed.add(node.id)
-    return frozenset(fixed)
-
-
 def _neighborhood(
     evidence: CaseEvidence,
     experiment: AnyExperimentDefinition,
     plan: ResolvedExecutionPlan,
     selected: Candidate,
     fixed: frozenset[str],
+    owners: dict[str, str],
     selected_digest: str,
     budget: _PreparationBudget,
 ) -> tuple[tuple[AblationRoot, ...], tuple[AblationNeighbor, ...]]:
@@ -281,6 +257,9 @@ def _neighborhood(
     roots: list[AblationRoot] = []
     neighbors: list[AblationNeighbor] = []
     aliases: dict[str, AblationSlot] = {}
+    # Ownership edges can give several roots the same removal set. Distinct
+    # sets may still produce the same native input, tracked separately by digest.
+    reconstructed: dict[frozenset[str], AblationRoot] = {}
     encoded, structural_items = 0, 0
     for node in graph.nodes:
         if node.id in selected_removed:
@@ -289,9 +268,11 @@ def _neighborhood(
         if node.protected or not node.mutable:
             exclusion = "protected-or-immutable"
         else:
-            budget.graph()
+            budget.graph(owner_edges=len(owners))
             try:
-                removed = graph.dependency_closure((*selected.removed_context_ids, node.id))
+                removed = graph.dependency_closure(
+                    (*selected.removed_context_ids, node.id), removal_owners=owners
+                )
             except UnsafeRemovalError:
                 exclusion = "closure-reaches-protected-or-immutable"
             else:
@@ -301,6 +282,13 @@ def _neighborhood(
                     exclusion = "closure-reaches-frozen-edit"
         if exclusion is not None:
             root = AblationRoot(context_id=node.id, exclusion=exclusion)
+        elif (previous := reconstructed.get(removed)) is not None:
+            root = AblationRoot(
+                context_id=node.id,
+                removed_context_ids=previous.removed_context_ids,
+                incremental_removed_context_ids=previous.incremental_removed_context_ids,
+                neighbor_slot=previous.neighbor_slot,
+            )
         else:
             neighbor = prepare_candidate(evidence, plan, removed, mutation=selected.mutation)
             digest = _materialization(evidence, experiment, plan, neighbor, budget)
@@ -322,6 +310,8 @@ def _neighborhood(
                 ),
                 neighbor_slot=aliases[digest],
             )
+            if owners:
+                reconstructed[removed] = root
         structural_items += validate_json_limits(root.model_dump(mode="json")) + 1
         if structural_items > MAX_JSON_ITEMS:
             raise AblationError("ablation-evidence-structure-capacity")
@@ -360,7 +350,7 @@ def bind_ablation_profile(
             raise AblationError("ablation-background-unsupported")
         budget = _preparation_budget(evidence)
         budget.graph()
-        fixed = _fixed_input(evidence)
+        fixed, owners = evidence.removal_domain()
         if evidence.decision is not None:
             validate_experiment_target(
                 evidence.decision, experiment.target, require_observed_match=False
@@ -386,9 +376,13 @@ def bind_ablation_profile(
         ):
             raise AblationError("ablation-fixed-input-change")
         original_digest = _materialization(evidence, experiment, execution_plan, original, budget)
-        selected_digest = _materialization(evidence, experiment, execution_plan, selected, budget)
+        selected_digest = (
+            original_digest
+            if selected == original
+            else _materialization(evidence, experiment, execution_plan, selected, budget)
+        )
         roots, neighbors = _neighborhood(
-            evidence, experiment, execution_plan, selected, fixed, selected_digest, budget
+            evidence, experiment, execution_plan, selected, fixed, owners, selected_digest, budget
         )
         profile = AblationProfile(
             case_path=case_path.absolute(),

@@ -173,15 +173,15 @@ class AblationStateFile(PrivateFamilyFile):
                 if not initialized and actual != expected:
                     raise AblationError("ablation-uninitialized-child-progress")
             try:
-                self._validate_observation_inventory(actual, store)
+                self._validate_observation_inventory(child, actual, store)
             except (ObservationStoreError, RunStateError):
                 raise AblationError("ablation-orphan-observations") from None
 
     @staticmethod
-    def _validate_observation_inventory(run: SampledRunState, store: ObservationStore) -> None:
-        procedure = run.family_collection
-        if procedure is None:
-            raise AblationError("ablation-child-intent-mismatch")
+    def _validate_observation_inventory(
+        child: AblationChild, run: SampledRunState, store: ObservationStore
+    ) -> None:
+        procedure = child.procedure
         maximum = (
             6
             + procedure.confirmation.original.max_attempts
@@ -261,7 +261,7 @@ class AblationStateFile(PrivateFamilyFile):
             if instance.load(store) != expected:
                 raise AblationError("ablation-uninitialized-child-progress")
             sync_directory(instance.path.parent)
-        self._validate_observation_inventory(expected, store)
+        self._validate_observation_inventory(child, expected, store)
         self.write(
             replace_state(state, initialized_children=(*state.initialized_children, child.slot))
         )

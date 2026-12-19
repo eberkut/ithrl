@@ -1,30 +1,34 @@
 # Research
 
-These studies evaluate whether controlled context interventions produce useful, inspectable agent
-experiments at a defensible cost. Each records its workload, method, evidence and limits. Start with
-the study that matches the question below; use the executable packages to check synthetic results
-or repair graders.
+Start with a debugging question. The worked investigations show what the authors tested,
+what changed and which conclusions the observations support. The design studies explain
+how the tests work and how much evidence they need.
 
-Research evidence does not establish product support. The
-[supported-inputs table](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs)
-defines current capabilities, and [native measurements](../measurements.md) record outcomes, costs
-and qualification limits for specific workloads and profiles.
+## Worked investigations
 
-| Study | Question and evidence |
+| Question | Evidence |
 | --- | --- |
-| [Feasibility and portability](feasibility.md) | Historical evidence and reconstruction mechanisms across four harnesses, including negative and unassessed paths |
-| [Reduction design](reduction-design.md) | Statistical choices, failed cost/usefulness combinations, fresh confirmation, baseline-sharing alternatives and remaining measurement limits |
-| [Prospective ordinary-workflow cohort](reduction-design.md#prospective-ordinary-workflow-cohort) | Selection funnel, exclusions, field-loss outcomes, recorded inference usage and cost gaps |
-| [Native measurements](../measurements.md) | Synthetic qualification, saved-session outcomes, confirmation, execution failures and measured costs |
-| [Ordinary-session investigation](ordinary-session-investigation.md) | A sanitized Codex debugging question, paragraph intervention, fresh confirmation, cost and limits of interpretation |
-| [Passive compaction investigation](passive-compaction-investigation.md) | Ordinary Codex/Copilot repeated and changed captures, source-bound interpretation and provider-free installed-artifact qualification |
-| [Context fuzzing](context-fuzzing.md) | A bounded synthetic discovery/simplification/confirmation design, exact inference and validity sensitivities |
-| [Public debugging tasks](https://github.com/eberkut/ithrl/tree/main/research/benchmarks) | Pinned tasks, offline repair graders and bounded Codex/Copilot CLI reductions with fresh confirmation |
-| [Comparative debugging](comparative-debugging.md) | Source-bound contexts, directed fresh confirmation, constructed repair tasks and ordinary Codex/Copilot investigations, with costs and interpretation limits |
-| [Context ablation design](ablation-design.md) | Full-original and retained baselines, saved-selection admission, offline preparation contracts and costs, provider-free examples and bounded ordinary-workflow validation |
-| [Alternatives and interactions](alternatives-and-interactions.md) | Bounded preserving-context families, four-cell interaction, exact inference, recovery and conditional cost proposals |
-| [Single-removal minimality](single-removal-minimality.md) | Complete frozen neighborhoods, conjunctive inference, power/cost limits, a separate ordinary semantic-ablation result and the implementation contract |
-| [Localized tool output interventions](tool-output-interventions.md) | Source-bound field edits, native delivery controls, ordinary final-response confirmation, practical review and complete-study costs |
+| When did removing context change the quality of an answer? | [Explanation workflow qualification](explanation-qualification.md) separates literal matches from practical usefulness across controlled and ordinary Codex and Copilot cases. |
+| What did a smaller context preserve? | [Ordinary-session investigation](ordinary-session-investigation.md) follows one Codex decision through paragraph removal and confirmation. |
+| What did an agent repeat after compaction? | [Passive compaction investigation](passive-compaction-investigation.md) compares recorded operations and captured results on both harnesses. |
+| Did a particular change repair or degrade behavior? | [Comparative debugging](comparative-debugging.md) tests context bundles. [Tool output interventions](tool-output-interventions.md) isolate a text span. |
+| Which investigations failed to reach confirmation? | The [ordinary-workflow cohort](reduction-design.md#prospective-ordinary-workflow-cohort) traces selection, exclusions, field loss and resource use. |
+| Can a public task stand in for a saved session? | [Debugging benchmarks](https://github.com/eberkut/ithrl/tree/main/research/benchmarks) pair pinned tasks with offline patch graders and report where transfer is limited. |
+
+[Measurements](../measurements.md) records tested profiles, unsuccessful runs and costs.
+For current product support, check the
+[supported-inputs table](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs).
+
+## Design studies
+
+| Method | Design question |
+| --- | --- |
+| [Feasibility and portability](feasibility.md) | What evidence can each harness recover and reconstruct? |
+| [Reduction](reduction-design.md) | How can a search find a smaller context without reusing its observations for confirmation? |
+| [Context fuzzing](context-fuzzing.md) | How can a bounded campaign discover, simplify and confirm one change? |
+| [Context ablation](ablation-design.md) | When should a removal start from the original or from a retained context? |
+| [Alternatives and interactions](alternatives-and-interactions.md) | How do separate preservation tests differ from a four-context interaction test? |
+| [Single-removal minimality](single-removal-minimality.md) | What evidence establishes that every eligible single removal breaks preservation? |
 
 ## Reproduce the synthetic studies
 

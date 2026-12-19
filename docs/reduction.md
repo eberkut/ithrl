@@ -1,6 +1,10 @@
 # Native reduction
 
-Find a smaller context that preserves a selected behavior. Before starting:
+Use `ithrl shrink` to find a smaller context that preserves a selected behavior. Search proposes
+a candidate. Fresh confirmation compares it with the original. For a removal you have already
+chosen, [prepare a comparison](comparison.md#prepare-a-declared-removal).
+
+Before starting a native reduction, complete these steps.
 
 - [Extract a decision](native-runs.md#select-a-saved-decision) and choose its behavior predicate.
 - Check the [native prerequisites](native-runs.md#native-prerequisites).
@@ -12,8 +16,8 @@ explicit acknowledgement.
 
 ## 1. Inspect the local capabilities
 
-For Codex, use the 16-request per-attempt cap below. For Copilot, replace it with
-`--max-provider-calls-per-attempt 1`.
+The example allows up to 16 provider requests per Codex attempt. For Copilot, replace that
+option with `--max-provider-calls-per-attempt 1`.
 
 ```bash
 ithrl shrink CASE --original-workspace ORIGINAL \

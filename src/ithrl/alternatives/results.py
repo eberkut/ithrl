@@ -15,6 +15,7 @@ from ithrl.alternatives.contracts import (
     FamilyChild,
 )
 from ithrl.alternatives.inference import AlternativePreservation, confirm_preservation
+from ithrl.alternatives.preparation import discovery_catalog
 from ithrl.alternatives.search import (
     CandidateSelection,
     DiscoveryTrial,
@@ -227,20 +228,9 @@ class AlternativesEvidence(Contract):
     def validate_for_case(self, evidence: CaseEvidence) -> None:
         """Re-derive partitions and frozen edits without loading a runner or database."""
 
-        from ithrl.adapters.registry import decision_input_node_id
-        from ithrl.extraction import validate_extracted_case
-
         profile = self.state.profile
         if evidence.digest != profile.execution_plan.case_digest:
             raise ValueError("alternative evidence belongs to different case evidence")
-        session = validate_extracted_case(evidence)
-        trigger = (
-            decision_input_node_id(
-                session, evidence.decision.selector, evidence.context, records=session.records
-            )
-            if session is not None and evidence.decision is not None
-            else None
-        )
         for candidate in (
             profile.original,
             self.state.discovery.candidate,
@@ -252,7 +242,7 @@ class AlternativesEvidence(Contract):
                 candidate.removed_context_ids,
                 mutation=candidate.mutation,
             )
-            if candidate != expected or trigger in candidate.removed_context_ids:
+            if candidate != expected:
                 raise ValueError("alternative context differs from its immutable source")
             if evidence.has_request:
                 evidence.materialize(candidate.removed_context_ids, mutation=candidate.mutation)
@@ -441,10 +431,16 @@ def validate_discovery(
         raise ValueError("alternative selection cannot reopen exploratory phases")
     if case_evidence is not None and case_evidence.digest != state.profile.original.case_digest:
         raise ValueError("alternative discovery belongs to different source evidence")
+    owners: dict[str, str] = {}
     if case_evidence is not None:
-        catalog = tuple(
-            node.id for node in case_evidence.context.nodes if node.mutable and not node.protected
-        )
+        fixed, owners = case_evidence.removal_domain()
+        catalog = discovery_catalog(case_evidence, configuration, fixed, owners)
+        for member in state.members:
+            removed = frozenset(member.candidate.removed_context_ids)
+            if removed & fixed or removed != case_evidence.context.dependency_closure(
+                removed, removal_owners=owners
+            ):
+                raise ValueError("alternative context differs from its immutable source")
         background = prepare_candidate(
             case_evidence, state.profile.execution_plan, mutation=configuration.background
         )
@@ -485,7 +481,7 @@ def validate_discovery(
             derived = prepare_candidate(
                 case_evidence,
                 state.profile.execution_plan,
-                (*trial.proposal.base_removals, *trial.proposal.requested_removals),
+                trial.proposal.closure(case_evidence.context, owners),
                 mutation=configuration.background,
             )
             if derived.removed_context_ids != trial.effective_removals or (
@@ -581,7 +577,7 @@ def validate_discovery(
         candidate = prepare_candidate(
             case_evidence,
             state.profile.execution_plan,
-            (*active.base_removals, *active.requested_removals),
+            active.closure(case_evidence.context, owners),
             mutation=configuration.background,
         )
         if unbound[0].plan.candidate_digest != candidate.digest:

@@ -17,20 +17,20 @@ $ ithrl [OPTIONS] COMMAND [ARGS]...
 
 **Commands**:
 
-* `fuzz`: Find text appends that decrease the...
-* `compare`: Test whether a context change improves or...
-* `cost`: Estimate recorded or hypothetical token...
-* `extract`: Create a case from a saved session or...
-* `shrink`: Find a smaller context that preserves the...
-* `alternatives`: Discover alternative contexts, review...
-* `interaction`: Calibrate four declared contexts, review,...
-* `ablate`: Calibrate a frozen candidate and its...
-* `inspect`: Inspect saved sessions, cases and reports...
-* `prepare`: Prepare private experiment configurations...
+* `fuzz`: Find text that lowers the match rate when appended.
+* `compare`: Test the effect of a context change.
+* `cost`: Estimate costs from token counts.
+* `extract`: Create a case from a saved decision.
+* `shrink`: Reduce context while preserving a behavior.
+* `alternatives`: Find smaller contexts that preserve a behavior.
+* `interaction`: Test how two context components interact.
+* `ablate`: Test every eligible single removal.
+* `inspect`: Read saved evidence offline.
+* `prepare`: Prepare private experiment plans offline.
 
 ## `ithrl fuzz`
 
-Find text appends that decrease the selected behavior&#x27;s match rate.
+Find text that lowers the match rate when appended to a prior user message.
 
 Requires the fuzz extra. Use --config to choose mutations, samples and limits,
 then inspect with --dry-run. A selected append receives separate fresh
@@ -166,7 +166,10 @@ Synthetic trace: ithrl extract trace.json --inference inference-001
 
 ## `ithrl shrink`
 
-Find a smaller context that preserves the selected behavior.
+Search for a smaller context that preserves the selected behavior.
+
+In sampled runs, search selects a candidate. Only fresh confirmation
+against the original can establish preservation.
 
 Use --dry-run to inspect the plan. Native cases require explicit sampling
 settings, the original workspace and --acknowledge-model-execution. A native
@@ -211,7 +214,9 @@ Resume:  ithrl shrink RESULT_DIRECTORY --resume
 
 ## `ithrl alternatives`
 
-Discover alternative contexts, review calibration, then confirm a frozen family.
+Discover up to two smaller contexts, review calibration, then test preservation.
+
+Use the provider-free workflow. Native execution remains unqualified on Codex and Copilot.
 
 **Usage**:
 
@@ -225,13 +230,13 @@ $ ithrl alternatives [OPTIONS] COMMAND [ARGS]...
 
 **Commands**:
 
-* `discover`: Discover and calibrate a frozen family,...
-* `confirm`: Approve the reviewed frozen family and...
-* `resume`: Continue an interrupted authorized phase;...
+* `discover`: Find candidates and stop for review.
+* `confirm`: Start confirmation after review.
+* `resume`: Continue an approved phase.
 
 ### `ithrl alternatives discover`
 
-Discover and calibrate a frozen family, then stop for inspection and review.
+Select up to two smaller contexts and calibrate each before review.
 
 **Usage**:
 
@@ -253,7 +258,7 @@ $ ithrl alternatives discover [OPTIONS] {plan}
 
 ### `ithrl alternatives confirm`
 
-Approve the reviewed frozen family and open its final confirmation once.
+Start fresh confirmation for the selected contexts after review.
 
 **Usage**:
 
@@ -267,13 +272,13 @@ $ ithrl alternatives confirm [OPTIONS] {run}
 
 **Options**:
 
-* `--acknowledge-model-execution`: Approve opening this frozen family&#x27;s confirmation once.
+* `--acknowledge-model-execution`: Allow native confirmation within the reviewed limits.
 * `--format <human|json>`: [default: human]
 * `--help`: Show this message and exit.
 
 ### `ithrl alternatives resume`
 
-Continue an interrupted authorized phase; never open confirmation at review.
+Continue the interrupted phase. At review, only confirm can start fresh collection.
 
 **Usage**:
 
@@ -293,7 +298,9 @@ $ ithrl alternatives resume [OPTIONS] {run}
 
 ## `ithrl interaction`
 
-Calibrate four declared contexts, review, then confirm their interaction.
+Calibrate four contexts, review the results, then test the declared interaction.
+
+Use the provider-free workflow. Native execution remains unqualified on Codex and Copilot.
 
 **Usage**:
 
@@ -307,9 +314,9 @@ $ ithrl interaction [OPTIONS] COMMAND [ARGS]...
 
 **Commands**:
 
-* `calibrate`: Calibrate all four frozen cells, then stop...
-* `confirm`: Approve the reviewed frozen family and...
-* `resume`: Continue an interrupted authorized phase;...
+* `calibrate`: Check all four contexts before review.
+* `confirm`: Start confirmation after review.
+* `resume`: Continue an approved phase.
 
 ### `ithrl interaction calibrate`
 
@@ -338,7 +345,7 @@ $ ithrl interaction calibrate [OPTIONS] {plan}
 
 ### `ithrl interaction confirm`
 
-Approve the reviewed frozen family and open its final confirmation once.
+Start fresh confirmation for all four contexts after review.
 
 **Usage**:
 
@@ -352,13 +359,13 @@ $ ithrl interaction confirm [OPTIONS] {run}
 
 **Options**:
 
-* `--acknowledge-model-execution`: Approve opening this frozen family&#x27;s confirmation once.
+* `--acknowledge-model-execution`: Allow native confirmation within the reviewed limits.
 * `--format <human|json>`: [default: human]
 * `--help`: Show this message and exit.
 
 ### `ithrl interaction resume`
 
-Continue an interrupted authorized phase; never open confirmation at review.
+Continue the interrupted phase. At review, only confirm can start fresh collection.
 
 **Usage**:
 
@@ -378,7 +385,9 @@ $ ithrl interaction resume [OPTIONS] {run}
 
 ## `ithrl ablate`
 
-Calibrate a frozen candidate and its complete removal neighborhood, then confirm minimality.
+Calibrate the candidate and all neighbors, review the results, then test minimality.
+
+Use the provider-free workflow. Native execution remains unqualified on Codex and Copilot.
 
 **Usage**:
 
@@ -392,17 +401,17 @@ $ ithrl ablate [OPTIONS] COMMAND [ARGS]...
 
 **Commands**:
 
-* `calibrate`: Calibrate every frozen original/context...
-* `confirm`: Approve the reviewed frozen family and...
-* `resume`: Continue an interrupted authorized phase;...
+* `calibrate`: Check the candidate and every neighbor.
+* `confirm`: Start confirmation after review.
+* `resume`: Continue an approved phase.
 
 ### `ithrl ablate calibrate`
 
-Calibrate every frozen original/context pair, then stop for whole-family review.
+Calibrate the candidate and each neighbor against the original, then stop for review.
 
 Each arm requires three eligible observations. Every original and the selected
 candidate require at least two matches; neighbors may have zero. Calibration
-contributes no final confirmation samples.
+observations do not count toward confirmation.
 
 **Usage**:
 
@@ -424,7 +433,7 @@ $ ithrl ablate calibrate [OPTIONS] {plan}
 
 ### `ithrl ablate confirm`
 
-Approve the reviewed frozen family and open its final confirmation once.
+Start fresh confirmation for the candidate and every neighbor after review.
 
 **Usage**:
 
@@ -438,13 +447,13 @@ $ ithrl ablate confirm [OPTIONS] {run}
 
 **Options**:
 
-* `--acknowledge-model-execution`: Approve opening this frozen family&#x27;s confirmation once.
+* `--acknowledge-model-execution`: Allow native confirmation within the reviewed limits.
 * `--format <human|json>`: [default: human]
 * `--help`: Show this message and exit.
 
 ### `ithrl ablate resume`
 
-Continue an interrupted authorized phase; never open confirmation at review.
+Continue the interrupted phase. At review, only confirm can start fresh collection.
 
 **Usage**:
 
@@ -478,15 +487,15 @@ $ ithrl inspect [OPTIONS] COMMAND [ARGS]...
 
 **Commands**:
 
-* `alternatives`: Inspect published alternative evidence...
-* `interaction`: Inspect published interaction evidence...
-* `ablate`: Validate the removal domain against source...
+* `alternatives`: Inspect selected contexts and their results.
+* `interaction`: Inspect the interaction or one cell.
+* `ablate`: Verify removals against the source case.
 * `costs`: Inspect a saved token-cost report.
 * `comparison`: Inspect a saved context comparison.
-* `tool`: List captured tool output fields or...
-* `reacquire`: Compare recorded operations and results...
-* `sections`: List editable prior-user fields and...
-* `retained`: Explain retained context and removal...
+* `tool`: List tool outputs or define a text deletion.
+* `reacquire`: Compare operations across compaction.
+* `sections`: List editable paragraphs and their IDs.
+* `retained`: Explain what a reduction kept and tested.
 
 ### `ithrl inspect alternatives`
 
@@ -532,8 +541,8 @@ $ ithrl inspect interaction [OPTIONS] {run}
 
 Validate the removal domain against source without a harness or observation database.
 
-Canonical run and result paths supply their containing case. For a copied
-result elsewhere, supply --case explicitly; recorded paths grant no authority.
+Inspection uses the case containing the run or result. For a copy outside
+that case, specify the original case with --case.
 
 **Usage**:
 
@@ -719,11 +728,11 @@ $ ithrl prepare [OPTIONS] COMMAND [ARGS]...
 
 **Commands**:
 
-* `shrink`: Generate a native reduction configuration...
-* `compare`: Prepare one source-bound ablation without...
-* `alternatives`: Prepare bounded alternative discovery...
-* `interaction`: Prepare a declared interaction without...
-* `ablate`: Prepare a complete frozen single-removal...
+* `shrink`: Plan a reduction from a preflight receipt.
+* `compare`: Plan a removal from a chosen baseline.
+* `alternatives`: Plan a search for alternative contexts.
+* `interaction`: Plan a four-context interaction test.
+* `ablate`: Plan all eligible single removals.
 
 ### `ithrl prepare shrink`
 
@@ -758,11 +767,12 @@ $ ithrl prepare shrink [OPTIONS] {case}
 
 ### `ithrl prepare compare`
 
-Prepare one source-bound ablation without detecting or starting a harness.
+Plan a removal from an original or retained context without starting a harness.
 
-Choose an original or retained baseline and original removal IDs. Supply recorded
-execution facts and explicit statistical limits, directly or through --settings.
-The private output remains subject to current preflight and separate execution approval.
+Choose the baseline and removal. Supply a comparison profile or a preflight
+receipt. Set statistics and budgets directly or through --settings.
+The four arms allow at most 1,000 scheduled attempts in total.
+Native execution requires current preflight checks and separate approval.
 
 **Usage**:
 
@@ -782,8 +792,8 @@ $ ithrl prepare compare [OPTIONS] {case}
 * `--objective <degradation|repair>`: Prespecified direction; defaults to degradation unless settings supply it.
 * `--preflight <path>`: Recorded native preparation receipt.
 * `--profile <path>`: Existing private comparison profile supplying execution facts.
-* `--experiment <path>`: Exact experiment for the receipt; defaults to the case experiment.
-* `--result <path>`: Published retained reduction snapshot.
+* `--experiment <path>`: Exact resolved experiment for the receipt. Omit only if the case default matches.
+* `--result <path>`: Published reduction directory for a retained baseline.
 * `--selection <path>`: Private explicit ContextSelection JSON; always a proposal.
 * `--proposal`: Accept an unconfirmed or incompatible saved selection without preservation claims.
 * `--remove <list[str]>`: Original context ID to remove; repeat for more IDs.
@@ -794,12 +804,12 @@ $ ithrl prepare compare [OPTIONS] {case}
 * `--confirmation-samples <int range>`: Fresh confirmation samples per arm, without replacement slots.  [x&gt;=1]
 * `--positive-minimum-matches <int range>`: Minimum calibration matches: reference for degradation, candidate for repair.  [x&gt;=1]
 * `--negative-maximum-matches <int range>`: Maximum calibration matches: candidate for degradation, reference for repair.  [x&gt;=0]
-* `--alpha <float range>`: Prespecified comparison error allocation.  [0&lt;=x&lt;=1]
-* `--minimum-effect <float range>`: [0&lt;=x&lt;=1]
-* `--seed <int range>`: [x&gt;=0]
-* `--freshness <int range>`: Frozen sampling freshness window in seconds.  [x&gt;=1]
-* `--max-provider-calls <int range>`: [x&gt;=0]
-* `--max-wall-time <int range>`: Comparison wall allowance in seconds.  [x&gt;=1]
+* `--alpha <float>`: Error rate for the comparison. Must be strictly between 0 and 1.
+* `--minimum-effect <float>`: Required change in match probability (0 ≤ minimum effect &lt; 1).
+* `--seed <int range>`: Unsigned 64-bit seed for sampling schedules.  [0&lt;=x&lt;=18446744073709551615]
+* `--freshness <int range>`: Freshness window in seconds per sampling block.  [1&lt;=x&lt;=86400]
+* `--max-provider-calls <int range>`: Total provider call limit, including confirmation.  [x&gt;=0]
+* `--max-wall-time <int range>`: Wall-time limit in seconds for the comparison.  [x&gt;=1]
 * `--format <human|json>`: Human-readable or JSON output.  [default: human]
 * `--help`: Show this message and exit.
 
@@ -808,8 +818,8 @@ $ ithrl prepare compare [OPTIONS] {case}
 Prepare bounded alternative discovery without detecting or starting a harness.
 
 Supply a saved comparison profile, or a receipt and its exact saved experiment.
-Required statistics and budgets have no implicit values. The full original remains
-unedited; an optional paragraph selection is frozen on candidate contexts only.
+Set statistics and budgets for the whole run. The reference stays unedited.
+Any paragraph removal stays fixed on every candidate.
 
 **Usage**:
 
@@ -823,21 +833,21 @@ $ ithrl prepare alternatives [OPTIONS] {case}
 
 **Options**:
 
-* `--output <path>`: New private immutable plan directory.  [required]
-* `--profile <path>`: Recorded comparison profile supplying execution facts.
+* `--output <path>`: New private directory for the fixed plan.  [required]
+* `--profile <path>`: Saved comparison profile for this case.
 * `--preflight <path>`: Recorded native receipt; requires its exact saved experiment.
 * `--experiment <path>`: Exact resolved experiment associated with --preflight.
-* `--selection <path>`: Optional paragraph-only ContextSelection applied to candidates; grants no preservation credit.
+* `--selection <path>`: Optional selection with one paragraph edit applied only to candidates.
 * `--settings <path>`: Optional reusable alternatives TOML; explicit options override it.
-* `--margin <float range>`: Maximum tolerated preservation loss.  [0&lt;=x&lt;=1]
-* `--alpha <float range>`: Whole-family error allocation; Kmax stays two.  [0&lt;=x&lt;=1]
-* `--original-samples <int range>`: Fresh original confirmation samples for each member.  [x&gt;=1]
-* `--candidate-samples <int range>`: Fresh candidate confirmation samples for each member.  [x&gt;=1]
-* `--seed <int range>`: [x&gt;=0]
-* `--freshness <int range>`: Frozen block freshness window in seconds.  [x&gt;=1]
-* `--max-provider-calls <int range>`: [x&gt;=0]
-* `--max-wall-time <int range>`: Entire family wall allowance in seconds.  [x&gt;=1]
-* `--inter-attempt-delay <int range>`: Global pacing in seconds; defaults to zero.  [x&gt;=0]
+* `--margin <float>`: Allowed loss in match probability relative to the original (0 ≤ margin &lt; 1).
+* `--alpha <float>`: Error rate for up to two members. Must be strictly between 0 and 1.
+* `--original-samples <int range>`: Fresh original confirmation samples for each member.  [1&lt;=x&lt;=10000]
+* `--candidate-samples <int range>`: Fresh candidate confirmation samples for each member.  [1&lt;=x&lt;=10000]
+* `--seed <int range>`: Unsigned 64-bit seed for sampling schedules.  [0&lt;=x&lt;=18446744073709551615]
+* `--freshness <int range>`: Shared confirmation window in seconds.  [1&lt;=x&lt;=86400]
+* `--max-provider-calls <int range>`: Total provider call limit, including confirmation.  [x&gt;=0]
+* `--max-wall-time <int range>`: Wall-time limit in seconds, including review.  [x&gt;=1]
+* `--inter-attempt-delay <int range>`: Seconds between attempts across the run. Default is zero.  [0&lt;=x&lt;=86400]
 * `--format <human|json>`: [default: human]
 * `--help`: Show this message and exit.
 
@@ -846,9 +856,9 @@ $ ithrl prepare alternatives [OPTIONS] {case}
 Prepare a declared interaction without detecting or starting a harness.
 
 Supply a saved comparison profile, or a receipt and its exact saved experiment.
-Required statistics and budgets have no implicit values. Coordinates indicate
-retained components: 11 keeps A+B, 10 keeps A, 01 keeps B and 00 keeps neither.
-A common selection is preserved in all four cells and grants no sample credit.
+Set statistics and budgets for the whole run. Cell 11 keeps both components,
+10 keeps A, 01 keeps B and 00 keeps neither. A common selection applies to
+every cell and supplies no observations.
 
 **Usage**:
 
@@ -862,8 +872,8 @@ $ ithrl prepare interaction [OPTIONS] {case}
 
 **Options**:
 
-* `--output <path>`: New private immutable plan directory.  [required]
-* `--profile <path>`: Recorded comparison profile supplying execution facts.
+* `--output <path>`: New private directory for the fixed plan.  [required]
+* `--profile <path>`: Saved comparison profile for this case.
 * `--preflight <path>`: Recorded native receipt; requires its exact saved experiment.
 * `--experiment <path>`: Exact resolved experiment associated with --preflight.
 * `--selection <path>`: Optional common omissions and frozen paragraph removal applied to every cell.
@@ -871,24 +881,24 @@ $ ithrl prepare interaction [OPTIONS] {case}
 * `--component-a <list[str]>`: ID in the complete component A group; repeat for each record.
 * `--component-b <list[str]>`: ID in the complete component B group; repeat for each record.
 * `--direction <positive|negative>`: Prespecified direction of the probability contrast J.
-* `--threshold <float range>`: Strict minimum directed interaction on the probability scale.  [0&lt;=x&lt;=2]
-* `--alpha <float range>`: Whole-family error allocation; each cell receives alpha/4.  [0&lt;=x&lt;=1]
-* `--samples <int range>`: Fixed fresh confirmation observations in each of the four cells.  [x&gt;=1]
-* `--seed <int range>`: [x&gt;=0]
-* `--freshness <int range>`: Complete family confirmation freshness window in seconds.  [x&gt;=1]
-* `--max-provider-calls <int range>`: [x&gt;=0]
-* `--max-wall-time <int range>`: Entire family wall allowance in seconds.  [x&gt;=1]
-* `--inter-attempt-delay <int range>`: Global pacing in seconds; defaults to zero.  [x&gt;=0]
+* `--threshold <float>`: The directional bound must exceed this threshold (0 ≤ threshold &lt; 2).
+* `--alpha <float>`: Error rate strictly between 0 and 1. Each cell receives alpha/4.
+* `--samples <int range>`: Fixed fresh confirmation observations in each of the four cells.  [1&lt;=x&lt;=10000]
+* `--seed <int range>`: Unsigned 64-bit seed for sampling schedules.  [0&lt;=x&lt;=18446744073709551615]
+* `--freshness <int range>`: Shared confirmation window in seconds.  [1&lt;=x&lt;=86400]
+* `--max-provider-calls <int range>`: Total provider call limit, including confirmation.  [x&gt;=0]
+* `--max-wall-time <int range>`: Wall-time limit in seconds, including review.  [x&gt;=1]
+* `--inter-attempt-delay <int range>`: Seconds between attempts across the run. Default is zero.  [0&lt;=x&lt;=86400]
 * `--format <human|json>`: [default: human]
 * `--help`: Show this message and exit.
 
 ### `ithrl prepare ablate`
 
-Prepare a complete frozen single-removal family without starting a harness.
+Plan every eligible single removal without starting a harness.
 
-Exactly one selection source is required. Earlier preservation is provenance,
-never execution authority or new confirmation evidence. Statistical settings
-and complete-family budgets have no implicit values.
+Supply a comparison profile and either a reduction directory (--result)
+or a saved selection (--selection). Set statistics and budgets for the whole run.
+Previous results cannot authorize execution or supply confirmation samples.
 
 **Usage**:
 
@@ -902,20 +912,20 @@ $ ithrl prepare ablate [OPTIONS] {case}
 
 **Options**:
 
-* `--profile <path>`: Recorded comparison profile supplying execution facts.  [required]
-* `--output <path>`: New private immutable plan directory.  [required]
+* `--profile <path>`: Saved comparison profile for this case.  [required]
+* `--output <path>`: New private directory for the fixed plan.  [required]
 * `--selection <path>`: Private saved context selection; preservation is unconfirmed.
 * `--result <path>`: Saved deterministic or sampled reduction supplying a selection.
 * `--settings <path>`: Optional reusable ablation TOML; explicit options override it.
-* `--margin <float range>`: Original-relative preservation tolerance.  [0&lt;=x&lt;=1]
-* `--alpha <float range>`: Error allocation for the single conjunction claim.  [0&lt;=x&lt;=1]
-* `--original-samples <int range>`: Fresh original observations in every final pair.  [x&gt;=1]
-* `--candidate-samples <int range>`: Final observations of the frozen candidate.  [x&gt;=1]
-* `--neighbor-samples <int range>`: Final observations of each distinct neighbor.  [x&gt;=1]
-* `--seed <int range>`: [x&gt;=0]
-* `--freshness <int range>`: One complete-family confirmation window in seconds.  [x&gt;=1]
-* `--max-provider-calls <int range>`: [x&gt;=0]
-* `--max-wall-time <int range>`: Entire family elapsed allowance in seconds.  [x&gt;=1]
-* `--inter-attempt-delay <int range>`: Global pacing in seconds; defaults to zero.  [x&gt;=0]
+* `--margin <float>`: Allowed loss in match probability relative to the original (0 ≤ margin &lt; 1).
+* `--alpha <float>`: Error rate for the minimality claim. Must be strictly between 0 and 1.
+* `--original-samples <int range>`: Fresh original observations in every final pair.  [1&lt;=x&lt;=10000]
+* `--candidate-samples <int range>`: Final observations of the frozen candidate.  [1&lt;=x&lt;=10000]
+* `--neighbor-samples <int range>`: Final observations of each distinct neighbor.  [1&lt;=x&lt;=10000]
+* `--seed <int range>`: Unsigned 64-bit seed for sampling schedules.  [0&lt;=x&lt;=18446744073709551615]
+* `--freshness <int range>`: Shared confirmation window in seconds.  [1&lt;=x&lt;=86400]
+* `--max-provider-calls <int range>`: Total provider call limit, including confirmation.  [x&gt;=0]
+* `--max-wall-time <int range>`: Wall-time limit in seconds, including review.  [x&gt;=1]
+* `--inter-attempt-delay <int range>`: Seconds between attempts across the run. Default is zero.  [0&lt;=x&lt;=86400]
 * `--format <human|json>`: [default: human]
 * `--help`: Show this message and exit.

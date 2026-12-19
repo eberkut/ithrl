@@ -1,43 +1,35 @@
 # Alternative reproducers and context interactions
 
-This study supplies the design and cost proposal for
-[#62](https://github.com/eberkut/ithrl/issues/62). Its executable
-[research package](https://github.com/eberkut/ithrl/tree/main/research/explanations)
-checks constructed inputs, inference, logical recovery and prospective budgets without native
-probes or provider requests. It records the accepted methods and historical cost proposals;
-the [alternative](../alternatives.md) and [interaction](../interactions.md) guides describe the
-implemented provider-free workflows. The research package is separate from their runtime
-implementations and supplies no native qualification. Implementation recommendations below retain
-the study's original scope; use the guides for current commands.
+Two pieces of evidence can each be enough to preserve a behavior. To tell whether one changes
+the effect of the other, also test them together and with both removed.
 
-The two proposals share source binding and family lifecycle requirements, but answer different
-questions. Alternative contexts test preservation relative to an immutable original. Interaction
-tests a declared four-context probability contrast. Neither identifies a unique explanation,
-historical cause, minimal context or an exhaustive collection of preserving contexts.
-The [ablation design](ablation-design.md) owns baseline terminology and supported composition;
-[ADR 0003](../decisions/0003-strict-fresh-baselines.md) keeps baseline sharing disabled.
-Useful native support remains gated by [#103](https://github.com/eberkut/ithrl/issues/103).
-Complete the provider-free implementations first, then conduct one integrated maintainer
-qualification campaign under #103. Separate ablation qualification is not a prerequisite for #99
-or #100. Ordinary users need not repeat that maintainer research suite. Their investigations still
-require their own frozen inputs, calibration, fresh confirmation and stated statistical scope;
-maintainer qualification supplies no universal behavioral guarantee.
-
-## Scope and implementation recommendations
-
-| Follow-up | Recommendation after design acceptance | Initial boundary |
+| Question | Method | Scope |
 | --- | --- | --- |
-| #99 | Implement a bounded alternative-family workflow | At most two selected, structurally incomparable whole-record contexts; fresh original observations for each; exact family-adjusted preservation bounds |
-| #100 | Implement caller-declared interaction after the family lifecycle is validated | Two declared component groups, four distinct common-background contexts, one fixed direction and threshold; no automatic pair search |
+| Which smaller contexts preserve the target? | [Preservation bounds](#preservation-claim-and-family-error) | Select up to two structurally distinct contexts. Compare each with its own fresh original observations and adjust the bounds for the family. |
+| Does the effect of A depend on whether B is present? | [Probability-scale interaction](#probability-scale-estimand) | Compare four contexts with a common background. Fix the two components, direction and threshold before collection. |
 
-Both recommendations concern provider-free implementation acceptance. The worked proposals use
-the existing 120-second attempt bound and explicitly budget longer complete-family windows. They
-require no faster-profile assumption or change to the 24-hour freshness ceiling. The cost and
-sensitivity limits below define which investigations are worth attempting. Native execution and
-usefulness evidence belong to #103's separately approved runs; this study settles the design and
-prospective budget without starting those runs.
+Neither method establishes a unique cause, a minimal context or an exhaustive set of alternatives.
+The [ablation design](ablation-design.md) explains the baselines.
+[ADR 0003](../decisions/0003-strict-fresh-baselines.md) explains why comparisons use separate
+original observations.
 
-Initial discovery and component variation use existing dependency-valid whole-record groups.
+Use the [alternatives](../alternatives.md) and [interaction](../interactions.md) guides to run the
+provider-free examples. The
+[research package](https://github.com/eberkut/ithrl/tree/main/research/explanations) reproduces the
+counterexamples, inference, recovery checks and estimates from the
+[design study](https://github.com/eberkut/ithrl/issues/62).
+
+The [historical budgets](#conservative-costs-and-historical-native-proposals) assume a 120-second
+attempt limit and allow longer collection windows within the 24-hour freshness ceiling. For measured
+results, see the
+[controlled task](explanation-qualification.md#what-the-controlled-task-established),
+[ordinary Codex](explanation-qualification.md#ordinary-codex-investigations) and
+[ordinary Copilot](explanation-qualification.md#ordinary-copilot-investigations) investigations, and
+[actual costs](explanation-qualification.md#native-costs-and-unresolved-usage).
+
+## Which context changes are eligible?
+
+Discovery and component variation use dependency-valid whole-record groups.
 Paragraph/component search, append composition, arbitrary spans, new edit domains, observation
 sharing and automatic interaction search are deferred. A frozen supported paragraph removal may
 remain in a common background if every cell preserves it and retains its edited node. Source,
@@ -176,7 +168,7 @@ edited background node, reaches protected material or changes an undeclared fiel
 
 Four distinct cells are insufficient. The executable example has a third record depending on
 both roots: either single removal deletes it. All four requests differ, but that third record
-varies outside the declared A/B coordinates. Initial #100 refuses this factorial interpretation.
+varies outside the declared A/B coordinates. Preparation rejects this design.
 An interaction between explicitly named compound removal operations is a different possible
 estimand; it is deferred rather than silently substituted. Also refuse overlapping components,
 cell collisions, stale source identities and unsupported native compositions before dispatch.
@@ -290,8 +282,8 @@ its own reviewed plan; separate campaigns carry no automatic combined error guar
 reservation and observation crash points, stale cache, unresolved dispatch, fixed allocations,
 pacing/deadline persistence, partial-family refusal and terminal nonreplay. JSON round trips
 represent recovery of the proposed records. They do not prove filesystem atomicity, lock ordering,
-concurrent-writer safety or production collector integration. Those remain #99/#100 acceptance
-tests using existing private path/lock owners and real process/state failure injection.
+concurrent-writer safety or integration with the production collector. Those properties require
+separate tests with real files, locks and interrupted processes.
 
 ## Conservative costs and historical native proposals
 
@@ -300,9 +292,8 @@ calibration gates and inference are not the proposed family methods. Counts rese
 no sharing, replacement slots or pacing. A prospective Codex request cap of three and Copilot cap
 of one are study inputs, not product/provider defaults. Cleanup is three seconds per attempt.
 The tables reserve each attempt's full timeout and cleanup; they do not estimate expected runner
-time. Review allowances below are unmeasured planning inputs. Preserve these historical options
-when designing #103's integrated campaign, whose exact packages and complete budget must be frozen
-separately after provider-free implementation.
+time. Review allowances below are unmeasured planning inputs. The later native studies
+used separately approved plans and budgets.
 
 For alternatives with eight `3+3` screens, initial original calibration of three, postselection
 calibration of twelve and balanced confirmation `n`, the maximum is `63+4n` attempts. For
@@ -353,12 +344,11 @@ thresholds explain the candidate-only decrease from 320 to 330. Retain equal tai
 variants add interpretation and configuration without resolving the proposed sensitivity target.
 Do not choose a method or count after confirmation outcomes.
 
-Recommend #99's initial native investigation specifically for high-stability alternative packages,
-using O20/C120 and its `.985300` power at `.99/.99`. Its `.087533` power at `.95/.95` remains a
-material limitation, rather than a promise of broad preservation sensitivity. Recommend #100's
-forty-per-cell investigation for the stated strong-pattern contrast, with `.820344` power at
-`J=.80` and `.051262` at `J=.60`. These settle the initial implementation and study boundaries;
-neither depends on qualifying a faster profile.
+The proposed alternatives study targeted highly stable contexts. With 20 original and 120
+candidate samples, power was `.985300` at `.99/.99` but only `.087533` at `.95/.95`. The proposed
+interaction study targeted a strong contrast. With 40 samples per cell, power was `.820344` at
+`J=.80` and `.051262` at `J=.60`. Both proposals fit the longer collection windows without a
+faster execution profile.
 
 ### Historical worked qualification packages
 
@@ -393,9 +383,9 @@ Neither the deadline nor the margin may be adjusted after seeing the holdout.
 | Model + controls + setup + reviews, seconds | `78,927` | `43,380` |
 | Comparison clock / operator window | `16 / 28 hours` | `8 / 16 hours` |
 
-The hour windows and total allocations are hard admission inputs or sums of conservative reserves
-and review allowances. They are not measured or expected working hours, and they are not an
-approved schedule for the integrated campaign.
+The windows and allocations combine admission limits, conservative reserves and review
+allowances. They describe the proposal. For observed usage, see
+[native costs](explanation-qualification.md#native-costs-and-unresolved-usage).
 
 The review allowance is two independent reviewers at sixty seconds per output each. Calibration
 review occurs inside the comparison clock, final review after terminal collection. It is allotted,
@@ -463,15 +453,13 @@ this model. Keep strict eligibility and failed evidence rather than introducing 
 This provider-free study collected no pilot observations. Token totals, billing, native process
 counts, ordinary-workflow validity rates, setup effort, search yield and practical review time
 remain unknown. Static budget admission and conditional power establish neither a useful completed
-investigation nor execution authority. The design decision is to implement these bounded workflows
-and retain the explicit 120-second packages as options for #103; broad `.95/.95` preservation
-sensitivity and moderate-interaction power are not initial acceptance promises. Native qualification
-must report whether the stated stability, validity and substantive usefulness conditions actually
-hold, including unsuccessful outcomes.
+investigation nor execution authority. The design retained
+the 120-second packages as options. It made no commitment to broad `.95/.95` preservation
+sensitivity or moderate-interaction power.
 
-## Ordinary investigation candidates
+## Historical ordinary investigation candidates
 
-Passive inspection of the existing private cases found 35 Codex and 168 Copilot whole-record catalog
+Passive inspection of the original private cases found 35 Codex and 168 Copilot whole-record catalog
 groups. Excluding closures that touch the earlier ablation removal (one Codex record or fifteen
 Copilot records), 516 and 11,433 group pairs had disjoint graph closures. These are structural
 counts under that filter, not counts for a newly selected native baseline. They establish neither
@@ -489,59 +477,45 @@ this proposal uses the available shell-action source and makes no final-response
 claim. Whole-record counts do not count Codex paragraph alternatives. A proposed pair still needs
 independent source review, protected/opaque-state assessment and native materialization controls.
 
-Before outcomes, record what manual inspection already establishes and why the two packages differ
-substantively. Freeze the target's existing supported predicate, independent practical rubric,
-selection rules, units, family, profile and complete budget. Keep classifiers substantive; do not
-add a generated grader or modify the fixed trigger to manufacture a stable marker. Review outputs
-blind to cell and automatic label. Calibration requires agreement on all fifteen alternative or
-twelve interaction classifications
-with no unassessable response; final practical acceptance requires agreement on every fresh output.
-Preserve disagreements and limiting outcomes. Do not substitute sources or redefine predicates
-after final observations.
+The proposal called for reviewers to record the manual conclusion before collection and explain
+why the two packages differed substantively. It fixed the supported predicate, independent
+practical rubric, selection rules, components, family, profile and complete budget. It excluded
+changing the trigger or adding a generated grader to obtain a stable marker.
 
-A useful alternative result supports choosing a concrete evidence package beyond what manual
-inspection already establishes. An accepted interaction shows that one component's effect depends
-on the other on the declared probability scale. A retention decision still needs all four rates
-and the frozen practical rubric; the contrast alone neither chooses a context nor establishes
-individual necessity. Corroborating
-an already obvious retention decision is reported as corroboration. Failed search, calibration,
-inference, safety or practical review leaves that case's claim unqualified.
+The proposed practical gate required agreement on all 15 alternative or 12 interaction
+calibration classifications and every fresh output, with no unassessable response. Reviewers
+would see neither the cell nor the automatic label. The later
+[qualification study](explanation-qualification.md#how-to-read-the-practical-reviews) records
+the actual review criteria for each study.
 
-## Implementation and qualification handoff
+A useful result must inform a concrete retention decision beyond manual inspection. An
+interaction shows that one component's effect depends on the other on the declared probability
+scale. Choosing what to retain still requires all four rates and the practical rubric. An
+already obvious decision counts as corroboration. A failed gate leaves the claim unqualified.
 
-For #99, implement the bounded group proposal/branching owner and family selection, preparation,
-calibration-only inspection, execution/resume and offline family/member reports. For #100, reuse
-the validated family lifecycle, add four-cell background admission, neutral per-cell calibration
-and the prespecified contrast. Expose these through the existing preparation/inspection conventions
-with explicit settings; planned commands are not current CLI support.
+## Implementation and verification
 
-Keep shared dispatch in `sampling.py`, immutable attempts in the observation store, and extend the
-owning run-state contracts with a dedicated collection-only child procedure. Each child still has
-one final block. Bind the parent family digest, child slot and cell-to-arm identities; do not
-reinterpret `ComparisonProgress`, `SampledRunMetadata` or a published reduction as family state.
-The parent owns aggregate admission, clock/pacing, selection and lifecycle. Use one lock order from
-parent to child and a durable child-creation intent; children do not run outside parent authority.
-Reuse private path/lock primitives. No generic agent-session representation or duplicate sampler
-is needed.
+[Alternative discovery](https://github.com/eberkut/ithrl/issues/99) owns proposal generation,
+branching and final selection. [Interaction testing](https://github.com/eberkut/ithrl/issues/100)
+owns the four-cell design, calibration and directional contrast. Each workflow validates its
+parameters and computes its own bounds from complete eligible evidence.
 
-Implement exact family inference in an explicit owning method, validating scalar parameters,
-complete targets and claim direction. Reuse exact endpoint numerics; retain current `shrink`,
-`fuzz` and `compare` estimands and confirmation rules. Alpha, counts, margin/threshold, source
-binding, raw eligible observations, invalid attempts and actual/possible/pending costs belong in
-the result. Internal digest consistency authenticates neither a producer nor a review assertion.
+The [shared family lifecycle](../architecture.md#shared-family-collection) keeps a single
+authority for the budget, clock, pacing and phase transitions. Each final comparison has one
+confirmation block with a fixed mapping between arms and contexts. The alternatives discovery
+child screens proposals and never enters confirmation.
 
-Provider-free implementation acceptance must cover every constructed counterexample, independent
-endpoint/coverage and small-grid power checks, original-first admission, work ceilings, frozen
-selection, exact cell mapping, no sharing, complete-family clocks and budgets, crash reconciliation,
-unresolved refusal, concurrent creation and terminal nonreplay. Demonstrate preparation, recovery
-and offline interpretation through direct-wheel and sdist-built-wheel CLIs; update the runtime
-manifest when adding modules and generate CLI reference from metadata.
+The parent records its intent before creating a child. Locks follow parent-to-child order.
+The shared sampler records dispatches and reconciles immutable observations. A reduction
+checkpoint or two-arm comparison cannot stand in for this state.
 
-After all scoped provider-free features are implemented and validated, propose one integrated
-maintainer campaign under #103. Reconcile the historical ablation, alternative, interaction and
-minimality proposals into its exact packages and complete budget; none is an approved campaign
-plan by itself. Freeze data/provider destinations, current
-artifact-specific profiles and safe action denial; changed profiles require new qualification.
-Qualified capability publication needs useful ordinary completed investigations for both harnesses.
-Neither this design, an experimental label, an unsuccessful pilot nor passing synthetic checks
-supplies that gate. No provider execution, issue closure or publication is authorized by this study.
+Verification covers the numerical boundaries and power calculations, source admission and work
+limits, selection and cell identity, independent observations, interrupted and concurrent runs,
+and inspection without replay. A result records the frozen claim, eligible and invalid attempts,
+and actual, additional possible and pending calls. Matching digests establish internal consistency
+without authenticating a producer or a review decision.
+
+Native investigations require approval for the inputs, provider destination, execution profile,
+action denial and budget. A changed profile needs its own qualification. The
+[qualification study](explanation-qualification.md) distinguishes installed CLI results from
+calibration, interrupted runs and private sensitivity analyses.

@@ -6,6 +6,7 @@ import socket
 import subprocess
 from pathlib import Path
 from typing import Literal
+from unittest.mock import patch
 
 import pytest
 
@@ -65,9 +66,11 @@ def test_recorded_native_materialization_never_constructs_runner_or_reads_runtim
     monkeypatch.setattr("ithrl.runner.runtime.ProtectedOutputStore.open", forbidden)
     assert recorded_candidate_materialization(evidence, experiment, plan, candidate) == expected
     assert evidence.digest == candidate.case_digest
-    from ithrl.ablation.preparation import _fixed_input, _preparation_budget
+    from ithrl.ablation.preparation import _preparation_budget
 
-    assert len(_fixed_input(evidence)) == 1
+    fixed, _ = evidence.removal_domain()
+    nodes = evidence.context.nodes
+    assert fixed == ({nodes[3].id, nodes[8].id} if harness == "codex" else {nodes[1].id})
     budget = _preparation_budget(evidence)
     assert budget.input_bytes == sum(
         len(artifact.content) for artifact in evidence.source_artifacts
@@ -96,6 +99,18 @@ def _recorded_codex_profile(
         {**attempt.execution_plan.model_dump(), "experiment_digest": experiment.digest}
     )
     return evidence, experiment, plan
+
+
+def test_missing_recorded_materializer_refuses_native_reconstruction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithrl.native_materialization import _MATERIALIZERS
+
+    evidence, experiment, plan = _recorded_codex_profile(tmp_path)
+    candidate = prepare_candidate(evidence, plan)
+    monkeypatch.delitem(_MATERIALIZERS, "codex")
+    with pytest.raises(ValueError, match="recorded-materialization-unavailable"):
+        recorded_candidate_materialization(evidence, experiment, plan, candidate)
 
 
 def test_recorded_materialization_refuses_valid_candidate_from_another_runner_profile(
@@ -134,3 +149,80 @@ def test_recorded_materialization_refuses_valid_plan_for_another_experiment(tmp_
     candidate = prepare_candidate(evidence, foreign)
     with pytest.raises(ValueError, match="recorded-materialization-execution-mismatch"):
         recorded_candidate_materialization(evidence, experiment, foreign, candidate)
+
+
+def test_copilot_ablation_groups_sibling_tool_calls(tmp_path: Path) -> None:
+    from ithrl.ablation.contracts import AblationConfiguration, AblationError, AblationProfile
+    from ithrl.ablation.preparation import bind_ablation_profile, recorded_ablation_cost
+    from ithrl.families.contracts import FamilyLimits
+    from ithrl.mutation import ContextSelection
+    from native_support.copilot import _add_sibling_call, _tool_output_text_records
+
+    records = _tool_output_text_records("Diagnostic", "final-response")
+    _add_sibling_call(records, ordinal=20)
+    evidence = copilot_evidence(tmp_path, records)
+    plan = copilot_attempt(evidence).execution_plan
+    original = ExperimentDefinition.from_toml(evidence.default_experiment)
+    experiment = SampledExperimentDefinition(
+        target=original.target,
+        oracle=original.oracle,
+        calibration=SampledCalibrationPhase(required_valid=3, minimum_matches=2, max_attempts=3),
+        runner=NativeRunnerConfig(
+            type="copilot", required_capability_digest=plan.capability.digest
+        ),
+    )
+    with (
+        patch("ithrl.ablation.preparation.prepare_candidate", wraps=prepare_candidate) as prepare,
+        patch(
+            "ithrl.ablation.preparation.recorded_candidate_materialization",
+            wraps=recorded_candidate_materialization,
+        ) as reconstruct,
+    ):
+        profile = bind_ablation_profile(
+            evidence,
+            case_path=tmp_path / "case",
+            original_workspace=tmp_path / "workspace",
+            experiment=experiment,
+            execution_plan=plan.model_copy(update={"experiment_digest": experiment.digest}),
+            configuration=AblationConfiguration(
+                margin=0.2,
+                alpha=0.05,
+                original_samples=8,
+                candidate_samples=20,
+                neighbor_samples=8,
+                seed=3,
+                freshness_seconds=10000,
+                limits=FamilyLimits(
+                    max_provider_calls=100,
+                    max_wall_time_seconds=10000,
+                    attempt_timeout_seconds=plan.resource_limits.max_wall_time_seconds,
+                ),
+            ),
+            selection=ContextSelection(),
+        )
+    group = tuple(node.id for node in evidence.context.nodes[3:8])
+    assert (
+        sum(call.args[-1].removed_context_ids == group for call in reconstruct.call_args_list) == 1
+    )
+    assert sum(call.args[2:] == (frozenset(group),) for call in prepare.call_args_list) == 1
+    roots = [root for root in profile.roots if root.context_id in group]
+    assert len(roots) == 5
+    # The selection equals the original and the five batch roots share one neighbor.
+    source_bytes = sum(artifact.size_bytes for artifact in evidence.source_artifacts)
+    assert reconstruct.call_count == 3
+    assert profile.examined_materialization_bytes == 3 * source_bytes
+    # One initial scan, three reconstructions and seven root traversals. Each
+    # traversal also reserves the four links back to the assistant message.
+    graph_work = sum(1 + len(node.depends_on) for node in evidence.context.nodes)
+    assert profile.examined_work == 4 * graph_work + 7 * (graph_work + 4)
+    assert len({root.neighbor_slot for root in roots}) == 1
+    assert all(root.incremental_removed_context_ids == group for root in roots)
+
+    data = profile.model_dump()
+    data["original_workspace"] = None
+    with pytest.raises(ValueError, match="native settings differ"):
+        AblationProfile.model_validate(data)
+    data = profile.model_dump()
+    data["configuration"]["limits"]["max_provider_calls"] = profile.maximum_attempts - 1
+    with pytest.raises(AblationError, match="ablation-provider-budget-insufficient"):
+        recorded_ablation_cost(AblationProfile.model_validate(data))

@@ -2,20 +2,25 @@
 
 `ithrl alternatives` searches for up to two smaller contexts that preserve a fixed behavior.
 When two are selected, each retains a context item the other removes, and their reconstructed
-inputs differ. This is structural distinctness; it does not establish different meanings or causes.
+inputs differ. This distinguishes their structure. They may still convey the same
+information, and other preserving contexts may exist.
 
-Install `ithrl[alternatives]` or `ithrl[all]`. The workflow has provider-free validation. Native
-Codex and Copilot alternatives remain unqualified; existing reduction or comparison qualification
-does not establish support for this workflow. The local walkthrough requires Linux with atomic
-no-replace rename support for private plan and result publication.
+For a known change, use [context comparison](comparison.md). To test every eligible removal
+from one candidate, use [single-removal ablation](ablation.md).
+
+Install `ithrl[alternatives]` or `ithrl[all]`. Preparation and result publication require Linux
+with atomic no-replace rename support.
+
+The walkthrough runs without a provider. Native alternative discovery remains unqualified
+on Codex and Copilot. The [qualification study](research/explanation-qualification.md)
+reports controlled native runs and the limits of ordinary-session evidence.
+Native collection requires separate authorization and `--acknowledge-model-execution`.
+The runner must keep returned actions visible and deny execution.
 
 ## Prepare a local plan
 
-First follow the [provider-free comparison setup](comparison.md#try-without-a-provider) and
-[fake profile export](comparison.md#prepare-a-declared-removal). Keep its
-`ithrl-compare-demo/case`, empty protected `ithrl-compare-demo/original` directory and private
-`ithrl-compare-demo/source-profile.json`. No comparison execution is required: the saved profile
-supplies execution facts, not observations or starting context selections.
+[Create or reuse the example profile](comparison.md#export-the-example-profile) in
+`ithrl-compare-demo/`.
 
 Prepare a new private plan with explicit preservation settings and resource ceilings:
 
@@ -28,9 +33,9 @@ ithrl prepare alternatives ithrl-compare-demo/case \
   --format json
 ```
 
-Preparation writes `alternatives-plan/profile.json`. The report shows the catalog size,
-unedited original reference, optional candidate background, maximum attempts, conservative call
-and runner-time estimates, and the declared ceilings. Preparation starts no harness, detects no
+Preparation writes `alternatives-plan/profile.json`. The report shows how many removal groups
+are available, which edit applies to candidates and the limits on attempts, calls and time.
+The reference is always the full original context. Preparation starts no harness, detects no
 credentials and collects no observations. `structurally-prepared; native-admission-unchecked`
 describes a draft, not permission or qualification for native execution.
 
@@ -45,65 +50,123 @@ wall-time recommendation. A budget that admits the workflow does not guarantee a
 
 ## Discover, review and confirm
 
-1. Run bounded discovery and postselection calibration:
+Discovery selects the contexts. Confirmation tests exactly those selections. If a candidate
+fails, the workflow cannot substitute another one.
 
-    ```bash
-    ithrl alternatives discover ithrl-compare-demo/alternatives-plan \
-      --observation-store ithrl-compare-demo/alternatives-observations.sqlite --format json
-    ```
+Use a new [private observation store](results.md#budget-a-staged-run) for this run.
 
-    The command calibrates the original, explores whole-record removals, freezes up to two contexts
-    and calibrates each selected context against fresh original observations. Successful discovery
-    stops at `phase: review`; final confirmation has not started. A stopped or interrupted run keeps
-    its recorded progress and charges. The report supplies `run_id`. Use a fresh private observation
-    store outside the source case, plan directory and protected workspace; its path stays frozen for
-    continuation.
+### 1. Discover and calibrate candidates
 
-2. Replace `RUN_ID` below with that identifier and inspect the saved evidence:
+```bash
+ithrl alternatives discover ithrl-compare-demo/alternatives-plan \
+  --observation-store ithrl-compare-demo/alternatives-observations.sqlite --format json
+```
 
-    ```bash
-    ithrl inspect alternatives ithrl-compare-demo/case/.runs/RUN_ID --format json
-    ```
+The command calibrates the original, explores whole-record removals, freezes up to two contexts
+and calibrates each selected context against fresh original observations. The report supplies
+`run_id`. Successful discovery reaches `phase: review`. If the phase is `stopped`, inspect the
+refusal. Only [interrupted runs](#resume-an-interrupted-run) can continue discovery.
 
-    Review the selected count, retained and removed context counts, calibration results, declared
-    budgets and actual, additional possible and pending provider calls. The fake example has zero
-    provider calls. Discovery screens and calibration establish no confirmed preserving member.
+### 2. Review the selected contexts
 
-3. Open the frozen family's final confirmation explicitly:
+Replace `RUN_ID` with the identifier from the previous step.
 
-    ```bash
-    ithrl alternatives confirm ithrl-compare-demo/case/.runs/RUN_ID --format json
-    ```
+```bash
+ithrl inspect alternatives ithrl-compare-demo/case/.runs/RUN_ID --format json
+```
 
-    Every selected member receives its own fresh original and candidate samples. No original
-    observations are shared between members. Members run in their frozen order under one common
-    confirmation clock. Confirmation neither changes the selected contexts
-    nor searches for replacements. A complete collection reaches `phase: complete`; inspect the
-    per-member `confirmed` values to determine which preservation bounds passed.
-    The bundled example completes with one confirmed reproducer and zero provider calls; it does
-    not demonstrate a pair of preserving alternatives.
+Review the calibration results, declared budgets and actual, additional possible and pending
+provider calls. The fake example has zero provider calls.
 
-4. Inspect one member or the complete private snapshot:
+The report counts retained and removed records without identifying them. For each member,
+[check the private selection](#check-a-private-selection) against the original task. Discovery
+can remove earlier instructions even when the candidate still matches the target.
 
-    ```bash
-    ithrl inspect alternatives ithrl-compare-demo/case/.runs/RUN_ID --member 1 --format json
-    ithrl inspect alternatives ithrl-compare-demo/case/results/RUN_ID.json --format json
-    ```
+### 3. Confirm the selected contexts
 
-    Members are fixed integer slots `1` and `2`; a nonexistent slot is refused. Inspection reads
-    the published snapshot without starting a harness or opening the observation database.
+At `phase: review`, proceed only if every selection preserves the task and you accept the
+calibration evidence.
 
-## Configure an investigation
+```bash
+ithrl alternatives confirm ithrl-compare-demo/case/.runs/RUN_ID --format json
+```
 
-Use a saved comparison profile with `--profile`. Alternatively, use
-`--preflight RECEIPT --experiment EXPERIMENT` only when the exact resolved experiment associated
-with that receipt was already saved. The
-[receipt requirements](comparison.md#prepare-a-declared-removal) also apply here. Neither source
-supplies historical sample credit. The target, execution plan, source case, fixed triggering input
-and original workspace protection remain bound to the plan.
+Each comparison uses fresh observations of its candidate and the original.
+The comparisons run in the selected order and share one confirmation deadline. At
+`phase: complete`, check `confirmed` for each member.
 
-Required statistics and budgets have no implicit values. Pass them explicitly as above, or save
-the following private TOML file and provide it through `--settings SETTINGS`:
+The bundled example confirms **one** smaller context with zero provider calls. You need two
+confirmed members to claim a pair of preserving alternatives.
+
+### 4. Inspect the results
+
+```bash
+ithrl inspect alternatives ithrl-compare-demo/case/.runs/RUN_ID --member 1 --format json
+ithrl inspect alternatives ithrl-compare-demo/case/results/RUN_ID.json --format json
+```
+
+Use `--member 2` only if discovery selected two contexts. Inspection reads the published
+snapshot without a source case, harness or observation database.
+
+The command checks the saved discovery evidence. It does not rebuild the removal groups from
+the source case. Keep the original build and case for [continuation](#resume-an-interrupted-run).
+
+## Check a private selection
+
+At review or after confirmation, export the selected member's removals and paragraph edits from
+the private snapshot. Replace `RUN_ID` with the alternatives run ID. This example uses the Python
+interpreter from `uv tool install`. For another installation, use the Python executable from the
+environment containing your CLI.
+
+```bash
+"$(uv tool dir)/ithrl/bin/python" -I - \
+  ithrl-compare-demo/case/results/RUN_ID.json ithrl-compare-demo/member-1.json <<'PY'
+import os
+import sys
+from pathlib import Path
+
+from ithrl.alternatives.results import load_alternatives_result
+
+os.umask(0o077)
+result = load_alternatives_result(Path(sys.argv[1]))
+candidate = result.state.members[0].candidate
+selection = candidate.model_dump_json(include={"removed_context_ids", "mutation"})
+with Path(sys.argv[2]).open("x", encoding="utf-8") as output:
+    output.write(selection)
+PY
+```
+
+For a second selected member, use `members[1]` and a new filename such as `member-2.json`.
+
+Match `removed_context_ids` to the `id` values in `CASE/context.jsonl`. For any paragraph
+removal in `mutation.edits`, match the field and section IDs to
+[`ithrl inspect sections CASE --format json`](comparison.md#select-records-and-text).
+Follow the source references privately to check whether the removed material changes the task.
+
+## Use a selected alternative for ablation
+
+To test whether a selected context can lose another group, use the
+[exported selection](#check-a-private-selection) with `--selection`. Keep the complete
+`mutation` to preserve paragraph edits. `prepare ablate --result` accepts a reduction directory.
+
+Follow the [ablation walkthrough](ablation.md#prepare-a-local-plan) with the same case and
+`source-profile.json`. Skip its example selection and pass
+`--selection ithrl-compare-demo/member-1.json`. Use a new plan directory and observation store.
+Ablation treats the selection as unconfirmed and collects fresh observations.
+
+Member 1 in the bundled example keeps `A`, `B`, `C` and the fixed input `G`. It has **three**
+neighbors. With the walkthrough's settings, the run takes 104 attempts and returns
+`unresolved` (exit code 4). Removing `B` leaves both target inputs, so the test cannot
+establish that every remaining group was necessary.
+
+## Configure the investigation and budget
+
+Use `--profile` with a saved comparison profile. If you use a
+[preflight receipt](comparison.md#choose-the-execution-input), supply both `--preflight` and
+the exact resolved `--experiment` file, even when it matches the case default.
+
+Set the statistics and limits explicitly. To reuse the walkthrough settings, save the following
+TOML in a private file with mode `0600` and pass `--settings SETTINGS`.
 
 ```toml
 margin = 0.2
@@ -121,27 +184,42 @@ max_wall_time_seconds = 1000
 inter_attempt_delay_seconds = 0
 ```
 
-Explicit CLI settings override their TOML counterparts. The per-attempt timeout comes from the
-recorded execution plan; settings cannot change it. `--inter-attempt-delay` applies one global
-pause across child runs and defaults to zero. Future pauses count toward admission and freshness.
+Explicit options override the corresponding TOML values. The attempt timeout comes from the
+saved execution plan.
 
-Discovery examines at most 32 structural proposals, including invalid and duplicate ones, and
-collects at most four three-per-arm screens in each of two branches. TOML can lower these ceilings.
-Pure reconstruction refusals consume proposal capacity without model requests. This bounded
-traversal can miss preserving contexts; it establishes neither exhaustive coverage nor minimality.
+Preparation builds a list of eligible removal groups in source order. If several records would
+remove the same group, only the first represents it in the search. A group is excluded if removing
+it would touch protected or immutable records, the fixed input, the latest native user message or a
+frozen paragraph edit. In Codex, the latest user-role message can follow the original question.
+Check that a selected context still asks the intended question. In Copilot, an assistant message and
+all its tool calls and results form one group, so a result that triggers the next turn keeps its
+entire group fixed.
 
-With screen ceiling `s`, original confirmation target `O`, candidate target `C` and fixed maximum
-family size two, the conservative attempt ceiling is:
+If no group remains, check whether you can omit the background selection or choose a case with
+more removable context. Many overlapping groups can also exhaust the dependency traversal limit
+because preparation visits shared records for each group. In that case, use a smaller case.
+Both checks run before any model request.
+
+Discovery examines at most 32 proposals, including invalid and duplicate ones. If the runner cannot
+reconstruct a proposal, it counts toward this limit without a model request. Each of the two search
+branches can run up to four screens with three observations per arm. To lower either ceiling, set
+`max_proposals` or `screens_per_branch` in TOML. The search can miss smaller contexts that preserve
+the behavior. Testing minimality requires [ablation](ablation.md).
+
+Let `s` be the screen limit per branch, `O` the original confirmation count and `C` the candidate
+confirmation count. The conservative attempt ceiling covers initial calibration, both search
+branches and, for each of two possible members, calibration and fresh confirmation.
 
 ```text
 3 + 12*s + 2*(6 + O + C)
 ```
 
-It reserves initial calibration, both branches, postselection calibration and confirmation for
-both possible members. Provider-call bounds come from the saved execution profile. Runner time
-includes the shared cleanup allowance; the wall-time ceiling covers the complete family. All
-final blocks must fit their common opening time and freshness window. Admission refuses
-insufficient call, time, freshness or private-evidence capacity before collection.
+The example reserves **143 attempts** with `s = 4` and `O = C = 20`. The
+[shared limits](results.md#budget-a-staged-run) cover review time, pacing and the confirmation
+window for both members. Preparation also reserves space for each proposal and its effective
+removals, including proposals rejected before sampling. If the evidence would exceed the
+snapshot limits, lower `max_proposals` to narrow discovery while keeping the confirmation
+sample counts unchanged.
 
 ### Freeze an optional paragraph background
 
@@ -158,9 +236,9 @@ outside this workflow. A saved selection grants no preserving status and supplie
 ## Interpret preservation
 
 Calibration requires at least two matches among three valid observations in each applicable arm.
-The initial original check has three original observations; postselection calibration has three
-fresh original and three candidate observations per member. Calibration and discovery never enter
-final confidence bounds.
+Discovery starts with three observations of the original. Once discovery selects the contexts,
+each gets three fresh observations of the original and three of the candidate. Only fresh
+confirmation observations enter the final confidence bounds.
 
 For member `j`, preservation concerns `p(candidate_j) - p(original_j) >= -margin`. The method uses
 one-sided exact Clopper–Pearson bounds with tail error `alpha / (2 * 2)` for each candidate lower
@@ -168,58 +246,30 @@ and original upper bound. A member confirms when their difference is at least `-
 The maximum family size stays two even when one member is selected; unused error allocation is
 not reassigned.
 
-Bounds require independent, stationary valid Bernoulli attempts within each arm and fresh
-confirmation independent of discovery. The family allocation bounds false advertised preservation
-claims without requiring independence between members. Operational errors stay outside behavioral
-denominators and can leave collection incomplete; they do not become nonmatches.
-Known reported-model mismatches receive no sample credit.
+Within each arm, the method assumes independent, stationary valid Bernoulli attempts.
+Confirmation must be independent of discovery. The error allocation controls the risk of
+falsely confirming preservation for any selected member, even when the two results are
+correlated. Operational errors can leave the run incomplete. They never count as nonmatches.
+Observations with a known model mismatch receive no sample credit.
 
-No member is promoted until every selected member has complete, archived, eligible confirmation
-and passing postselection calibration. All member calibration must finish before any final
-confirmation attempt. The report distinguishes `confirmed`, `partial` and `unresolved`:
-`confirmed: false` with a bound means preservation was not established by complete evidence;
-`confirmed: null` means the family conclusion is unavailable. Neither establishes behavioral loss.
-Describe two confirmed members as structural alternatives. One confirmed member is a single
-reproducer. Neither result establishes semantic diversity, historical cause, a minimal context,
-or preservation after combining the members' removals.
+Check [each member's result](results.md#inspect-alternative-contexts) after confirmation.
+One confirmed member gives you one reproducer. Two give you structural alternatives.
+The evidence cannot establish semantic diversity, historical cause, minimality or preservation
+after combining their removals.
 
 The
 [design and sensitivity study](research/alternatives-and-interactions.md#preservation-sensitivity)
 explains the cost and power limits. Choose the margin and sample counts before exploration; do not
 relax them after seeing confirmation.
 
-## Resume and retain private evidence
+## Resume an interrupted run
 
-To continue an interrupted phase, use its canonical run directory:
+[Check the phase and saved files](results.md#continue-a-staged-run) before resuming.
 
 ```bash
 ithrl alternatives resume ithrl-compare-demo/case/.runs/RUN_ID --format json
 ```
 
-Resume keeps the frozen case, profile, contexts, store, budgets and phase. At `review`, it leaves
-confirmation unopened; only `confirm` opens that gate. Once confirmation is open, resume can
-continue it. It does not redispatch unresolved attempts or repeat completed confirmation.
-Changed source, execution or implementation identities require a new run; preserve the old
-evidence instead of editing its identities or discarding charges.
-
-The store must remain the same private database file; replacing it with another file refuses
-continuation. Preparation and inspection perform no database recovery. An active continuation can
-let
-[SQLite recover its interrupted rollback journal](https://sqlite.org/lockingv3.html#hot_journals)
-after the stored file identity and private layout have been verified, under the parent and store
-locks. This neither initializes an empty file nor grants sample credit to an unresolved dispatch.
-Native execution still requires its explicit acknowledgment; completed and stopped runs perform no
-recovery.
-
-A hot store without a bound alternatives run cannot be recovered by this workflow. Preserve the
-private database and its journal for investigation; do not delete the journal or edit saved
-identities. Start discovery with a new private store outside the case, plan and protected workspace.
-Keep the old evidence and conservative charges separate; the new run imports no sample credit
-from that store. This is a new experiment, not continuation of the interrupted one.
-
-The canonical parent lives at `CASE/.runs/RUN_ID/alternatives-state.json`; child sampled state
-and observations remain authoritative for dispatch and execution. `CASE/results/RUN_ID.json`
-is a private, atomically updated snapshot containing the parent, child progress and resolved
-observations for offline interpretation. The observation store remains at its recorded private
-location. Keep all artifacts private: profiles and snapshots contain full execution settings,
-source paths and edit descriptors. Share reviewed summaries rather than these files.
+After selection, `resume` can continue calibration or confirmation. It cannot restart discovery
+or change the selected contexts or sample counts. The run directory contains
+`alternatives-state.json` and the state of each comparison.

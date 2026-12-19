@@ -7,7 +7,7 @@ import json
 from dataclasses import dataclass, field
 from enum import StrEnum
 from hashlib import sha256
-from typing import Never
+from typing import Literal, Never
 
 from ithrl.adapters import AdapterError
 from ithrl.adapters.contracts import NativeSession
@@ -18,6 +18,7 @@ from ithrl.extraction import validate_extracted_case
 from ithrl.mutation import MutationError, TextAppend, append_message_text, message_text
 from ithrl.runner.contracts import PreparedAttempt, _validate_attempt_identities
 from ithrl.runner.copilot.policy import CAPTURE_TYPE, MATERIALIZATION, SOURCE_SCHEMA
+from ithrl.runner.copilot.worker import WorkerError, _source_guidance
 from ithrl.text_sections import (
     TextSectionCatalog,
     TextSectionError,
@@ -33,6 +34,7 @@ from ithrl.tool_output_text import (
 
 _SOURCE_PATH = "source/events.jsonl"
 _MAX_NATIVE_SESSION_BYTES = 64 * 1024 * 1024
+type _GuidanceMode = Literal["fresh", "captured", "restored"]
 
 
 class CopilotMaterializationErrorCode(StrEnum):
@@ -96,7 +98,7 @@ def materialize_copilot_attempt(attempt: PreparedAttempt) -> CopilotMaterializat
             CopilotMaterializationErrorCode.INCOMPATIBLE_CASE,
             "the case has no supported Copilot source artifact",
         )
-    native_session, session_id = _materialize_session(attempt, session)
+    native_session, session_id, source_guidance = _materialize_session(attempt, session)
     # Release the original parse before independently validating the reconstructed prefix.
     del session
     try:
@@ -104,6 +106,9 @@ def materialize_copilot_attempt(attempt: PreparedAttempt) -> CopilotMaterializat
     except AdapterError:
         _unsupported("the retained Copilot context has invalid native relationships")
     candidate_records = candidate_session.records
+    # The worker and protocol parser see only the reconstructed prefix.
+    if _guidance_mode(candidate_records) != source_guidance:
+        _unsupported("the candidate changes the Copilot instruction context")
     _validate_complete_tool_work(candidate_records)
     return CopilotMaterialization(
         native_session=native_session,
@@ -144,7 +149,7 @@ def _validate_compatible_attempt(attempt: PreparedAttempt) -> None:
 def _materialize_session(
     attempt: PreparedAttempt,
     session: NativeSession,
-) -> tuple[bytes, str]:
+) -> tuple[bytes, str, _GuidanceMode]:
     decision = attempt.evidence.decision
     if decision is None:
         _ambiguous("the Copilot case has no selected decision")
@@ -152,6 +157,7 @@ def _materialize_session(
     boundary = decision.selector.context_before_line
     retained = frozenset(attempt.candidate.retained_context_ids)
     selected = _selected_context(attempt.evidence.context.nodes, records, boundary, retained)
+    source_guidance = _guidance_mode(records[:boundary])
     try:
         fixed_input = decision_input_node_id(
             session, decision.selector, attempt.evidence.context, records=records
@@ -205,7 +211,7 @@ def _materialize_session(
     native_session = b"".join(output)
     if len(native_session) > _MAX_NATIVE_SESSION_BYTES:
         _unsupported("the reconstructed Copilot native prefix exceeds the byte limit")
-    return native_session, session.metadata.session_id
+    return native_session, session.metadata.session_id, source_guidance
 
 
 def _selected_context(
@@ -278,6 +284,17 @@ def _mutate_record(
     except (UnicodeError, ValueError):
         _unsupported("mutation cannot be encoded as a native Copilot record")
     return encoded + ending
+
+
+def _guidance_mode(records: tuple[JsonObject, ...]) -> _GuidanceMode:
+    """Distinguish fresh runtime guidance, captured instructions and verified replay."""
+    try:
+        fresh, restored = _source_guidance(records)
+    except WorkerError:
+        _unsupported("restored Copilot instruction updates require unsupported replay semantics")
+    if restored is not None:
+        return "restored"
+    return "fresh" if fresh else "captured"
 
 
 def _validate_complete_tool_work(records: tuple[JsonObject, ...]) -> None:

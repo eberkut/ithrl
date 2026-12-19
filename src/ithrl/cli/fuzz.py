@@ -391,7 +391,7 @@ def fuzz(
         OutputFormat, typer.Option("--format", help="Output format.")
     ] = OutputFormat.HUMAN,
 ) -> None:
-    """Find text appends that decrease the selected behavior's match rate.
+    """Find text that lowers the match rate when appended to a prior user message.
 
     Requires the fuzz extra. Use --config to choose mutations, samples and limits,
     then inspect with --dry-run. A selected append receives separate fresh

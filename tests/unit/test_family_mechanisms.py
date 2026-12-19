@@ -19,6 +19,21 @@ from native_support.interaction import campaign, run
 from unit.test_interaction_native_materialization import _setup
 
 
+def test_snapshot_item_limit_preserves_last_readable_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    destination = tmp_path / "private" / "snapshot.json"
+    monkeypatch.setattr("ithrl.families.storage.MAX_JSON_ITEMS", 3)
+
+    def publish(content: str) -> None:
+        write_family_snapshot(destination, content, max_bytes=100, validate_previous=lambda _: None)
+
+    publish('{"items":[1,2]}')
+    with pytest.raises(ValueError, match="size limit"):
+        publish('{"items":[1,2,3]}')
+    assert destination.read_text() == '{"items":[1,2]}'
+
+
 @pytest.mark.parametrize("archive_in_callback", [False, True])
 def test_parent_owned_collection_archives_and_reuses_evidence(
     tmp_path: Path,

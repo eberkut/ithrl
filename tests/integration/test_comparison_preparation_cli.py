@@ -1669,7 +1669,12 @@ def test_authoring_conflicts_refuse_without_changing_the_source_profile(
     before = source.source_profile.read_bytes()
     result = CliRunner().invoke(app, command)
     assert result.exit_code == ExitCode.USAGE, result.output
-    assert json.loads(result.stdout)["error_code"] == code
+    report = json.loads(result.stdout)
+    assert report["error_code"] == code
+    if variant == "missing-removal":
+        assert "CASE/context.jsonl" in report["message"]
+        assert "ithrl inspect sections CASE" in report["message"]
+        assert "ithrl inspect tool CASE" in report["message"]
     assert source.source_profile.read_bytes() == before
     assert "private:0:section" not in result.output
     assert not output.exists()

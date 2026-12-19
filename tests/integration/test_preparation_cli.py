@@ -485,6 +485,42 @@ def test_double_root_spelling_cannot_bypass_protected_destination(
     assert not output.exists()
 
 
+@pytest.mark.parametrize(
+    ("workflow", "option", "value"),
+    [
+        ("compare", "--alpha", "0"),
+        ("compare", "--minimum-effect", "1"),
+        ("alternatives", "--alpha", "1"),
+        ("alternatives", "--margin", "1"),
+        ("interaction", "--alpha", "2"),
+        ("interaction", "--threshold", "2"),
+        ("ablate", "--alpha", "nan"),
+        ("ablate", "--margin", "-1"),
+        ("compare", "--freshness", "86401"),
+        ("alternatives", "--original-samples", "10001"),
+        ("interaction", "--samples", "10001"),
+        ("ablate", "--neighbor-samples", "10001"),
+        ("ablate", "--inter-attempt-delay", "86401"),
+        ("compare", "--seed", str(2**64)),
+        ("alternatives", "--seed", str(2**64)),
+        ("interaction", "--seed", str(2**64)),
+        ("ablate", "--seed", str(2**64)),
+    ],
+)
+def test_json_range_errors_direct_the_operator_to_declared_constraints(
+    workflow: str, option: str, value: str
+) -> None:
+    result = CliRunner().invoke(
+        app, ["prepare", workflow, "case", option, value, "--format", "json"]
+    )
+    assert result.exit_code == ExitCode.USAGE, result.output
+    report = json.loads(result.stdout)
+    assert report["error_code"] == "invalid-command-line"
+    assert option in report["message"]
+    assert "--help" in report["message"]
+    assert value not in report["message"]
+
+
 def test_invalid_prepare_options_report_prepare_command_in_json() -> None:
     result = CliRunner().invoke(
         app, ["prepare", "shrink", "--not-a-real-option", "--format", "json"]

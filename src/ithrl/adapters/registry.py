@@ -18,6 +18,7 @@ from ithrl.adapters.codex.context import editable_text as editable_codex_text
 from ithrl.adapters.codex.context import (
     editable_tool_output_text as editable_codex_tool_output_text,
 )
+from ithrl.adapters.codex.context import removal_constraints as codex_removal_constraints
 from ithrl.adapters.codex.decisions import enumerate_decisions as enumerate_codex_decisions
 from ithrl.adapters.codex.discovery import discover_sources as discover_codex_sources
 from ithrl.adapters.codex.reacquisition import project_reacquisition as project_codex_reacquisition
@@ -29,6 +30,7 @@ from ithrl.adapters.copilot.context import editable_text as editable_copilot_tex
 from ithrl.adapters.copilot.context import (
     editable_tool_output_text as editable_copilot_tool_output_text,
 )
+from ithrl.adapters.copilot.context import removal_constraints as copilot_removal_constraints
 from ithrl.adapters.copilot.decisions import enumerate_decisions as enumerate_copilot_decisions
 from ithrl.adapters.copilot.discovery import discover_sources as discover_copilot_sources
 from ithrl.adapters.copilot.reacquisition import (
@@ -120,6 +122,9 @@ class _AdapterRegistration:
     decision_enumerator: DecisionEnumerator
     context_compiler: ContextCompiler
     decision_input_locator: DecisionInputLocator
+    removal_constraints: Callable[
+        [tuple[ContextNode, ...], tuple[JsonObject, ...]], tuple[str | None, dict[str, str]]
+    ]
     text_discoverer: TextDiscoverer | None = None
     tool_output_text_discoverer: ToolOutputTextDiscoverer | None = None
     passive_projector: Callable[[JsonlDocument], PassiveProjection] | None = None
@@ -141,6 +146,7 @@ _BUILTIN_ADAPTERS = (
         decision_enumerator=enumerate_codex_decisions,
         context_compiler=compile_codex_context,
         decision_input_locator=codex_decision_input_node_id,
+        removal_constraints=codex_removal_constraints,
         text_discoverer=editable_codex_text,
         tool_output_text_discoverer=editable_codex_tool_output_text,
         passive_projector=project_codex_reacquisition,
@@ -152,6 +158,7 @@ _BUILTIN_ADAPTERS = (
         decision_enumerator=enumerate_copilot_decisions,
         context_compiler=compile_copilot_context,
         decision_input_locator=copilot_decision_input_node_id,
+        removal_constraints=copilot_removal_constraints,
         text_discoverer=editable_copilot_text,
         tool_output_text_discoverer=editable_copilot_tool_output_text,
         passive_projector=project_copilot_reacquisition,
@@ -189,6 +196,17 @@ def decision_input_node_id(
             "session format does not support decision input discovery",
         )
     return adapter.decision_input_locator(context.nodes, records, selector)
+
+
+def session_removal_domain(
+    session: NativeSession, selector: DecisionSelector, context: ContextGraph
+) -> tuple[frozenset[str], dict[str, str]]:
+    """Keep the latest user message and the immediate trigger in the verified prefix."""
+    records = session.records
+    trigger = decision_input_node_id(session, selector, context, records=records)
+    adapter = _ADAPTERS_BY_FORMAT[session.metadata.format.name]
+    user, owners = adapter.removal_constraints(context.nodes, records)
+    return frozenset(item for item in (trigger, user) if item is not None), owners
 
 
 def editable_session_text(

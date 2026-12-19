@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import stat
@@ -23,6 +24,7 @@ from ithrl.case.filesystem import (
     sync_directory,
     validate_existing_root,
 )
+from ithrl.context import MAX_JSON_ITEMS, validate_json_limits
 from ithrl.experiment import SampledFamilyCollectionPlan
 from ithrl.observations import ObservationIdentity, ObservationStore, SamplingBudgetAllowance
 from ithrl.path_safety import private_file_lock
@@ -39,6 +41,16 @@ class FamilyStorageError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = code
         super().__init__(code)
+
+
+def check_family_capacity(content: str, max_bytes: int) -> None:
+    """Keep typed parent and snapshot writes within the reader's limits."""
+    if len(content.encode()) > max_bytes:
+        raise ValueError("family byte limit exceeded")
+    # Each JSON entry takes at least one character. Avoid decoding small
+    # snapshots again on every dispatch solely to count their entries.
+    if len(content) > MAX_JSON_ITEMS:
+        validate_json_limits(json.loads(content), max_items=MAX_JSON_ITEMS)
 
 
 def read_private_input(
@@ -194,8 +206,10 @@ class PrivateFamilyFile:
         validate_existing_root(self.path.parent)
         rendered = state.model_dump_json(indent=2) + "\n"
         limit = self.max_bytes if max_bytes is None else max_bytes
-        if len(rendered.encode()) > limit:
-            raise self.error(self.prefix + "-state-capacity")
+        try:
+            check_family_capacity(rendered, limit)
+        except ValueError:
+            raise self.error(self.prefix + "-state-capacity") from None
         if os.path.lexists(self.path):
             if read_existing is None:
                 read_private_json(

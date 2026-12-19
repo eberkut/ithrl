@@ -29,6 +29,7 @@ class ProtocolState:
     idle_seen: bool = False
     result_seen: bool = False
     forwarded: bool = False
+    instruction_seen: bool = False
     denial_seen: bool = False
     continuation_started: bool = False
     provider_failure_code: str | None = None

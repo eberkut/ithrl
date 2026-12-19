@@ -1,38 +1,27 @@
 # Measurements
 
-Ordinary Codex and Copilot saved-session experiments removed **580** and **6,512 additional UTF-8
-bytes** from retained prior-user text and passed fresh preservation confirmation. An earlier Codex
-whole-record reduction lowered mean confirmation input tokens by **50.17%**. The measurements
-below record the tested profiles, behavioral results, resource use and unsuccessful work for
-these reductions, synthetic fuzzing campaigns and reference workloads.
+These results describe specific workloads, predicates and runner policies. Use the
+[results guide](results.md) to interpret validity, confirmation and call counts. For a new
+experiment, check [native compatibility](native-runs.md#compatibility-and-measurements).
 
-A separate [retained-context semantic comparison](#retained-context-semantic-ablation) tested one
-archived Codex permissions question. With twelve fresh observations per arm, it confirmed
-research-side semantic degradation with a conservative lower bound of **35.06 percentage points**
-under an amended grading procedure. That result concerns the declared retained-context change;
-full-original preservation, single-removal minimality and native ablation qualification remain
-unestablished.
+| Question | Measured outcome |
+| --- | --- |
+| [How much more text could paragraph removal discard?](#ordinary-session-paragraph-removal) | Codex removed **580** additional UTF-8 bytes and Copilot **6,512**. Both passed fresh preservation confirmation at a 20-percentage-point margin. |
+| [Did a smaller context reduce token use?](#confirmed-codex-reduction) | An earlier Codex whole-record reduction lowered mean confirmation input tokens by **50.17%**. |
+| [Did removing evidence hurt answer quality?](#retained-context-semantic-ablation) | On one retained Codex permissions question, the lower bound on semantic degradation was **35.06 percentage points**. The research assessment used 12 fresh observations per arm and an [amended grading procedure](#review-timing-amendment). |
+| [Did preserving an identifier preserve the advice?](research/explanation-qualification.md) | Several contexts preserved the identifier while the answer gave incorrect advice. The study reports controlled and ordinary investigations, interrupted runs and measured costs. |
 
-Results apply to the recorded workloads, predicates and runner policies. General session success
-rates, robustness, unique historical causes and monetary savings remain unmeasured. See
-[native runs](native-runs.md) for execution and [results](results.md) for statistical assumptions,
-validity and call accounting.
+For changes to an entire context bundle, see
+[comparative debugging](research/comparative-debugging.md). For a deletion within one field, see
+[tool output interventions](research/tool-output-interventions.md). Both studies include native
+controls, fresh confirmation and the cost of unsuccessful work.
+[Single-removal minimality](research/single-removal-minimality.md) explains the separate method and
+proposed budgets for testing a complete neighborhood.
 
 Harness versions identify the measured installations. Compatibility depends on detected operations,
-capabilities and safety controls; there is no exact-release allowlist. Durations below are rounded
-to the nearest second; KiB and MiB use binary units.
-
-For methods and measurements of explicit-context comparisons, see:
-
-- [Comparative debugging](research/comparative-debugging.md): constructed and ordinary Codex/Copilot
-  investigations, calibration, fresh confirmation and costs including unsuccessful work.
-- [Localized tool output interventions](research/tool-output-interventions.md): exact field edits,
-  native delivery controls, final-response confirmation, independent practical review, unsuccessful
-  packages and complete-study costs.
-- [Single-removal minimality design](research/single-removal-minimality.md): the complete-family
-    method and cost proposal. The separate
-    [retained-context semantic comparison](#retained-context-semantic-ablation) below records its
-    measurement amendment and native qualification limits.
+capabilities and safety controls. Durations below are rounded to the nearest second. KiB and MiB
+use binary units. The studies do not estimate general session success rates, robustness or
+monetary savings, or establish a unique historical cause.
 
 ## Saved-session experiments
 
@@ -325,7 +314,8 @@ The separate research verdict was `confirmed-semantic-degradation`. The native
 The semantic conclusion applies to this archived question, retained-context intervention and fixed
 model-assisted grading procedure under independent stationary attempts. It establishes neither
 grader accuracy nor full-original preservation, minimality or broad workflow qualification. Its
-standalone `alpha=.05` allocation gives no combined guarantee with future #103 comparisons.
+standalone `alpha=.05` allocation gives no combined guarantee with the other
+[explanation studies](research/explanation-qualification.md).
 
 ### Review-timing amendment
 

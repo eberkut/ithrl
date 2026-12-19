@@ -95,8 +95,20 @@ def test_parent_timestamps_normalize_nonzero_offsets(manifest: Family, field: st
     assert InteractionState.model_validate_json(json.dumps(payload)) == state
 
 
-@pytest.mark.parametrize("source", ["measurement.py", "behavior.py"])
-def test_changed_measurement_or_target_code_blocks_resume_but_not_offline_inspection(
+@pytest.mark.parametrize(
+    "source",
+    [
+        "measurement.py",
+        "behavior.py",
+        "extraction.py",
+        "adapters/registry.py",
+        "adapters/codex/context.py",
+        "adapters/copilot/context.py",
+        "runner/copilot/protocol/parser.py",
+        "runner/copilot/worker.py",
+    ],
+)
+def test_changed_family_dependencies_block_resume_but_not_offline_inspection(
     manifest: Family, monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
     import ithrl
@@ -328,6 +340,7 @@ def test_append_edits_cannot_be_substituted_for_the_frozen_paragraph_background(
         ("naive-time", "timestamps require an offset"),
         ("relative-store", "observation store must be absolute"),
         ("foreign-parent", "child differs from the frozen four-cell mapping"),
+        ("foreign-procedure", "child differs from the frozen four-cell mapping"),
         ("pair-collision", "child must bind its distinct declared cell pair"),
         ("cross-pair-collision", "cells require four distinct delivered contexts"),
         ("partial-manifest", "confirmation requires one complete reviewed manifest"),
@@ -343,6 +356,8 @@ def test_parent_contract_refuses_invalid_private_state_without_bypassing_child_v
         payload["observation_store"] = "observations.sqlite"
     elif corruption == "foreign-parent":
         payload["run_id"] = "interaction-" + "f" * 32
+    elif corruption == "foreign-procedure":
+        payload["members"][1]["procedure"]["family_digest"] = "0" * 64
     elif corruption == "pair-collision":
         payload["members"][0]["materialization_digest"] = payload["members"][0][
             "reference_materialization_digest"

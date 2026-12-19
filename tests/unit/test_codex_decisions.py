@@ -16,9 +16,11 @@ from ithrl.adapters.codex.context import (
     decision_input_node_id,
     editable_text,
     editable_tool_output_text,
+    removal_constraints,
 )
 from ithrl.adapters.codex.decisions import enumerate_decisions
 from ithrl.adapters.contracts import NativeSession, ParsingLimits, SourceFacts
+from ithrl.adapters.registry import session_removal_domain
 from ithrl.behavior import FinalResponseTarget
 from ithrl.case import CaseFormatError
 from ithrl.case.source import SourceArtifact
@@ -143,9 +145,48 @@ def test_trigger_selection_skips_assistant_messages_and_derived_nodes(
         decision_input_node_id((*context.nodes, derived), session.records, decision.selector)
         == context.nodes[2].id
     )
+    assert removal_constraints((*context.nodes, derived), session.records) == (
+        context.nodes[2].id,
+        {},
+    )
+    assert removal_constraints(context.nodes[:2], session.records) == (None, {})
     assert editable_text(session, decision.selector, context) == ()
     assert not context.nodes[4].mutable
     assert "opaque-context-frozen" in decision.limitations
+
+
+@pytest.mark.parametrize("position", [3, 4], ids=["before-task", "after-task"])
+def test_removal_domain_uses_record_order_within_the_decision_prefix(
+    session: NativeSession, position: int
+) -> None:
+    records = list(session.records)
+    guidance: JsonObject = {
+        "type": "message",
+        "id": "context",
+        "role": "user",
+        "content": [{"type": "input_text", "text": "Environment context."}],
+    }
+    records.insert(position, _record(position, "response_item", guidance))
+    # An opaque record can share a display kind with a real message.
+    records.insert(5, _record(5, "response_item.message", guidance))
+    records.extend(
+        [
+            _record(14, "event_msg", {"type": "task_started", "turn_id": "next"}),
+            _record(15, "response_item", {**guidance, "id": "follow-up"}),
+            _record(
+                16,
+                "event_msg",
+                {"type": "task_complete", "turn_id": "next", "last_agent_message": "Done."},
+            ),
+        ]
+    )
+    parsed = PARSER.parse(_document(tuple({**r, "ordinal": i} for i, r in enumerate(records))))
+    first, second = enumerate_decisions(parsed)
+    for decision, indexes in ((first, (4, 10)), (second, (16,))):
+        graph = compile_context(parsed, decision.selector)
+        fixed, owners = session_removal_domain(parsed, decision.selector, graph)
+        assert fixed == {graph.nodes[i].id for i in indexes}
+        assert owners == {}
 
 
 @pytest.mark.parametrize("missing", ["turn_id", "model"])

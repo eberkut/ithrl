@@ -29,7 +29,7 @@ from ithrl.alternatives.storage import (
 )
 from ithrl.case.filesystem import atomic_write, atomic_write_bytes
 from ithrl.comparison.contracts import project_comparison_experiment
-from ithrl.context import MAX_JSON_DEPTH, content_digest
+from ithrl.context import MAX_JSON_DEPTH, content_digest, validate_json_limits
 from ithrl.execution import ResourceLimits
 from ithrl.execution.budget import SamplingAttemptCost
 from ithrl.experiment import SampledFamilyCollectionPlan, parse_experiment_toml
@@ -579,6 +579,11 @@ def test_parent_write_refuses_invalid_forged_state_and_capacity_before_replacing
     with parent.acquire_lock():
         with pytest.raises(AlternativesError, match="state-invalid"):
             parent.write(state.model_copy(update={"phase": "unknown"}))
+        with monkeypatch.context() as limits:
+            items = validate_json_limits(json.loads(before))
+            limits.setattr("ithrl.families.storage.MAX_JSON_ITEMS", items - 1)
+            with pytest.raises(AlternativesError, match="state-capacity"):
+                parent.write(state)
         monkeypatch.setattr("ithrl.alternatives.storage.MAX_ALTERNATIVES_BYTES", 1)
         with pytest.raises(AlternativesError, match="state-capacity"):
             parent.write(state)

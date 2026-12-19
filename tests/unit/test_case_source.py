@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from ithrl.adapters import parse_session
 from ithrl.case import (
     CaptureFacts,
+    CaseEvidence,
     CaseExistsError,
     CaseFormatError,
     CaseManifest,
@@ -29,7 +30,7 @@ from ithrl.case import (
 )
 from ithrl.case import filesystem as case_filesystem
 from ithrl.case import source as case_source
-from ithrl.context import ContextNode, content_digest
+from ithrl.context import ContextGraph, ContextNode, SourceRecordSelector, content_digest
 
 EXPERIMENT = """\
 schema_version = 1
@@ -82,6 +83,31 @@ def _nodes(request: dict[str, Any]) -> tuple[ContextNode, ...]:
         )
         for index, (node_id, item) in enumerate(zip(("A", "B"), request["input"], strict=True))
     )
+
+
+def test_removal_domain_uses_request_paths_only_for_the_fixed_input() -> None:
+    request = _request()
+    artifact = SourceArtifact(
+        path="source/events.jsonl",
+        media_type="application/x-ndjson",
+        content=b'{"ordinal":0}\n',
+    )
+    record = ContextNode(
+        id="event",
+        kind="message",
+        selector=SourceRecordSelector(line=1, identity_key="ordinal", identity_value=0),
+        source=artifact.path,
+        mutable=False,
+        digest=content_digest({"ordinal": 0}),
+    )
+    evidence = CaseEvidence(
+        manifest=_manifest(),
+        request=request,
+        context=ContextGraph(nodes=(*_nodes(request), record)),
+        default_experiment=EXPERIMENT,
+        source_artifacts=(artifact,),
+    )
+    assert evidence.removal_domain() == ({"B"}, {})
 
 
 def _artifacts() -> tuple[SourceArtifact, ...]:
