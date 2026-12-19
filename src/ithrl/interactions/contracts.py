@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Literal
@@ -22,7 +21,13 @@ from ithrl.experiment import (
     SamplingArmTarget,
     SamplingPairTargets,
 )
-from ithrl.families.contracts import Contract, Digest, FamilyLimits, NodeId
+from ithrl.families.contracts import (
+    Contract,
+    Digest,
+    FamilyLimits,
+    NodeId,
+    family_implementation_digest,
+)
 from ithrl.mutation import ContextSelection, TextMutation
 from ithrl.observations import SamplingBlockPlan
 from ithrl.runner import Candidate
@@ -374,35 +379,4 @@ def validate_interaction_action(
 
 
 def interaction_implementation_digest() -> str:
-    """Refuse active continuation under changed collection or reconstruction code."""
-    shared = Path(__file__).parent.parent
-    paths = (
-        *Path(__file__).parent.glob("*.py"),
-        *(shared / "families").glob("*.py"),
-        *(
-            shared / name
-            for name in (
-                "sampling.py",
-                "measurement.py",
-                "behavior.py",
-                "observations.py",
-                "run_state.py",
-                "statistics.py",
-                "experiment.py",
-                "context.py",
-                "mutation.py",
-                "text_sections.py",
-                "case/filesystem.py",
-                "runner/contracts.py",
-                "runner/model_identity.py",
-                "runner/codex/runner.py",
-                "runner/copilot/runner.py",
-            )
-        ),
-    )
-    return content_digest(
-        {
-            str(path.relative_to(shared)): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in sorted(paths)
-        }
-    )
+    return family_implementation_digest(Path(__file__).parent)

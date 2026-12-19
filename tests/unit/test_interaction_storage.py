@@ -95,8 +95,20 @@ def test_parent_timestamps_normalize_nonzero_offsets(manifest: Family, field: st
     assert InteractionState.model_validate_json(json.dumps(payload)) == state
 
 
-@pytest.mark.parametrize("source", ["measurement.py", "behavior.py"])
-def test_changed_measurement_or_target_code_blocks_resume_but_not_offline_inspection(
+@pytest.mark.parametrize(
+    "source",
+    [
+        "measurement.py",
+        "behavior.py",
+        "extraction.py",
+        "adapters/registry.py",
+        "adapters/codex/context.py",
+        "adapters/copilot/context.py",
+        "runner/copilot/protocol/parser.py",
+        "runner/copilot/worker.py",
+    ],
+)
+def test_changed_family_dependencies_block_resume_but_not_offline_inspection(
     manifest: Family, monkeypatch: pytest.MonkeyPatch, source: str
 ) -> None:
     import ithrl
