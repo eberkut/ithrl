@@ -52,6 +52,7 @@ from ithrl.comparison.preparation import (
 from ithrl.comparison.results import validate_comparison_source
 from ithrl.context import content_digest
 from ithrl.experiment import (
+    MAX_SAMPLING_FRESHNESS_SECONDS,
     AnyExperimentDefinition,
     SampledExperimentDefinition,
     parse_experiment_toml,
@@ -66,6 +67,19 @@ from ithrl.tool_output_text import ToolOutputTextSpanRemoval
 
 MAX_PREPARATION_BYTES = 1024 * 1024
 type _Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
+# Typer renders min/max as inclusive in both --help and the generated reference.
+def validate_alpha(value: float | None) -> float | None:
+    if value is not None and not 0 < value < 1:
+        raise typer.BadParameter("Must be strictly between 0 and 1.")
+    return value
+
+
+def validate_probability_change(value: float | None) -> float | None:
+    if value is not None and not 0 <= value < 1:
+        raise typer.BadParameter("Must be at least 0 and less than 1.")
+    return value
 
 
 class Baseline(StrEnum):
@@ -493,7 +507,11 @@ def _refusal_guidance(error: PreparationError) -> str:
         "preparation-execution-input-conflict": "Supply exactly one of --profile or --preflight; use --experiment only with --preflight.",
         "preparation-retained-input-required": "For --baseline retained, supply exactly one of --result or --selection.",
         "preparation-baseline-conflict": "Use --baseline retained for --result, --selection or --proposal; omit them for --baseline original.",
-        "preparation-removal-required": "Choose --remove, --section or --span from the original case using ithrl inspect.",
+        "preparation-removal-required": (
+            "For --remove, use record IDs from CASE/context.jsonl. "
+            "For --section, use ithrl inspect sections CASE. "
+            "For --span, use ithrl inspect tool CASE to select a field and text range."
+        ),
         "preparation-output-exists": "Choose a new absent --output directory; existing outputs are never replaced.",
         "preparation-output-overlap": "Choose an absent --output outside the case, original workspace, source inputs and native state.",
         "preparation-workspace-mismatch": "Supply --original-workspace with the independently verified workspace recorded by the source profile or receipt.",
@@ -581,11 +599,12 @@ def prepare_compare(
         Path | None,
         typer.Option(
             "--experiment",
-            help="Exact experiment for the receipt; defaults to the case experiment.",
+            help="Exact resolved experiment for the receipt. Omit only if the case default matches.",
         ),
     ] = None,
     result: Annotated[
-        Path | None, typer.Option("--result", help="Published retained reduction snapshot.")
+        Path | None,
+        typer.Option("--result", help="Published reduction directory for a retained baseline."),
     ] = None,
     selection: Annotated[
         Path | None,
@@ -655,28 +674,57 @@ def prepare_compare(
     ] = None,
     alpha: Annotated[
         float | None,
-        typer.Option("--alpha", min=0, max=1, help="Prespecified comparison error allocation."),
+        typer.Option(
+            "--alpha",
+            callback=validate_alpha,
+            help="Error rate for the comparison. Must be strictly between 0 and 1.",
+        ),
     ] = None,
-    minimum_effect: Annotated[float | None, typer.Option("--minimum-effect", min=0, max=1)] = None,
-    seed: Annotated[int | None, typer.Option("--seed", min=0)] = None,
+    minimum_effect: Annotated[
+        float | None,
+        typer.Option(
+            "--minimum-effect",
+            callback=validate_probability_change,
+            help="Required change in match probability (0 ≤ minimum effect < 1).",
+        ),
+    ] = None,
+    seed: Annotated[
+        int | None,
+        typer.Option(
+            "--seed", min=0, max=2**64 - 1, help="Unsigned 64-bit seed for sampling schedules."
+        ),
+    ] = None,
     freshness: Annotated[
         int | None,
-        typer.Option("--freshness", min=1, help="Frozen sampling freshness window in seconds."),
+        typer.Option(
+            "--freshness",
+            min=1,
+            max=MAX_SAMPLING_FRESHNESS_SECONDS,
+            help="Freshness window in seconds per sampling block.",
+        ),
     ] = None,
-    max_provider_calls: Annotated[int | None, typer.Option("--max-provider-calls", min=0)] = None,
+    max_provider_calls: Annotated[
+        int | None,
+        typer.Option(
+            "--max-provider-calls", min=0, help="Total provider call limit, including confirmation."
+        ),
+    ] = None,
     max_wall_time: Annotated[
         int | None,
-        typer.Option("--max-wall-time", min=1, help="Comparison wall allowance in seconds."),
+        typer.Option(
+            "--max-wall-time", min=1, help="Wall-time limit in seconds for the comparison."
+        ),
     ] = None,
     output_format: Annotated[
         OutputFormat, typer.Option("--format", help="Human-readable or JSON output.")
     ] = OutputFormat.HUMAN,
 ) -> None:
-    """Prepare one source-bound ablation without detecting or starting a harness.
+    """Plan a removal from an original or retained context without starting a harness.
 
-    Choose an original or retained baseline and original removal IDs. Supply recorded
-    execution facts and explicit statistical limits, directly or through --settings.
-    The private output remains subject to current preflight and separate execution approval.
+    Choose the baseline and removal. Supply a comparison profile or a preflight
+    receipt. Set statistics and budgets directly or through --settings.
+    The four arms allow at most 1,000 scheduled attempts in total.
+    Native execution requires current preflight checks and separate approval.
     """
 
     try:

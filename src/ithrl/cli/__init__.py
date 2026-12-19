@@ -89,13 +89,21 @@ app = typer.Typer(
 )
 
 
-app.command()(fuzz_command)
-app.command()(compare_command)
-app.command()(cost_command)
-preparation_app.command("compare")(prepare_compare_command)
-preparation_app.command("alternatives")(prepare_alternatives_command)
-preparation_app.command("interaction")(prepare_interaction_command)
-preparation_app.command("ablate")(prepare_ablation_command)
+app.command(short_help="Find text that lowers the match rate when appended.")(fuzz_command)
+app.command(short_help="Test the effect of a context change.")(compare_command)
+app.command(short_help="Estimate costs from token counts.")(cost_command)
+preparation_app.command("compare", short_help="Plan a removal from a chosen baseline.")(
+    prepare_compare_command
+)
+preparation_app.command("alternatives", short_help="Plan a search for alternative contexts.")(
+    prepare_alternatives_command
+)
+preparation_app.command("interaction", short_help="Plan a four-context interaction test.")(
+    prepare_interaction_command
+)
+preparation_app.command("ablate", short_help="Plan all eligible single removals.")(
+    prepare_ablation_command
+)
 app.add_typer(alternatives_app, name="alternatives")
 app.add_typer(interaction_app, name="interaction")
 app.add_typer(ablation_app, name="ablate")
@@ -134,6 +142,7 @@ class _ObservationSession:
 
 
 @app.command(
+    short_help="Create a case from a saved decision.",
     epilog=(
         "Saved session: ithrl extract path/to/session.jsonl\n"
         "Synthetic trace: ithrl extract trace.json --inference inference-001"
@@ -258,6 +267,7 @@ def extract(
 
 
 @app.command(
+    short_help="Reduce context while preserving a behavior.",
     epilog=("Example: ithrl shrink .ithrl/case\nResume:  ithrl shrink RESULT_DIRECTORY --resume"),
 )
 @command_boundary("shrink")
@@ -442,7 +452,10 @@ def shrink(
         ),
     ] = None,
 ) -> None:
-    """Find a smaller context that preserves the selected behavior.
+    """Search for a smaller context that preserves the selected behavior.
+
+    In sampled runs, search selects a candidate. Only fresh confirmation
+    against the original can establish preservation.
 
     Use --dry-run to inspect the plan. Native cases require explicit sampling
     settings, the original workspace and --acknowledge-model-execution. A native

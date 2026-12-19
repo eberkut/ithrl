@@ -30,7 +30,12 @@ from ithrl.alternatives.preparation import (
 from ithrl.case import CaseWorkspace
 from ithrl.case.filesystem import reject_symlink_components
 from ithrl.cli.comparison_output import safe_display_identifier
-from ithrl.cli.comparison_preparation import _publish_bundle, _verified_workspace
+from ithrl.cli.comparison_preparation import (
+    _publish_bundle,
+    _verified_workspace,
+    validate_alpha,
+    validate_probability_change,
+)
 from ithrl.cli.comparison_session import ComparisonProfile
 from ithrl.cli.family_runtime import (
     family_store_path,
@@ -50,7 +55,13 @@ from ithrl.cli.output import (
 from ithrl.cli.paths import reserved_native_paths
 from ithrl.comparison.results import validate_comparison_source
 from ithrl.context import content_digest
-from ithrl.experiment import NativeRunnerConfig, parse_experiment_toml
+from ithrl.execution.contracts import MAX_WALL_TIME_SECONDS
+from ithrl.experiment import (
+    MAX_SAMPLING_ATTEMPTS,
+    MAX_SAMPLING_FRESHNESS_SECONDS,
+    NativeRunnerConfig,
+    parse_experiment_toml,
+)
 from ithrl.mutation import ContextSelection
 from ithrl.observations import ObservationStoreRecoveryRequiredError
 from ithrl.preparation import NativePreparationReceipt, PreparationError
@@ -62,8 +73,12 @@ if TYPE_CHECKING:
     from ithrl.workflow import PreparedExperiment
 
 app = typer.Typer(
+    short_help="Find smaller contexts that preserve a behavior.",
     cls=JsonAwareGroup,
-    help="Discover alternative contexts, review calibration, then confirm a frozen family.",
+    help=(
+        "Discover up to two smaller contexts, review calibration, then test preservation.\n\n"
+        "Use the provider-free workflow. Native execution remains unqualified on Codex and Copilot."
+    ),
     no_args_is_help=True,
     pretty_exceptions_enable=False,
 )
@@ -187,10 +202,12 @@ def _refuse(
 @command_boundary("prepare")
 def prepare_alternatives(
     case: Annotated[Path, typer.Argument(help="Immutable source case directory.")],
-    output: Annotated[Path, typer.Option("--output", help="New private immutable plan directory.")],
+    output: Annotated[
+        Path, typer.Option("--output", help="New private directory for the fixed plan.")
+    ],
     profile: Annotated[
         Path | None,
-        typer.Option("--profile", help="Recorded comparison profile supplying execution facts."),
+        typer.Option("--profile", help="Saved comparison profile for this case."),
     ] = None,
     preflight: Annotated[
         Path | None,
@@ -206,7 +223,7 @@ def prepare_alternatives(
         Path | None,
         typer.Option(
             "--selection",
-            help="Optional paragraph-only ContextSelection applied to candidates; grants no preservation credit.",
+            help="Optional selection with one paragraph edit applied only to candidates.",
         ),
     ] = None,
     settings: Annotated[
@@ -217,18 +234,27 @@ def prepare_alternatives(
     ] = None,
     margin: Annotated[
         float | None,
-        typer.Option("--margin", min=0, max=1, help="Maximum tolerated preservation loss."),
+        typer.Option(
+            "--margin",
+            callback=validate_probability_change,
+            help="Allowed loss in match probability relative to the original (0 ≤ margin < 1).",
+        ),
     ] = None,
     alpha: Annotated[
         float | None,
         typer.Option(
-            "--alpha", min=0, max=1, help="Whole-family error allocation; Kmax stays two."
+            "--alpha",
+            callback=validate_alpha,
+            help="Error rate for up to two members. Must be strictly between 0 and 1.",
         ),
     ] = None,
     original_samples: Annotated[
         int | None,
         typer.Option(
-            "--original-samples", min=1, help="Fresh original confirmation samples for each member."
+            "--original-samples",
+            min=1,
+            max=MAX_SAMPLING_ATTEMPTS,
+            help="Fresh original confirmation samples for each member.",
         ),
     ] = None,
     candidate_samples: Annotated[
@@ -236,23 +262,46 @@ def prepare_alternatives(
         typer.Option(
             "--candidate-samples",
             min=1,
+            max=MAX_SAMPLING_ATTEMPTS,
             help="Fresh candidate confirmation samples for each member.",
         ),
     ] = None,
-    seed: Annotated[int | None, typer.Option("--seed", min=0)] = None,
+    seed: Annotated[
+        int | None,
+        typer.Option(
+            "--seed", min=0, max=2**64 - 1, help="Unsigned 64-bit seed for sampling schedules."
+        ),
+    ] = None,
     freshness: Annotated[
         int | None,
-        typer.Option("--freshness", min=1, help="Frozen block freshness window in seconds."),
+        typer.Option(
+            "--freshness",
+            min=1,
+            max=MAX_SAMPLING_FRESHNESS_SECONDS,
+            help="Shared confirmation window in seconds.",
+        ),
     ] = None,
-    max_provider_calls: Annotated[int | None, typer.Option("--max-provider-calls", min=0)] = None,
+    max_provider_calls: Annotated[
+        int | None,
+        typer.Option(
+            "--max-provider-calls", min=0, help="Total provider call limit, including confirmation."
+        ),
+    ] = None,
     max_wall_time: Annotated[
         int | None,
-        typer.Option("--max-wall-time", min=1, help="Entire family wall allowance in seconds."),
+        typer.Option(
+            "--max-wall-time",
+            min=1,
+            help="Wall-time limit in seconds, including review.",
+        ),
     ] = None,
     inter_attempt_delay: Annotated[
         int | None,
         typer.Option(
-            "--inter-attempt-delay", min=0, help="Global pacing in seconds; defaults to zero."
+            "--inter-attempt-delay",
+            min=0,
+            max=MAX_WALL_TIME_SECONDS,
+            help="Seconds between attempts across the run. Default is zero.",
         ),
     ] = None,
     output_format: Annotated[OutputFormat, typer.Option("--format")] = OutputFormat.HUMAN,
@@ -260,8 +309,8 @@ def prepare_alternatives(
     """Prepare bounded alternative discovery without detecting or starting a harness.
 
     Supply a saved comparison profile, or a receipt and its exact saved experiment.
-    Required statistics and budgets have no implicit values. The full original remains
-    unedited; an optional paragraph selection is frozen on candidate contexts only.
+    Set statistics and budgets for the whole run. The reference stays unedited.
+    Any paragraph removal stays fixed on every candidate.
     """
     try:
         if (
@@ -528,7 +577,7 @@ def _execute(
     )
 
 
-@app.command()
+@app.command(short_help="Find candidates and stop for review.")
 @command_boundary("alternatives")
 def discover(
     plan: Annotated[Path, typer.Argument(help="Private plan directory from prepare alternatives.")],
@@ -552,7 +601,7 @@ def discover(
     ] = None,
     output_format: Annotated[OutputFormat, typer.Option("--format")] = OutputFormat.HUMAN,
 ) -> None:
-    """Discover and calibrate a frozen family, then stop for inspection and review."""
+    """Select up to two smaller contexts and calibrate each before review."""
     try:
         profile = load_alternatives_profile(plan)
         plan_directory = plan if plan.is_dir() else plan.parent
@@ -696,7 +745,7 @@ def _continue(
     )
 
 
-@app.command()
+@app.command(short_help="Start confirmation after review.")
 @command_boundary("alternatives")
 def confirm(
     run: Annotated[Path, typer.Argument(help="Canonical alternatives run directory.")],
@@ -704,12 +753,12 @@ def confirm(
         bool,
         typer.Option(
             "--acknowledge-model-execution",
-            help="Approve opening this frozen family's confirmation once.",
+            help="Allow native confirmation within the reviewed limits.",
         ),
     ] = False,
     output_format: Annotated[OutputFormat, typer.Option("--format")] = OutputFormat.HUMAN,
 ) -> None:
-    """Approve the reviewed frozen family and open its final confirmation once."""
+    """Start fresh confirmation for the selected contexts after review."""
     try:
         _continue(run, "confirm", acknowledge_model_execution, output_format)
     except typer.Exit:
@@ -726,7 +775,7 @@ def confirm(
         _refuse("alternatives", output_format, error)
 
 
-@app.command()
+@app.command(short_help="Continue an approved phase.")
 @command_boundary("alternatives")
 def resume(
     run: Annotated[Path, typer.Argument(help="Canonical alternatives run directory.")],
@@ -739,7 +788,7 @@ def resume(
     ] = False,
     output_format: Annotated[OutputFormat, typer.Option("--format")] = OutputFormat.HUMAN,
 ) -> None:
-    """Continue an interrupted authorized phase; never open confirmation at review."""
+    """Continue the interrupted phase. At review, only confirm can start fresh collection."""
     try:
         _continue(run, "resume", acknowledge_model_execution, output_format)
     except typer.Exit:

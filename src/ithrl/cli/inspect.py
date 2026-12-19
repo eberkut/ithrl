@@ -22,15 +22,18 @@ from ithrl.cli.output import (
 )
 
 app = typer.Typer(
+    short_help="Read saved evidence offline.",
     cls=JsonAwareGroup,
     help="Inspect saved sessions, cases and reports without running a harness.",
     no_args_is_help=True,
     pretty_exceptions_enable=False,
 )
 
-app.command("alternatives")(inspect_alternatives)
-app.command("interaction")(inspect_interaction)
-app.command("ablate")(inspect_ablation)
+app.command("alternatives", short_help="Inspect selected contexts and their results.")(
+    inspect_alternatives
+)
+app.command("interaction", short_help="Inspect the interaction or one cell.")(inspect_interaction)
+app.command("ablate", short_help="Verify removals against the source case.")(inspect_ablation)
 
 
 @app.command("costs")
@@ -131,7 +134,7 @@ def comparison(
     render_comparison(report, output_format)
 
 
-@app.command("tool")
+@app.command("tool", short_help="List tool outputs or define a text deletion.")
 @command_boundary("inspect")
 def tool_output_text(
     case: Annotated[Path, typer.Argument(help="Case containing captured tool output.")],
@@ -223,7 +226,7 @@ def tool_output_text(
     print_plain(console, "No harness probes, provider calls or actions were executed.")
 
 
-@app.command("reacquire")
+@app.command("reacquire", short_help="Compare operations across compaction.")
 @command_boundary("inspect")
 def reacquire(
     session: Annotated[Path, typer.Argument(help="Explicit saved Codex or Copilot JSONL source.")],
@@ -327,7 +330,7 @@ def _render_reacquisition(data: dict[str, Any]) -> None:
         print_plain(console, f"  limitation: {limitation}")
 
 
-@app.command("sections")
+@app.command("sections", short_help="List editable paragraphs and their IDs.")
 @command_boundary("inspect")
 def sections(
     case: Annotated[Path, typer.Argument(help="Case containing the original evidence.")],
@@ -388,7 +391,7 @@ def sections(
         print_plain(console, "No harness probes, provider calls or actions were executed.")
 
 
-@app.command("retained")
+@app.command("retained", short_help="Explain what a reduction kept and tested.")
 @command_boundary("inspect")
 def retained(
     case: Annotated[Path, typer.Argument(help="Case containing the original evidence.")],
