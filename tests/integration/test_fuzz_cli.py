@@ -691,6 +691,36 @@ def test_interruption_resumes_exact_campaign_without_repeating_observations(
     assert protected == _protected_inputs(tmp_path)
 
 
+def test_interrupt_after_terminal_save_revalidates_and_reports_the_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithrl.run_state import SampledRunState
+
+    args, runner = _detected_mock_command(tmp_path, monkeypatch)
+    write = SampledRunStateFile._write
+    admission = Mock()
+
+    def interrupt(self: SampledRunStateFile, state: SampledRunState) -> None:
+        write(self, state)
+        if state.fuzz_progress is not None and state.fuzz_progress.terminal is not None:
+            monkeypatch.setattr(runner, "validate_candidate", admission, raising=False)
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(SampledRunStateFile, "_write", interrupt)
+    result = CliRunner().invoke(app, args)
+    report = json.loads(result.stdout)
+    assert result.exit_code == ExitCode.SUCCESS, report
+    assert {call.args[0].arm for call in admission.call_args_list} == {"baseline", "candidate"}
+    assert report["status"] == report["confirmation_result"] == "confirmed-change"
+    assert report["stop_reason"] == "confirmation-finished"
+    assert report["provider_calls"] == len(runner.calls)
+    assert report["usage"]["charged_provider_calls"] == len(runner.calls)
+    assert report["next_command"] is None
+    preview = _preview_resume(report, ExitCode.SUCCESS)
+    assert preview["status"] == report["status"]
+    assert preview["next_command"] is None
+
+
 def test_missing_trial_observation_blocks_resume_and_keeps_its_charge(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

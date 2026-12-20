@@ -267,7 +267,9 @@ def _report(
             actions_executed=None,
             next_action="Inspect the saved run and observation store. The preview cannot reconcile calibration.",
         )
-    if progress is not None and dry_run:
+    terminal = progress.terminal if progress else None
+    interrupted_after_save = terminal is not None and stop_reason == "user-interrupt"
+    if progress is not None and (dry_run or interrupted_after_save):
         if prepared is None and any(trial.plan is None for trial in progress.trials):
             return FuzzOutput(
                 status="refused",
@@ -278,8 +280,9 @@ def _report(
                 next_action="The preview cannot verify saved candidate refusals without the original runner.",
             )
         validate_materializations(evidence, state, profile.execution_plan, prepared=prepared)
+        stop_reason = None
     elif progress is not None and recovering:
-        if progress.terminal is not None:
+        if terminal is not None:
             raise ValueError("cannot publish an unverified terminal fuzz result")
         validate_generation(evidence, progress)
     if progress is None and calibration is None:
@@ -320,7 +323,6 @@ def _report(
                 + profile.execution_plan.resource_limits.max_wall_time_seconds,
             }
         )
-    terminal = progress.terminal if progress else None
     can_continue = (
         terminal is None
         and (calibration is None or calibration.can_continue)
@@ -538,7 +540,9 @@ def execute_fuzz(
                 stop = "unresolved-calibration-dispatch"
             except Exception:
                 stop = "execution-refused"
-        report = _report(session, state_file, store, stop_reason=stop, dry_run=False)
+        report = _report(
+            session, state_file, store, stop_reason=stop, dry_run=False, prepared=prepared
+        )
         try:
             result_path = publish_fuzz_result(session, state_file, store, report)
         except Exception:
