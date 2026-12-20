@@ -337,6 +337,24 @@ def test_campaign_initialization_refuses_reuse_or_incompatible_administration(
     assert len(runner.calls) == calls
 
 
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [
+        ("algorithm_digest", "prepare campaign-bound sampling"),
+        ("runner_fingerprint", "campaign execution identity changed"),
+    ],
+)
+def test_campaign_refuses_changed_preparation_before_dispatch(
+    tmp_path: Path, field: str, message: str
+) -> None:
+    evidence, prepared, config, runner, state, store = campaign(tmp_path)
+    changed = replace(prepared, identity=prepared.identity.model_copy(update={field: "changed"}))
+    calls = len(runner.calls)
+    with pytest.raises(RunStateError, match=message):
+        run((evidence, changed, config, runner, state, store))
+    assert len(runner.calls) == calls
+
+
 def test_campaign_cannot_run_before_initialization(tmp_path: Path) -> None:
     evidence, prepared, config, runner, state, store, _ = setup(tmp_path)
     with pytest.raises(RunStateError, match="has not been initialized"):
@@ -423,6 +441,19 @@ def test_forged_implementation_or_verdict_refuses_before_dispatch(
     state.path.write_text(json.dumps(saved))
     before = len(parts[3].calls)
     with pytest.raises(RunStateError):
+        run(parts)
+    assert len(parts[3].calls) == before
+
+
+def test_completed_campaign_rejects_relabelled_confirmation(tmp_path: Path) -> None:
+    parts = campaign(tmp_path)
+    assert run(parts).outcome is FuzzOutcome.CONFIRMED_CHANGE
+    state = parts[4]
+    saved = json.loads(state.path.read_bytes())
+    saved["fuzz_progress"]["terminal"] = FuzzOutcome.INCONCLUSIVE.value
+    state.path.write_text(json.dumps(saved))
+    before = len(parts[3].calls)
+    with pytest.raises(RunStateError, match="terminal finding disagrees"):
         run(parts)
     assert len(parts[3].calls) == before
 

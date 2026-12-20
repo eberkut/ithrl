@@ -14,7 +14,7 @@ from ithrl.cli.output import OutputFormat, shell_command
 from ithrl.execution import MAX_PROVIDER_CALLS_PER_ATTEMPT
 
 if TYPE_CHECKING:
-    from ithrl.case import CaseWorkspace
+    from ithrl.case import CaseEvidence, CaseWorkspace
     from ithrl.cli.fuzz_session import FuzzProfile
     from ithrl.fuzz.configuration import FuzzConfiguration
     from ithrl.workflow import PreparedExperiment
@@ -26,6 +26,7 @@ class FuzzInputRefusal(ValueError):
 
 def prepare_fuzz_profile(
     workspace: CaseWorkspace,
+    evidence: CaseEvidence,
     config: FuzzConfiguration,
     original_workspace: Path | None,
     *,
@@ -37,7 +38,6 @@ def prepare_fuzz_profile(
     from ithrl.execution import ResourceLimits
     from ithrl.experiment import (
         FakeRunnerConfig,
-        NativeRunnerConfig,
         SampledExperimentDefinition,
         UnavailableRunnerConfig,
         parse_experiment_toml,
@@ -46,12 +46,7 @@ def prepare_fuzz_profile(
     from ithrl.runner import prepare_candidate
     from ithrl.workflow import prepare_experiment
 
-    evidence = workspace.load()
     persisted = parse_experiment_toml(evidence.default_experiment)
-    if not isinstance(
-        persisted.runner, (FakeRunnerConfig, NativeRunnerConfig, UnavailableRunnerConfig)
-    ):
-        raise ValueError("unsupported fuzz runner")
     experiment = (
         None
         if isinstance(persisted.runner, UnavailableRunnerConfig)
@@ -245,12 +240,13 @@ def _handle(
             error_code="model-execution-not-acknowledged",
             next_action="Inspect --dry-run, then pass --acknowledge-model-execution.",
         )
-    prepared = None
-    # A saved profile is sufficient for inspection. Native execution must detect
-    # the current runtime again and match that profile before dispatch.
-    if not native or detect or not dry_run:
+    # Only native inspection can rely on saved detection without preparing a runner.
+    if native and dry_run and profile is not None:
+        prepared = None
+    else:
         current, prepared = prepare_fuzz_profile(
             workspace,
+            evidence,
             config,
             original_workspace,
             detect=native,
@@ -259,9 +255,14 @@ def _handle(
         if profile is not None and current != profile:
             raise FuzzInputRefusal("capability-profile-mismatch")
         profile = current
-    if profile is None:
-        raise ValueError("a verified structural profile is required")
-    report = report_for_profile(profile, harness_started=native and (detect or not dry_run))
+    if not detect:
+        _require_admission(profile)
+    if dry_run and session is not None:
+        return execute_fuzz(session, prepared, dry_run=True)
+    harness_started = native and (detect or not dry_run)
+    report = report_for_profile(
+        profile, workspace.load() if harness_started else evidence, harness_started=harness_started
+    )
     if native and dry_run:
         report = report.model_copy(update={"capability_source": "saved-detection"})
     if detect:
@@ -285,12 +286,9 @@ def _handle(
                 "next_action": "Inspect a harness-free dry-run using --profile before acknowledging execution.",
             }
         )
-    _require_admission(profile)
     if report.status == "refused":
         return report
     if dry_run:
-        if session is not None:
-            return execute_fuzz(session, None, dry_run=True)
         arguments = (
             "ithrl",
             "fuzz",
@@ -315,8 +313,6 @@ def _handle(
                 "next_action": "Inspect the fixed sampling, mutation surface and limits before execution.",
             }
         )
-    if prepared is None:
-        raise ValueError("current execution preparation is unavailable")
     return execute_fuzz(
         session, prepared, profile=profile, store_path=store_path, started_at=datetime.now(UTC)
     )

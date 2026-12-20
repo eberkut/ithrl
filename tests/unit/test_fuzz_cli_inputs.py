@@ -6,6 +6,7 @@ import json
 import os
 from io import StringIO
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from pydantic import ValidationError
@@ -44,9 +45,36 @@ def test_detection_refuses_conflicting_modes_before_reading_inputs(
 
 
 def test_fuzz_requires_explicit_configuration_before_reading_case(tmp_path: Path) -> None:
-    result = CliRunner().invoke(app, ["fuzz", str(tmp_path / "absent"), "--format", "json"])
-    assert result.exit_code == ExitCode.UNSUPPORTED, result.output
-    assert json.loads(result.stdout)["error_code"] == "fuzz-configuration-required"
+    args = ["fuzz", str(tmp_path / "absent"), "--format", "json"]
+    missing = CliRunner().invoke(app, args)
+    assert missing.exit_code == ExitCode.UNSUPPORTED, missing.output
+    assert json.loads(missing.stdout)["error_code"] == "fuzz-configuration-required"
+    invalid = CliRunner().invoke(app, [*args, "--config", str(tmp_path / "absent.toml")])
+    assert invalid.exit_code == ExitCode.UNSUPPORTED, invalid.output
+    assert json.loads(invalid.stdout)["error_code"] == "invalid-fuzz-configuration"
+
+
+@pytest.mark.parametrize(
+    ("error", "exit_code", "code"),
+    [
+        (ImportError, ExitCode.UNSUPPORTED, "fuzz-extra-required"),
+        (KeyboardInterrupt, ExitCode.CANCELLED, "interrupted"),
+    ],
+)
+def test_fuzz_preflight_failures_hide_private_diagnostics(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    error: type[BaseException],
+    exit_code: ExitCode,
+    code: str,
+) -> None:
+    monkeypatch.setattr(
+        "ithrl.fuzz.statistics.require_fuzz_numerics", Mock(side_effect=error("PRIVATE-DETAIL"))
+    )
+    result = CliRunner().invoke(app, ["fuzz", str(tmp_path), "--format", "json"])
+    assert result.exit_code == exit_code
+    assert json.loads(result.stdout)["error_code"] == code
+    assert "PRIVATE-DETAIL" not in result.output
 
 
 @pytest.mark.parametrize("unsafe", ["permissions", "symlink", "hardlink", "oversize", "invalid"])

@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from unittest.mock import Mock
 
 import pytest
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
+from ithrl.case import CaseWorkspace
 from ithrl.cli import app, fuzz_run
 from ithrl.cli.fuzz_session import (
     FuzzProfile,
@@ -322,6 +323,54 @@ def mock_native(
     return [*args, "--original-workspace", str(original)], runner, detections
 
 
+def test_native_preflight_requires_workspace_and_separate_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithrl.cli.fuzz import prepare_fuzz_profile
+    from ithrl.fuzz.configuration import load_fuzz_configuration
+
+    args, runner, detections = mock_native(tmp_path, monkeypatch)
+    missing = CliRunner().invoke(app, [*args[: args.index("--original-workspace")], "--dry-run"])
+    assert json.loads(missing.stdout)["error_code"] == "original-workspace-required"
+    preview = CliRunner().invoke(app, [*args, "--dry-run"])
+    assert "--max-provider-calls-per-attempt" not in json.loads(preview.stdout)["next_command"]
+    workspace = CaseWorkspace(tmp_path / "case")
+    with pytest.raises(ValueError, match="native detection requires"):
+        prepare_fuzz_profile(
+            workspace,
+            workspace.load(),
+            load_fuzz_configuration(tmp_path / "fuzz.toml"),
+            tmp_path / "original",
+            detect=False,
+        )
+    assert not detections
+    store = tmp_path / "private/observations.sqlite"
+    overlap = CliRunner().invoke(app, [*args, "--detect", "--profile", str(store)])
+    assert json.loads(overlap.stdout)["error_code"] == "profile-store-overlap"
+    assert not store.exists()
+    assert not runner.calls
+
+
+def test_native_detection_failure_preserves_safe_probe_details(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithrl.cli.native import NativeSelectionError
+
+    args, runner, _ = mock_native(tmp_path, monkeypatch)
+    error = NativeSelectionError(
+        "probe-failed", "PRIVATE-DETAIL", harness_started=True, probe_exit_code=42
+    )
+    monkeypatch.setattr("ithrl.cli.native.native_selection", Mock(side_effect=error))
+    result = CliRunner().invoke(app, [*args, "--detect"])
+    assert result.exit_code == ExitCode.UNSUPPORTED
+    report = json.loads(result.stdout)
+    assert report["error_code"] == error.code
+    assert report["probe_exit_code"] == 42
+    assert report["harness_started"] is True
+    assert "PRIVATE-DETAIL" not in result.output
+    assert not runner.calls
+
+
 @pytest.mark.parametrize(
     ("source_backed", "fresh", "harness"),
     [
@@ -475,6 +524,9 @@ def test_mock_native_terminal_outcomes_are_not_retried(
                 == 1
             )
     before = len(runner.calls)
+    preview = _preview_resume(output, ExitCode(result.exit_code))
+    assert preview["status"] == outcome
+    assert preview["next_command"] is None
     resumed = CliRunner().invoke(
         app,
         [
@@ -490,7 +542,29 @@ def test_mock_native_terminal_outcomes_are_not_retried(
     assert len(runner.calls) == before
 
 
-@pytest.mark.parametrize("boundary", ["calibration", "trial", "confirmation", "progress"])
+def _preview_resume(report: dict[str, Any], expected_exit: ExitCode) -> dict[str, Any]:
+    run = Path(report["run_state_path"])
+    before = protected_tree(run)
+    preview = CliRunner().invoke(
+        app, ["fuzz", report["result_path"], "--resume", "--dry-run", "--format", "json"]
+    )
+    assert preview.exit_code == expected_exit, preview.output
+    assert protected_tree(run) == before
+    return json.loads(preview.stdout)
+
+
+@pytest.mark.parametrize(
+    "boundary",
+    [
+        "calibration",
+        "final-calibration",
+        "trial",
+        "confirmation",
+        "recorded-confirmation",
+        "completed-confirmation",
+        "progress",
+    ],
+)
 def test_interruption_resumes_exact_campaign_without_repeating_observations(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str
 ) -> None:
@@ -507,10 +581,21 @@ def test_interruption_resumes_exact_campaign_without_repeating_observations(
 
     def interrupt(self: SampledRunStateFile, state: SampledRunState) -> None:
         nonlocal interrupted
-        write(self, state)
         block = state.blocks[-1] if state.blocks else None
+        last_confirmation = (
+            not interrupted
+            and block is not None
+            and block.plan.role == "confirmation"
+            and len(block.observations) == len(block.plan.schedule)
+        )
+        if boundary == "recorded-confirmation" and last_confirmation:
+            # SQLite committed the final observation before the run file could reference it.
+            interrupted = True
+            raise KeyboardInterrupt
+        write(self, state)
         hit = (
             (boundary == "calibration" and len(state.calibration_observation_ids) == 1)
+            or (boundary == "completed-confirmation" and last_confirmation)
             or (
                 boundary == "trial"
                 and state.fuzz_progress is not None
@@ -528,6 +613,20 @@ def test_interruption_resumes_exact_campaign_without_repeating_observations(
             interrupted = True
             raise KeyboardInterrupt()
 
+    if boundary == "final-calibration":
+        import ithrl.calibration as calibration
+
+        reconcile = calibration._reconcile_inflight
+
+        def interrupt_after_last_record(store: ObservationStore) -> None:
+            nonlocal interrupted
+            reconcile(store)
+            if len(runner.calls) == 2 and not interrupted:
+                interrupted = True
+                raise KeyboardInterrupt
+
+        monkeypatch.setattr(calibration, "_reconcile_inflight", interrupt_after_last_record)
+
     monkeypatch.setattr(SampledRunStateFile, "_write", interrupt)
     status = fuzz_run._sampling_status
 
@@ -544,26 +643,77 @@ def test_interruption_resumes_exact_campaign_without_repeating_observations(
     )
     report = json.loads(first.stdout)
     assert interrupted
+    if boundary == "completed-confirmation":
+        # Finishing the verdict after expiry needs no more sampling capacity.
+        clock = Mock()
+        clock.now.return_value = datetime.now(UTC) + timedelta(days=2)
+        monkeypatch.setattr(fuzz_run, "datetime", clock)
+        monkeypatch.setattr("ithrl.fuzz.campaign.datetime", clock)
+    if boundary != "recorded-confirmation":
+        preview = _preview_resume(report, ExitCode.SUCCESS)
+        assert preview["status"] == "ready"
+        assert preview["next_command"] == report["next_command"] is not None
+    if boundary == "final-calibration":
+        assert len(runner.calls) == 2
+    if boundary == "recorded-confirmation":
+        preview = _preview_resume(report, ExitCode.PROVIDER)
+        assert preview["status"] == "incomplete"
+        assert preview["stop_reason"] == "reconciliation-required"
+        assert preview["next_command"] is not None
+        assert preview["usage"]["pending_provider_calls"] == 1
     assert report["status"] == "interrupted", report
     ids = [a.attempt_id for a in runner.calls]
     assert report["usage"]["charged_provider_calls"] == len(ids)
-    resumed = CliRunner().invoke(
-        app,
-        [
-            "fuzz",
-            report["result_path"],
-            "--resume",
-            "--acknowledge-model-execution",
-            "--format",
-            "json",
-        ],
-    )
+    resume = [
+        "fuzz",
+        report["result_path"],
+        "--resume",
+        "--acknowledge-model-execution",
+        "--format",
+        "json",
+    ]
+    if boundary in {"final-calibration", "trial"}:
+        with monkeypatch.context() as changed:
+            changed.setattr("ithrl.fuzz.contracts.campaign_implementation_digest", lambda: "0" * 64)
+            assert _preview_resume(report, ExitCode.UNSUPPORTED)["status"] == "refused"
+            refused = CliRunner().invoke(app, resume)
+            assert refused.exit_code == ExitCode.UNSUPPORTED, refused.output
+            assert json.loads(refused.stdout)["status"] == "refused"
+            assert len(runner.calls) == len(ids)
+    resumed = CliRunner().invoke(app, resume)
     final = json.loads(resumed.stdout)
     assert final["status"] == "confirmed-change", final
+    if boundary in {"recorded-confirmation", "completed-confirmation"}:
+        assert len(runner.calls) == len(ids)
     assert final["usage"]["charged_provider_calls"] == len(runner.calls)
     assert len({a.attempt_id for a in runner.calls}) == len(runner.calls)
     assert [a.attempt_id for a in runner.calls[: len(ids)]] == ids
     assert protected == _protected_inputs(tmp_path)
+
+
+def test_missing_trial_observation_blocks_resume_and_keeps_its_charge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithrl.run_state import SamplingDispatchReservation
+
+    args, runner = _detected_mock_command(tmp_path, monkeypatch)
+    reserve = SampledRunStateFile.reserve_dispatch
+
+    def interrupt(
+        self: SampledRunStateFile, store: ObservationStore, reservation: SamplingDispatchReservation
+    ) -> None:
+        reserve(self, store, reservation)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(SampledRunStateFile, "reserve_dispatch", interrupt)
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == ExitCode.CANCELLED, result.output
+    report = json.loads(result.stdout)
+    preview = _preview_resume(report, ExitCode.PROVIDER)
+    assert preview["stop_reason"] == "unresolved-dispatch"
+    assert preview["usage"]["charged_provider_calls"] == len(runner.calls) + 1
+    assert preview["next_command"] is None
+    assert len(runner.calls) == 2
 
 
 def test_unresolved_calibration_dispatch_stays_charged_without_reexecution(
@@ -593,6 +743,11 @@ def test_unresolved_calibration_dispatch_stays_charged_without_reexecution(
     assert report["provider_calls"] is None
     assert report["next_command"] is None
     assert not runner.calls
+    preview = _preview_resume(report, ExitCode.PROVIDER)
+    assert preview["status"] == "incomplete"
+    assert preview["stop_reason"] == "unresolved-calibration-dispatch"
+    assert preview["usage"]["charged_provider_calls"] == 1
+    assert preview["next_command"] is None
     resumed = CliRunner().invoke(
         app,
         [
@@ -605,8 +760,44 @@ def test_unresolved_calibration_dispatch_stays_charged_without_reexecution(
         ],
     )
     output = json.loads(resumed.stdout)
+    assert resumed.exit_code == ExitCode.PROVIDER
     assert output["stop_reason"] == "unresolved-calibration-dispatch", output
     assert output["usage"]["charged_provider_calls"] == 1
+    assert not runner.calls
+
+    # Before the first observation, only the execution plan binds these fields.
+    path = Path(report["run_state_path"]) / "sampled-state.json"
+    original = path.read_bytes()
+    for field, altered in (
+        ("original_candidate_digest", "0" * 64),
+        ("provider_calls_per_attempt", 0),
+    ):
+        path.write_text(json.dumps({**json.loads(original), field: altered}))
+        refused = _preview_resume(report, ExitCode.UNSUPPORTED)
+        assert refused["status"] == "refused"
+        assert refused["provider_calls"] is None
+        assert refused["actions_executed"] is None
+    changed = json.loads(original)
+    changed["started_at"] = (
+        datetime.fromisoformat(changed["started_at"]) + timedelta(seconds=1)
+    ).isoformat()
+    path.write_text(json.dumps(changed))
+    refused = _preview_resume(report, ExitCode.UNSUPPORTED)
+    assert refused["error_code"] == "invalid-saved-fuzz-metadata"
+    path.write_bytes(original)
+
+    # A different campaign shares the store lock, but does not own the reservation.
+    config = tmp_path / "fuzz.toml"
+    config.write_text(config.read_text().replace("seed = 1", "seed = 2"))
+    other_args = [*args, "--profile", str(tmp_path / "other.json")]
+    assert CliRunner().invoke(app, [*other_args, "--detect"]).exit_code == ExitCode.SUCCESS
+    other = CliRunner().invoke(app, [*other_args, "--acknowledge-model-execution"])
+    assert other.exit_code == ExitCode.PROVIDER, other.output
+    report = json.loads(other.stdout)
+    for output in (report, _preview_resume(report, ExitCode.PROVIDER)):
+        assert output["stop_reason"] == "unresolved-calibration-dispatch"
+        assert output["usage"]["charged_provider_calls"] == 0
+        assert output["next_command"] is None
     assert not runner.calls
 
 
@@ -647,6 +838,66 @@ def test_profile_change_and_unsupported_mutation_refuse_before_attempts(
     assert not runner.calls
 
 
+def test_saved_preview_reserves_the_full_remaining_calibration_budget(tmp_path: Path) -> None:
+    args = inputs(tmp_path)
+    config = tmp_path / "fuzz.toml"
+    # The minimum covers runner deadlines alone. Creating the run consumes some time.
+    minimum = json.loads(CliRunner().invoke(app, [*args, "--dry-run"]).stdout)[
+        "minimum_wall_time_seconds"
+    ]
+    config.write_text(
+        config.read_text().replace(
+            "max_wall_time_seconds = 10000", f"max_wall_time_seconds = {minimum}"
+        )
+    )
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == ExitCode.BUDGET, result.output
+    report = json.loads(result.stdout)
+    for output in (report, _preview_resume(report, ExitCode.BUDGET)):
+        assert output["status"] == "incomplete"
+        assert output["stop_reason"] == "wall-time-budget"
+        assert output["calibration"]["dispatched"] == 0
+        assert output["next_command"] is None
+
+
+def test_changed_session_cannot_publish_or_preview_an_underfunded_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithrl.cli.fuzz_output import FuzzOutput
+
+    monkeypatch.setattr(fuzz_run, "run_owned_calibration", Mock(side_effect=KeyboardInterrupt))
+    result = CliRunner().invoke(app, inputs(tmp_path))
+    assert result.exit_code == ExitCode.CANCELLED, result.output
+    run = Path(json.loads(result.stdout)["run_state_path"])
+    session = load_fuzz_session(run)
+    store = ObservationStore(session.observation_store)
+    state = SampledRunStateFile.open(run)
+    saved = json.loads(state.path.read_text())
+    allowance = saved["approvals"][0]["allowance"]
+    path = run / "fuzz-session.json"
+    changed = json.loads(path.read_text())
+    reserve = allowance["confirmation_runner_seconds"]
+    changed["profile"]["configuration"]["limits"]["max_wall_time_seconds"] = reserve
+    path.write_text(json.dumps(changed))
+    with (
+        state.acquire_lock(store),
+        pytest.raises(FuzzSessionError, match="canonical session changed"),
+    ):
+        fuzz_run.publish_fuzz_result(session, state, store, FuzzOutput(status="interrupted"))
+
+    # Even matching administrative fields cannot authorize an impossible budget.
+    allowance["max_wall_time_seconds"] = reserve
+    state.path.write_text(json.dumps(saved))
+    preview = CliRunner().invoke(
+        app, ["fuzz", str(run), "--resume", "--dry-run", "--format", "json"]
+    )
+    assert preview.exit_code == ExitCode.BUDGET, preview.output
+    report = json.loads(preview.stdout)
+    assert report["status"] == "refused"
+    assert report["stop_reason"] == "wall-time-budget"
+    assert report["next_command"] is None
+
+
 def test_insufficient_budget_is_visible_before_storage_or_execution(tmp_path: Path) -> None:
     args = inputs(tmp_path)
     config_path = tmp_path / "fuzz.toml"
@@ -663,18 +914,21 @@ def test_insufficient_budget_is_visible_before_storage_or_execution(tmp_path: Pa
     assert not (tmp_path / "private").exists()
 
 
-@pytest.mark.parametrize("policy", ["safe-provider-overload", "independent-safe-preaccept-only"])
+@pytest.mark.parametrize(
+    ("policy", "interrupted"),
+    [
+        ("safe-provider-overload", False),
+        ("safe-provider-overload", True),
+        ("independent-safe-preaccept-only", False),
+    ],
+)
 def test_calibration_uses_frozen_policy_for_a_verified_overload(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy: str, interrupted: bool
 ) -> None:
-    from ithrl.runner import (
-        NativeOutputReference,
-        ProviderAcceptanceState,
-        RunAccounting,
-        RunnerError,
-        RunnerErrorCode,
-    )
+    from storage_support import interrupt_calibration, provider_overload
 
+    if interrupted:
+        interrupt_calibration(monkeypatch, "record", 2)
     args, runner, _ = mock_native(tmp_path, monkeypatch)
     config_path = tmp_path / "fuzz.toml"
     config_path.write_text(
@@ -683,7 +937,7 @@ def test_calibration_uses_frozen_policy_for_a_verified_overload(
             'eligibility_policy = "independent-safe-preaccept-only"',
             f'eligibility_policy = "{policy}"',
         )
-        .replace("max_attempts = 2", "max_attempts = 3", 1)
+        .replace("max_attempts = 2", f"max_attempts = {2 if interrupted else 3}", 1)
     )
     original_run = runner.run
     failed = False
@@ -693,28 +947,7 @@ def test_calibration_uses_frozen_policy_for_a_verified_overload(
         if not failed:
             failed = True
             runner.calls.append(attempt)
-            raise RunnerError(
-                RunnerErrorCode.PROVIDER_OVERLOADED,
-                "Synthetic overload.",
-                provider_acceptance_state=ProviderAcceptanceState.UNKNOWN,
-                effective_policy_digest=attempt.safety_policy.digest,
-                model_requested=attempt.execution_plan.model_requested,
-                provider="synthetic-provider",
-                endpoint="https://provider.example.invalid",
-                behavior_output_observed=False,
-                native_output=NativeOutputReference(
-                    artifact_id="fixture-overload",
-                    sha256="a" * 64,
-                    media_type="application/json",
-                    size_bytes=100,
-                ),
-                accounting=RunAccounting(
-                    provider_calls_started=1,
-                    native_output_bytes=100,
-                    process_outcome="exited",
-                    cleanup_outcome="verified",
-                ),
-            )
+            raise provider_overload(attempt)
         return await original_run(attempt)
 
     monkeypatch.setattr(runner, "run", overload_once)
@@ -725,7 +958,16 @@ def test_calibration_uses_frozen_policy_for_a_verified_overload(
         app, [*args, "--profile", str(profile), "--acknowledge-model-execution"]
     )
     report = json.loads(result.stdout)
-    if policy == "safe-provider-overload":
+    if interrupted:
+        assert result.exit_code == ExitCode.CANCELLED
+        assert report["next_command"] is None
+        assert report["calibration"]["valid"] == 1
+        preview = _preview_resume(report, ExitCode.BUDGET)
+        assert preview["status"] == "incomplete"
+        assert preview["stop_reason"] == "attempt-limit"
+        assert preview["next_command"] is None
+        assert len(runner.calls) == 2
+    elif policy == "safe-provider-overload":
         assert report["status"] == "confirmed-change", report
         assert report["calibration"]["valid"] == 2
         assert report["calibration"]["runner_errors"] == 1
@@ -743,11 +985,20 @@ def test_calibration_uses_frozen_policy_for_a_verified_overload(
     ("matches", "reason"),
     [(0, "calibration-not-measurable"), (1, "calibration-inconclusive")],
 )
+@pytest.mark.parametrize("interrupt", [None, "record", "marker", "before", "after"])
 def test_completed_unmeasurable_calibration_reports_inconclusive_without_retry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, matches: int, reason: str
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    matches: int,
+    reason: str,
+    interrupt: str | None,
 ) -> None:
     args, runner, _ = mock_native(tmp_path, monkeypatch)
     runner.original_matching = matches
+    if interrupt:
+        from storage_support import interrupt_calibration
+
+        interrupt_calibration(monkeypatch, interrupt, 2)
     profile = tmp_path / "profile.json"
     detected = CliRunner().invoke(app, [*args, "--detect", "--profile", str(profile)])
     assert detected.exit_code == ExitCode.SUCCESS, detected.output
@@ -755,9 +1006,10 @@ def test_completed_unmeasurable_calibration_reports_inconclusive_without_retry(
         app, [*args, "--profile", str(profile), "--acknowledge-model-execution"]
     )
     report = json.loads(result.stdout)
-    assert result.exit_code == ExitCode.INCONCLUSIVE, report
-    assert report["status"] == "inconclusive"
+    assert result.exit_code == (ExitCode.CANCELLED if interrupt else ExitCode.INCONCLUSIVE), report
+    assert report["status"] == ("interrupted" if interrupt else "inconclusive")
     assert report["stop_reason"] == reason
+    assert report["provider_calls"] == 2
     assert report["calibration"]["matches"] == matches
     assert report["calibration"]["valid"] == 2
     assert report["calibration"]["runner_errors"] == 0
@@ -766,8 +1018,13 @@ def test_completed_unmeasurable_calibration_reports_inconclusive_without_retry(
     assert len(runner.calls) == 2
     assert all(attempt.phase == "calibration" for attempt in runner.calls)
     saved = json.loads((Path(report["result_path"]) / "summary.json").read_text())
-    assert saved["status"] == "inconclusive"
+    assert saved["status"] == report["status"]
     assert saved["stop_reason"] == reason
+    if interrupt is None:
+        preview = _preview_resume(report, ExitCode.INCONCLUSIVE)
+        assert preview["status"] == "inconclusive"
+        assert preview["stop_reason"] == reason
+        assert preview["next_command"] is None
     resumed = CliRunner().invoke(
         app,
         [
@@ -793,6 +1050,161 @@ def _detected_mock_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return [*args, "--profile", str(profile), "--acknowledge-model-execution"], runner
 
 
+def test_preview_refuses_unpublished_calibration_without_repairing_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from storage_support import interrupt_calibration, leave_hot_journal
+
+    args, runner = _detected_mock_command(tmp_path, monkeypatch)
+    runner.original_matching = 0
+    interrupt_calibration(monkeypatch, "exit", 2)
+    assert CliRunner().invoke(app, args).exit_code == 70
+    (run,) = (tmp_path / "case/.runs").iterdir()
+    before = protected_tree(tmp_path)
+    command = ["fuzz", str(run), "--resume", "--format", "json"]
+    preview = CliRunner().invoke(app, [*command, "--dry-run"])
+    assert preview.exit_code == ExitCode.UNSUPPORTED
+    report = json.loads(preview.stdout)
+    assert report["error_code"] == "unreconciled-calibration"
+    assert report["next_command"] is None
+    assert protected_tree(tmp_path) == before
+    leave_hot_journal(load_fuzz_session(run).observation_store)
+    before = protected_tree(tmp_path)
+    preview = CliRunner().invoke(app, [*command, "--dry-run"])
+    assert preview.exit_code == ExitCode.UNSUPPORTED
+    assert protected_tree(tmp_path) == before
+    resumed = CliRunner().invoke(app, [*command, "--acknowledge-model-execution"])
+    assert resumed.exit_code == ExitCode.INCONCLUSIVE
+    assert len(runner.calls) == 2
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "extra-calibration",
+        "terminal-calibration",
+        "empty-generation",
+        "interrupted-verification",
+        "changed-payload",
+        "generation-digest",
+    ],
+)
+def test_resume_refuses_inconsistent_campaign_before_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    args, runner = _detected_mock_command(tmp_path, monkeypatch)
+    if change == "terminal-calibration":
+        result = CliRunner().invoke(app, args)
+        assert result.exit_code == ExitCode.SUCCESS, result.output
+    else:
+        with monkeypatch.context() as interrupted:
+            interrupted.setattr(
+                fuzz_run, "_run_fuzz_campaign_owned", Mock(side_effect=KeyboardInterrupt)
+            )
+            result = CliRunner().invoke(app, args)
+        assert result.exit_code == ExitCode.CANCELLED, result.output
+    calls = len(runner.calls)
+    report = json.loads(result.stdout)
+    session = load_fuzz_session(Path(report["result_path"]))
+    store = ObservationStore(session.observation_store)
+    state = SampledRunStateFile.open(session.run_directory)
+    if change in {"extra-calibration", "terminal-calibration"}:
+        with state.acquire_lock(store):
+            last = state.snapshot(store, now=datetime.now(UTC)).calibration[-1]
+        store.record_attempt(
+            identity=last.identity,
+            candidate_digest=last.candidate_digest,
+            role=last.role,
+            arm=last.arm,
+            outcome=last.outcome,
+            attempt_evidence=last.attempt_evidence,
+        )
+    else:
+        saved = json.loads(state.path.read_text())
+        progress = saved["fuzz_progress"]
+        assert progress["generated"]
+        if change == "empty-generation":
+            progress.update(generated=[], terminal="no-candidate-found", stop_reason="no-candidate")
+        elif change == "interrupted-verification":
+            progress.update(
+                trials=[
+                    {"role": "discovery", "mutation": mutation, "plan": None}
+                    for mutation in progress["generated"]
+                ],
+                terminal="no-candidate-found",
+                stop_reason="no-candidate",
+            )
+        elif change == "changed-payload":
+            progress["stale_text"] = "different payload"
+        else:
+            progress["generation_input_digest"] = "0" * 64
+        state.path.write_text(json.dumps(saved))
+
+    if change == "interrupted-verification":
+        monkeypatch.setattr(
+            fuzz_run, "_run_fuzz_campaign_owned", Mock(side_effect=KeyboardInterrupt)
+        )
+    resumed = CliRunner().invoke(
+        app,
+        [
+            "fuzz",
+            report["result_path"],
+            "--resume",
+            "--acknowledge-model-execution",
+            "--format",
+            "json",
+        ],
+    )
+    assert resumed.exit_code == ExitCode.UNSUPPORTED, resumed.output
+    preview = _preview_resume(report, ExitCode.UNSUPPORTED)
+    if change == "interrupted-verification":
+        assert preview["error_code"] == "candidate-admission-unverified"
+    for output in (preview, json.loads(resumed.stdout)):
+        assert output["status"] == "refused"
+        assert output["next_command"] is None
+        assert output["result_path"] is None
+    assert len(runner.calls) == calls
+
+
+def test_preview_refuses_restored_calibration_with_missing_attempt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from storage_support import interrupt_calibration
+
+    args, runner = _detected_mock_command(tmp_path, monkeypatch)
+    interrupt_calibration(monkeypatch, "after", 2)
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == ExitCode.CANCELLED, result.output
+    report = json.loads(result.stdout)
+    session = load_fuzz_session(Path(report["result_path"]))
+    store = ObservationStore(session.observation_store)
+    state = SampledRunStateFile.open(session.run_directory)
+    with state.acquire_lock(store):
+        first, second = state.snapshot(store, now=datetime.now(UTC)).calibration
+    # Restore the same observation IDs with a gap in the attempt sequence.
+    store.path.unlink()
+    store.append_many((first, second.model_copy(update={"attempt": 3})))
+    preview = _preview_resume(report, ExitCode.UNSUPPORTED)
+    assert preview["next_command"] is None
+    assert len(runner.calls) == 2
+
+
+def test_failed_calibration_publication_retains_terminal_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from storage_support import interrupt_calibration
+
+    args, runner = _detected_mock_command(tmp_path, monkeypatch)
+    runner.original_matching = 0
+    interrupt_calibration(monkeypatch, "write-error", 2)
+    result = CliRunner().invoke(app, args)
+    report = json.loads(result.stdout)
+    assert result.exit_code == ExitCode.PROVIDER, report
+    assert report["stop_reason"] == "execution-refused"
+    assert report["provider_calls"] == len(runner.calls) == 2
+    assert report["next_command"] is None
+
+
 def test_profile_report_refuses_an_unbound_campaign_algorithm(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -802,7 +1214,9 @@ def test_profile_report_refuses_an_unbound_campaign_algorithm(
     data["identity"]["algorithm_digest"] = "f" * 64
     changed = FuzzProfile.model_validate(data)
     with pytest.raises(ValueError, match="bound campaign policy"):
-        fuzz_run.report_for_profile(changed, harness_started=False)
+        fuzz_run.report_for_profile(
+            changed, CaseWorkspace(changed.case_path).load(), harness_started=False
+        )
     assert runner.calls == []
 
 
@@ -954,7 +1368,23 @@ def test_saved_fuzz_profile_is_idempotent_and_cannot_be_replaced(
     assert runner.calls == []
 
 
-@pytest.mark.parametrize("tamper", ["session-identity", "unexpected-file"])
+def test_profile_refuses_linked_input_and_oversized_publication(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _detected_mock_command(tmp_path, monkeypatch)
+    path = tmp_path / "profile.json"
+    profile = load_fuzz_profile(path)
+    (tmp_path / "linked.json").hardlink_to(path)
+    with pytest.raises(FuzzSessionError, match="cannot load private fuzz profile"):
+        load_fuzz_profile(path)
+    monkeypatch.setattr("ithrl.cli.fuzz_session._MAX_BYTES", path.stat().st_size - 1)
+    destination = tmp_path / "oversized.json"
+    with pytest.raises(FuzzSessionError, match="exceeds its byte limit"):
+        save_fuzz_profile(destination, profile)
+    assert not destination.exists()
+
+
+@pytest.mark.parametrize("tamper", ["session-identity", "unexpected-file", "foreign-directory"])
 def test_detached_fuzz_receipt_refuses_semantic_tampering_without_touching_live_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tamper: str
 ) -> None:
@@ -976,6 +1406,8 @@ def test_detached_fuzz_receipt_refuses_semantic_tampering_without_touching_live_
             datetime.fromisoformat(document["started_at"]) + timedelta(seconds=1)
         ).isoformat()
         path.write_text(json.dumps(document))
+    elif tamper == "foreign-directory":
+        receipt = receipt.rename(tmp_path / receipt.name)
     else:
         (receipt / "unexpected.json").write_text("PRIVATE-CONTENT")
 
@@ -1139,6 +1571,10 @@ def test_interrupted_campaign_refuses_busy_resume_and_expired_block_without_disp
     monkeypatch.setattr("ithrl.fuzz.campaign.datetime", SimpleNamespace(now=now))
     monkeypatch.setattr("ithrl.cli.fuzz_run.datetime", SimpleNamespace(now=now))
     monkeypatch.setattr("ithrl.calibration.datetime", SimpleNamespace(now=now))
+    preview = _preview_resume(report, ExitCode.PROVIDER)
+    assert preview["status"] == "incomplete"
+    assert preview["stop_reason"] == "freshness-expired"
+    assert preview["next_command"] is None
     expired = CliRunner().invoke(app, resume)
     output = json.loads(expired.stdout)
     assert expired.exit_code == ExitCode.PROVIDER, expired.output
@@ -1338,7 +1774,9 @@ def test_fuzz_preparation_preserves_a_sampled_task_grader(
             "attempt_timeout_seconds = 1", "attempt_timeout_seconds = 10"
         )
     )
-    profile, prepared = prepare_fuzz_profile(workspace, config, None, detect=False)
+    profile, prepared = prepare_fuzz_profile(
+        workspace, workspace.load(), config, None, detect=False
+    )
     assert isinstance(prepared.experiment, SampledExperimentDefinition)
     assert prepared.experiment.grading == profile.execution_plan.grading == grading
     assert prepared.execution_plan.grading is not None
