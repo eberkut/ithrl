@@ -18,6 +18,7 @@ from ithrl.runner.copilot.protocol.contracts import (
     SUPPORTED_EVENTS,
     CopilotProtocolError,
 )
+from ithrl.runner.copilot.worker import is_primary_record
 
 
 def decode_events(output: bytes) -> list[dict[str, object]]:
@@ -64,7 +65,7 @@ def decode_line(line: bytes) -> dict[str, object]:
         raise CopilotProtocolError(
             "unsupported-event", "Copilot returned an unsupported event type"
         )
-    if event.get("agentId") is not None:
+    if not is_primary_record(event):
         raise CopilotProtocolError(
             "subagent-event", "Copilot returned a subagent event in the selected turn"
         )

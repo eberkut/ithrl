@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 
 from ithrl.runner.codex.isolation import CodexIsolationError
-from ithrl.runner.codex.isolation import _copy_private_program as copy_codex_program
+from ithrl.runner.codex.isolation import _files as codex_files
 from ithrl.runner.codex.isolation import program_digest as codex_program_digest
 from ithrl.runner.copilot.isolation import CopilotIsolationError
-from ithrl.runner.copilot.isolation import _copy_private_program as copy_copilot_program
+from ithrl.runner.copilot.isolation import _files as copilot_files
 from ithrl.runner.copilot.isolation import program_digest as copilot_program_digest
 
 READERS = (
@@ -124,8 +124,8 @@ def test_program_digest_refuses_source_races_and_preserves_error_causes(
 @pytest.mark.parametrize(
     ("copy_program", "error_type", "harness"),
     [
-        (copy_codex_program, CodexIsolationError, "Codex"),
-        (copy_copilot_program, CopilotIsolationError, "Copilot"),
+        (codex_files.copy_program, CodexIsolationError, "Codex"),
+        (copilot_files.copy_program, CopilotIsolationError, "Copilot"),
     ],
 )
 def test_worker_digest_mismatch_preserves_existing_destination(

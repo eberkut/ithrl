@@ -238,14 +238,18 @@ def _restored_call(call: object) -> tuple[str, dict[str, object]]:
     }
 
 
-def _require_primary_record(record: Mapping[str, object]) -> None:
+def is_primary_record(record: Mapping[str, object]) -> bool:
     # Older Copilot event logs carried subagent ownership inside the event data.
     data = record.get("data")
-    if record.get("agentId") is not None or (
+    return record.get("agentId") is None and not (
         isinstance(data, dict)
         and (data.get("agentId") is not None or data.get("parentToolCallId") is not None)
-    ):
-        raise WorkerError("Copilot restored subagent history is unsupported")
+    )
+
+
+def _require_primary_record(record: Mapping[str, object]) -> None:
+    if not is_primary_record(record):
+        raise WorkerError("Copilot subagent history is unsupported")
 
 
 def _passive_replay_event(kind: object, data: dict[str, object]) -> bool:
@@ -355,6 +359,7 @@ def _source_guidance(
     if "instruction.update" not in kinds:
         fresh = bool(prefix)
         for record in chain(prefix, stream):
+            _require_primary_record(record)
             if record["type"] == "instruction.update":
                 raise WorkerError("Copilot instruction update is not initial")
             if _has_captured_instructions(record):
@@ -581,11 +586,97 @@ def _verify_restored_guidance(body: dict[str, Any], restored: _RestoredInput) ->
             raise _InferenceInputError("Copilot restored inference input differs from its source")
 
 
+_INFERENCE_FIELDS = frozenset(
+    {
+        "model",
+        "input",
+        "messages",
+        "instructions",
+        "tools",
+        "tool_choice",
+        "parallel_tool_calls",
+        "reasoning",
+        "reasoning_effort",
+        "text",
+        "store",
+        "include",
+        "stream",
+        "stream_options",
+        "max_output_tokens",
+        "max_completion_tokens",
+        "max_tokens",
+        "temperature",
+        "top_p",
+        "response_format",
+        "stop",
+        "metadata",
+        "truncation",
+        "prompt_cache_key",
+        "service_tier",
+    }
+)
+
+
+def _verify_shell_tool(body: dict[str, Any], path: str) -> None:
+    """Prove the SDK offered bash as the only, optional, directly callable tool."""
+    invalid = "Copilot shell tool visibility is unverified"
+    if body.get("tool_choice", "auto") != "auto":
+        raise _InferenceInputError(invalid)
+    match body.get("tools"):
+        case [{"type": "function", "name": "bash"} as tool] if path.endswith("/responses"):
+            function = tool
+        case [{"type": "function", "function": {"name": "bash"} as function} as tool] if (
+            path.endswith("/chat/completions")
+        ):
+            if set(tool) != {"type", "function"}:
+                raise _InferenceInputError(invalid)
+        case _:
+            raise _InferenceInputError(invalid)
+    if (
+        set(function) - {"type", "name", "description", "parameters", "strict", "defer_loading"}
+        or function.get("defer_loading", False) is not False
+    ):
+        raise _InferenceInputError(invalid)
+    # Unknown constraints can make a declared command impossible to supply.
+    parameters = function.get("parameters")
+    if not isinstance(parameters, dict) or parameters.get("type") != "object":
+        raise _InferenceInputError(invalid)
+    properties = parameters.get("properties")
+    if not isinstance(properties, dict):
+        raise _InferenceInputError(invalid)
+    required = parameters.get("required", [])
+    if (
+        set(parameters)
+        - {
+            "type",
+            "properties",
+            "required",
+            "additionalProperties",
+            "description",
+            "title",
+            "$schema",
+        }
+        or not isinstance(parameters.get("additionalProperties", False), bool)
+        or not isinstance(required, list)
+    ):
+        raise _InferenceInputError(invalid)
+    for name in ("command", *required):
+        schema = properties.get(name) if isinstance(name, str) else None
+        if (
+            not isinstance(schema, dict)
+            or schema.get("type") != "string"
+            or set(schema) - {"type", "description", "title"}
+        ):
+            raise _InferenceInputError(invalid)
+
+
 def _managed_request(
     request: httpx.Request,
     context: _RequestContext,
     *,
     session_id: str,
+    model: str,
+    require_shell: bool = False,
     reasoning_effort: str | None = None,
     restored: _RestoredInput | None = None,
 ) -> bytes:
@@ -606,40 +697,66 @@ def _managed_request(
         or context.transport != "http"
     ):
         raise WorkerError("Copilot inference routing is outside the managed profile")
-    # Model and system guidance are verified through native session events.
     content = request.content
     if len(content) > MAX_NATIVE_SESSION_BYTES:
         raise _InferenceInputError("Copilot inference request exceeds its byte limit")
-    if reasoning_effort is not None or restored is not None:
-        invalid = (
-            "Copilot restored inference input is unverified"
-            if restored is not None
-            else "Copilot inference reasoning effort is unverified"
+    invalid = "Copilot final-response tool policy is unverified"
+    if require_shell:
+        invalid = "Copilot shell tool visibility is unverified"
+    elif restored is not None:
+        invalid = "Copilot restored inference input is unverified"
+    elif reasoning_effort is not None:
+        invalid = "Copilot inference reasoning effort is unverified"
+    try:
+        body = json.loads(
+            content,
+            object_pairs_hook=_object_without_duplicates,
+            parse_constant=_reject_constant,
         )
-        try:
-            body = json.loads(
-                content,
-                object_pairs_hook=_object_without_duplicates,
-                parse_constant=_reject_constant,
-            )
-        except (UnicodeError, ValueError, RecursionError):
-            raise _InferenceInputError(invalid) from None
-        if not isinstance(body, dict):
-            raise _InferenceInputError(invalid)
-        if restored is not None:
-            _verify_restored_guidance(body, restored)
-        if reasoning_effort is None:
-            return content
-        reasoning = body.get("reasoning")
-        if "reasoning" in body and "reasoning_effort" in body:
-            raise _InferenceInputError("Copilot inference reasoning effort is ambiguous")
-        actual_effort = (
-            reasoning.get("effort") if isinstance(reasoning, dict) else body.get("reasoning_effort")
+    except (UnicodeError, ValueError, RecursionError):
+        raise _InferenceInputError(invalid) from None
+    if not isinstance(body, dict):
+        raise _InferenceInputError(invalid)
+    # The native model event is required even when the SDK omits the model here.
+    if "model" in body and body["model"] != model:
+        raise _InferenceInputError("Copilot inference model differs from the selected profile")
+    # Reject unknown request envelopes before the SDK can enable hosted tools
+    # or inherit a remote session. Historical tool results remain input data.
+    if url.path.removeprefix("/v1") not in {"/responses", "/chat/completions"} or (
+        body.keys() - _INFERENCE_FIELDS
+    ):
+        raise _InferenceInputError(invalid)
+    # Responses can load tools through tool_search_output even with no top-level tools.
+    history = body.get("input", [])
+    if not isinstance(history, str) and (
+        not isinstance(history, list)
+        or any(
+            not isinstance(item, dict)
+            or "tools" in item
+            or item.get("type", "message")
+            not in ("message", "reasoning", "function_call", "function_call_output")
+            for item in history
         )
-        if actual_effort != reasoning_effort:
-            raise _InferenceInputError(
-                "Copilot inference reasoning effort differs from the selected profile"
-            )
+    ):
+        raise _InferenceInputError(invalid)
+    if require_shell:
+        _verify_shell_tool(body, url.path)
+    elif body.get("tools", []) != [] or body.get("tool_choice", "none") not in ("auto", "none"):
+        raise _InferenceInputError(invalid)
+    if restored is not None:
+        _verify_restored_guidance(body, restored)
+    if reasoning_effort is None:
+        return content
+    reasoning = body.get("reasoning")
+    if "reasoning" in body and "reasoning_effort" in body:
+        raise _InferenceInputError("Copilot inference reasoning effort is ambiguous")
+    actual_effort = (
+        reasoning.get("effort") if isinstance(reasoning, dict) else body.get("reasoning_effort")
+    )
+    if actual_effort != reasoning_effort:
+        raise _InferenceInputError(
+            "Copilot inference reasoning effort differs from the selected profile"
+        )
     return content
 
 
@@ -893,6 +1010,8 @@ async def _run_session(
                     request,
                     ctx,
                     session_id=settings["sessionId"],
+                    model=settings["model"],
+                    require_shell=settings["target"] == "shell-action",
                     reasoning_effort=settings.get("reasoningEffort"),
                     restored=restored,
                 )
@@ -1033,7 +1152,9 @@ async def _run_session(
             if not serializable:
                 return
         _emit(_project_native_event(document), ensure_ascii=ensure_ascii)
-        if kind not in _ALLOWED_EVENTS and not kind.startswith(("model.", "session.")):
+        if not is_primary_record(document) or (
+            kind not in _ALLOWED_EVENTS and not kind.startswith(("model.", "session."))
+        ):
             failed = True
             done.set()
             policy_proof.set()
@@ -1082,7 +1203,7 @@ async def _run_session(
                 failure_code = "managed-policy-unverified"
                 done.set()
             policy_proof.set()
-        if kind in {"user.message", "session.handoff"} or document.get("agentId") is not None:
+        if kind in {"user.message", "session.handoff"}:
             failed = True
             done.set()
         if kind == "assistant.message":

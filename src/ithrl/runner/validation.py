@@ -12,6 +12,7 @@ from ithrl.runner.contracts import (
     RunnerError,
     RunnerErrorCode,
     RunResult,
+    TokenUsage,
     ToolCall,
 )
 
@@ -37,6 +38,13 @@ def validate_runner_error(attempt: PreparedAttempt, error: RunnerError) -> Runne
     return _copy_runner_error(error, code=code, message=message)
 
 
+def _provider_call_limit(attempt: PreparedAttempt) -> int:
+    return min(
+        attempt.execution_plan.capability.provider_calls_per_attempt,
+        attempt.resource_limits.max_provider_calls,
+    )
+
+
 def _validate_result_identity(attempt: PreparedAttempt, result: RunResult) -> None:
     accounting = result.accounting
     if result.attempt_id != attempt.attempt_id:
@@ -52,7 +60,7 @@ def _validate_result_identity(attempt: PreparedAttempt, result: RunResult) -> No
             "failed": RunnerErrorCode.INTERNAL,
         }[result.termination_reason]
         raise RunnerError(code, f"runner terminated with {result.termination_reason}")
-    planned = attempt.execution_plan.capability.provider_calls_per_attempt
+    planned = _provider_call_limit(attempt)
     if accounting.provider_calls_started > planned:
         raise RunnerError(RunnerErrorCode.SAFETY, "runner exceeded its planned provider-call count")
     if planned > 0 and accounting.provider_calls_started == 0:
@@ -132,36 +140,10 @@ def _validate_result_provenance(attempt: PreparedAttempt, result: RunResult) -> 
 
 
 def _validate_result_limits(attempt: PreparedAttempt, result: RunResult) -> None:
-    _validate_accounting_limits(attempt, result.accounting)
-    _validate_usage_limits(attempt, result)
-
-
-def _validate_accounting_limits(attempt: PreparedAttempt, accounting: RunAccounting) -> None:
-    limits = attempt.resource_limits
-    if accounting.provider_calls_started > limits.max_provider_calls:
-        raise RunnerError(RunnerErrorCode.SAFETY, "runner exceeded the provider-call limit")
-    if accounting.elapsed_milliseconds > limits.max_wall_time_seconds * 1000:
-        raise RunnerError(RunnerErrorCode.TIMEOUT, "runner exceeded the wall-time limit")
-    if accounting.native_output_bytes > limits.max_native_output_bytes:
-        raise RunnerError(RunnerErrorCode.OUTPUT_LIMIT, "runner exceeded the native-output limit")
-    if accounting.disposable_state_bytes > limits.max_disposable_state_bytes:
-        raise RunnerError(
-            RunnerErrorCode.OUTPUT_LIMIT, "runner exceeded the disposable-state limit"
-        )
-    if accounting.disposable_state_entries > limits.max_disposable_state_entries:
-        raise RunnerError(
-            RunnerErrorCode.OUTPUT_LIMIT, "runner exceeded the disposable-state entry limit"
-        )
-
-
-def _validate_usage_limits(attempt: PreparedAttempt, result: RunResult) -> None:
-    limits = attempt.resource_limits
-    if (
-        result.usage is not None
-        and limits.max_input_tokens is not None
-        and result.usage.input_tokens > limits.max_input_tokens
-    ):
-        raise RunnerError(RunnerErrorCode.OUTPUT_LIMIT, "runner exceeded the input-token limit")
+    violation = _limit_violation(attempt, result.accounting, result.usage)
+    if violation is not None:
+        code, message = violation
+        raise RunnerError(code, message)
     if attempt.execution_plan.capability.reports_usage and result.usage is None:
         raise RunnerError(RunnerErrorCode.CONTRACT, "runner omitted required token usage")
 
@@ -215,7 +197,7 @@ def _error_evidence_violation(
         return None
     return (
         _error_accounting_violation(attempt, accounting)
-        or _error_limit_violation(attempt, error, accounting)
+        or _limit_violation(attempt, accounting, error.usage)
         or _native_output_violation(error.native_output, accounting.native_output_bytes)
     )
 
@@ -277,13 +259,8 @@ def _error_transport_violation(
         and accounting.provider_connections_started
     ):
         return RunnerErrorCode.SAFETY, "runner used forbidden provider transport"
-    if (
-        accounting.provider_calls_started
-        > attempt.execution_plan.capability.provider_calls_per_attempt
-    ):
+    if accounting.provider_calls_started > _provider_call_limit(attempt):
         return RunnerErrorCode.SAFETY, "runner exceeded its planned provider-call count"
-    if accounting.provider_calls_started > attempt.resource_limits.max_provider_calls:
-        return RunnerErrorCode.SAFETY, "runner exceeded the provider-call limit"
     return None
 
 
@@ -313,10 +290,10 @@ def _runtime_cleanup_violation(
     return None
 
 
-def _error_limit_violation(
+def _limit_violation(
     attempt: PreparedAttempt,
-    error: RunnerError,
     accounting: RunAccounting,
+    usage: TokenUsage | None,
 ) -> tuple[RunnerErrorCode, str] | None:
     limits = attempt.resource_limits
     if accounting.elapsed_milliseconds > limits.max_wall_time_seconds * 1000:
@@ -328,9 +305,9 @@ def _error_limit_violation(
     if accounting.disposable_state_entries > limits.max_disposable_state_entries:
         return RunnerErrorCode.OUTPUT_LIMIT, "runner exceeded the disposable-state entry limit"
     if (
-        error.usage is not None
+        usage is not None
         and limits.max_input_tokens is not None
-        and error.usage.input_tokens > limits.max_input_tokens
+        and usage.input_tokens > limits.max_input_tokens
     ):
         return RunnerErrorCode.OUTPUT_LIMIT, "runner exceeded the input-token limit"
     return None

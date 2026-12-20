@@ -35,7 +35,7 @@ _REAL_SDK_PROTOCOL_PROBE = capability._probe_sdk_protocol
 
 @pytest.fixture(autouse=True)
 def _stub_isolation_gate_for_structural_tests(monkeypatch: pytest.MonkeyPatch) -> None:
-    def already_verified(_runtime: CopilotRuntime, _root: Path) -> None:
+    def already_verified(_runtime: CopilotRuntime, _root: Path, *, managed: bool) -> None:
         return None
 
     monkeypatch.setattr(capability, "_probe_isolation_boundary", already_verified)
@@ -194,21 +194,25 @@ def test_version_probe_accepts_update_notice(tmp_path: Path) -> None:
     assert detected.profile.runtime_harness_version == "1.0.88"
 
 
+@pytest.mark.parametrize("managed", [False, True])
 def test_detection_invokes_isolation_gate(
     tmp_path: Path,
+    managed: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    observed: list[tuple[CopilotRuntime, Path]] = []
+    observed: list[tuple[CopilotRuntime, Path, bool]] = []
 
-    def record(runtime: CopilotRuntime, root: Path) -> None:
-        observed.append((runtime, root))
+    def record(runtime: CopilotRuntime, root: Path, *, managed: bool) -> None:
+        observed.append((runtime, root, managed))
 
     monkeypatch.setattr(capability, "_probe_isolation_boundary", record)
     runtime = _runtime(_fake_copilot(tmp_path))
 
-    detect_copilot_capability(runtime, _configuration(), target="final-response")
+    config = _managed_configuration(tmp_path) if managed else _configuration()
+    detect_copilot_capability(runtime, config, target="final-response")
 
     assert len(observed) == 1
+    assert observed[0][2] is managed
     assert observed[0][0] is runtime
     assert not observed[0][1].exists()
 
@@ -417,7 +421,10 @@ def _process_is_running(process_id: int) -> bool:
     return len(fields) > 2 and fields[2] not in {"Z", "X"}
 
 
-def test_real_isolation_probe_reads_host_view_and_cleans_owned_state(tmp_path: Path) -> None:
+@pytest.mark.parametrize("managed", [False, True])
+def test_real_isolation_probe_reads_host_view_and_cleans_owned_state(
+    tmp_path: Path, managed: bool
+) -> None:
     root = tmp_path / "probe-root"
     root.mkdir()
     try:
@@ -435,6 +442,7 @@ def test_real_isolation_probe_reads_host_view_and_cleans_owned_state(tmp_path: P
     _REAL_ISOLATION_PROBE(
         _runtime(Path("/bin/true"), bubblewrap=Path("/usr/bin/bwrap")),
         root,
+        managed=managed,
     )
 
     assert list(root.iterdir()) == []
@@ -453,6 +461,7 @@ def test_isolation_probe_refuses_ineffective_boundary_and_cleans_owned_state(
         _REAL_ISOLATION_PROBE(
             _runtime(Path("/bin/true"), bubblewrap=ineffective),
             root,
+            managed=False,
         )
 
     assert refused.value.code is CopilotCapabilityErrorCode.UNAVAILABLE
@@ -606,7 +615,9 @@ def test_capability_state_inspection_refuses_unavailable_state_without_exposing_
     assert str(missing) not in str(refused.value)
 
 
-@pytest.mark.parametrize("failure", ["setup", "verification", "verified-proof"])
+@pytest.mark.parametrize(
+    "failure", ["setup", "launch", "verification", "copied-config", "verified-proof"]
+)
 def test_isolation_probe_checks_proof_and_cleans_temporary_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
@@ -615,6 +626,7 @@ def test_isolation_probe_checks_proof_and_cleans_temporary_state(
     state.mkdir()
     host.mkdir()
     monkeypatch.setattr(capability, "_ISOLATION_HOST_PARENT", host)
+    descriptors: list[int] = []
     if failure == "setup":
         monkeypatch.setattr(
             capability,
@@ -629,8 +641,16 @@ def test_isolation_probe_checks_proof_and_cleans_temporary_state(
             # Exercise orchestration; the real boundary has its own process test.
             assert "--unshare-net" in argv
             assert cwd.is_relative_to(state)
+            descriptor = int(argv[argv.index("--ro-bind-data") + 1])
+            assert _kwargs["inherited_fds"] == (descriptor,)
+            descriptors.append(descriptor)
+            assert os.read(descriptor, 1024) == capability._ISOLATION_CONFIG_MARKER
+            if failure == "launch":
+                raise OSError("private-setup-detail")
+            if failure == "copied-config":
+                (cwd.parent / "copilot-home/config.json").write_bytes(b"unexpected copy")
             (cwd / "isolation-probe.txt").write_bytes(
-                capability._ISOLATION_RESULT if failure == "verified-proof" else b"invalid-proof"
+                b"invalid-proof" if failure == "verification" else capability._ISOLATION_RESULT
             )
             return capability._CommandResult(
                 stdout=b"private-proof-output", stderr=b"private-setup-detail"
@@ -638,16 +658,19 @@ def test_isolation_probe_checks_proof_and_cleans_temporary_state(
 
         monkeypatch.setattr(capability, "_run_probe", recorded_proof)
     if failure == "verified-proof":
-        _REAL_ISOLATION_PROBE(_runtime(_fake_copilot(tmp_path)), state)
+        _REAL_ISOLATION_PROBE(_runtime(_fake_copilot(tmp_path)), state, managed=True)
     else:
         with pytest.raises(CopilotCapabilityError) as refused:
-            _REAL_ISOLATION_PROBE(_runtime(_fake_copilot(tmp_path)), state)
+            _REAL_ISOLATION_PROBE(_runtime(_fake_copilot(tmp_path)), state, managed=True)
         assert refused.value.code is CopilotCapabilityErrorCode.UNAVAILABLE
         assert refused.value.probe_stage == "isolation"
         assert "private-setup-detail" not in str(refused.value)
         if failure == "verification":
             assert refused.value.stdout == b"private-proof-output"
             assert refused.value.stderr == b"private-setup-detail"
+    for descriptor in descriptors:
+        with pytest.raises(OSError, match="Bad file descriptor"):
+            os.fstat(descriptor)
     assert not tuple(state.iterdir())
     assert not tuple(host.iterdir())
 

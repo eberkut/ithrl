@@ -125,9 +125,9 @@ adapter reads event schema `1`. Both adapters preserve unknown records without i
 Check [supported inputs](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs) for
 qualified workflows. Local operation, permission, isolation and action-denial checks plus
 calibration determine whether a run can proceed; passing them does not extend public support.
-Versions are recorded, not allowlisted. After changing the harness or its configuration, repeat the
-workflow's capability checks and create a new receipt or profile. Changed identities invalidate
-pinned plans and incompatible saved runs.
+Versions are recorded, not allowlisted. After changing ithrl, the harness or its configuration,
+repeat the workflow's capability checks and create a new receipt or profile. Changed identities
+invalidate pinned plans and incompatible saved runs.
 
 The [measurements](measurements.md), [bundle comparisons](research/comparative-debugging.md) and
 [tool output comparisons](research/tool-output-interventions.md) record tested profiles, outcomes
@@ -165,10 +165,11 @@ instruction and resolved settings.
 Copilot restores the selected session prefix through its installed CLI and SDK. Eligible prior-user
 appends and paragraph removals require final-response targets. Reconstruction also implements
 whole-record removal and comparison's
-[source-bound tool output text spans](architecture.md#source-bound-tool-output-text). The
-shell-action profile keeps the native `bash` request visible while denying execution. Compatibility
-checks apply to the CLI, SDK and effective policy together; a working SDK import alone does not
-establish a usable native profile.
+[source-bound tool output text spans](architecture.md#source-bound-tool-output-text).
+Before forwarding, the runner checks that live policy and model evidence belongs to the primary
+agent and that the request offers no tools for a final response or only `bash` for a shell action.
+Shell execution stays denied. An SDK that sends an opaque body or unsupported request fields can
+fail this check even after successful preparation.
 
 A session with captured instructions can fail replay even if extraction succeeded. For the
 supported `sandbox-guidance` history, the runner verifies the system message, guidance, task and

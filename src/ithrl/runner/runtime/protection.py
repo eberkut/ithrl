@@ -11,6 +11,8 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Literal, Protocol, cast, overload
 
+from ithrl.path_safety import validate_directory_chain
+
 _CHUNK_SIZE = 64 * 1024
 _MAX_LABEL_LENGTH = 128
 
@@ -49,6 +51,22 @@ class ProtectedPath:
 
     label: str
     path: Path = field(repr=False)
+
+
+def validate_runner_storage(state: Path, output: Path, protected: Iterable[ProtectedPath]) -> None:
+    """Check the supplied chain before resolving aliases for overlap comparison."""
+    validate_directory_chain(state)
+    roots = (state.resolve(strict=False), output.resolve(strict=False))
+
+    def overlap(left: Path, right: Path) -> bool:
+        return left.is_relative_to(right) or right.is_relative_to(left)
+
+    if overlap(*roots) or any(
+        overlap(owned, path)
+        for path in (entry.path.resolve(strict=False) for entry in protected)
+        for owned in roots
+    ):
+        raise ValueError("runner storage overlaps protected state")
 
 
 @dataclass(frozen=True, slots=True)

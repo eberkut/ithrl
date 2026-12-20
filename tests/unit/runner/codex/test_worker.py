@@ -3,14 +3,16 @@ from __future__ import annotations
 import io
 import json
 import os
+import runpy
 import stat
 import subprocess
+import sys
 import tomllib
 from dataclasses import replace
 from pathlib import Path
 from types import TracebackType
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -155,7 +157,9 @@ def test_consumed_request_validation_does_not_disclose_content(
     assert not path.exists()
 
 
-@pytest.mark.parametrize("invalid", ["provider", "missing-url", "duplicate-url", "toml", "size"])
+@pytest.mark.parametrize(
+    "invalid", ["provider", "missing-url", "duplicate-url", "misplaced-url", "toml", "size"]
+)
 def test_relay_configuration_refusal_preserves_the_original(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, invalid: str
 ) -> None:
@@ -170,6 +174,8 @@ def test_relay_configuration_refusal_preserves_the_original(
         text = text.replace('base_url = "https://fixture.invalid/v1"\n', "")
     elif invalid == "duplicate-url":
         text = 'base_url = "https://other.invalid"\n' + text
+    elif invalid == "misplaced-url":
+        text = text.replace("base_url =", "[other]\nbase_url =")
     elif invalid == "toml":
         text = "private invalid configuration"
     path.write_text(text)
@@ -321,6 +327,7 @@ def test_worker_attaches_only_relay_counts_and_publishes_after_cleanup(
 
     assert outcome.provider_calls_started == outcome.provider_calls_completed == 3
     assert created[0].closed
+    created[0].event("rejected")  # Late relay callbacks cannot amend the summary.
     assert created[0].arguments["endpoint"] == request["transport"]["endpoint"]
     assert request == _request()
     assert parse_transcript(audit.getvalue().encode()) == outcome
@@ -622,3 +629,27 @@ def test_inner_shutdown_timeout_preserves_receipts_for_outer_cleanup(
     assert process.stdin.closed
     assert process.stdout.closed
     assert not process.stderr.closed
+
+
+def test_standalone_worker_reports_missing_request_without_exposing_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    script = Path(worker.__file__)
+    monkeypatch.syspath_prepend(str(script.parent))
+    monkeypatch.setattr(sys, "argv", [str(script), str(tmp_path / "private-request")])
+    with patch.dict(sys.modules), pytest.raises(SystemExit) as stopped:
+        runpy.run_path(str(script), run_name="__main__")
+    assert stopped.value.code == 70
+    assert capsys.readouterr().err == "Codex worker request is unavailable\n"
+
+
+def test_worker_rejects_missing_pipes_and_tolerates_broken_stderr() -> None:
+    with pytest.raises(worker.WorkerError, match="pipes are unavailable"):
+        worker._pipe(None)
+    stream = Mock()
+    stream.read.side_effect = [b"private stderr", OSError()]
+    stream.close.side_effect = OSError()
+    worker._discard_stderr(stream)
+    worker._close(stream)
+    assert stream.read.call_count == 2
+    stream.close.assert_called_once()

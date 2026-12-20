@@ -8,11 +8,14 @@ from pathlib import Path
 import pytest
 
 from ithrl.runner.codex.isolation import CodexIsolationError
-from ithrl.runner.codex.isolation import _read_executable as read_codex
+from ithrl.runner.codex.isolation import _files as codex_files
 from ithrl.runner.copilot.isolation import CopilotIsolationError
-from ithrl.runner.copilot.isolation import _read_executable as read_copilot
+from ithrl.runner.copilot.isolation import _files as copilot_files
 
-READERS = ((read_codex, CodexIsolationError), (read_copilot, CopilotIsolationError))
+READERS = (
+    (codex_files.read_executable, CodexIsolationError),
+    (copilot_files.read_executable, CopilotIsolationError),
+)
 
 
 @pytest.mark.parametrize(("reader", "error_type"), READERS)

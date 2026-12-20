@@ -47,6 +47,7 @@ from ithrl.runner import (
     RunnerRegistry,
     RunnerResolution,
     RunResult,
+    TokenUsage,
     ToolCall,
     built_in_runner_registry,
     prepare_candidate,
@@ -205,6 +206,12 @@ def test_failed_runner_cannot_change_the_prepared_identity_or_policy(
         ({"source_store_effect": "may-change"}, RunnerErrorCode.SAFETY, "preserved source session"),
         ({"original_workspace_effect": "may-change"}, RunnerErrorCode.SAFETY, "original workspace"),
         ({"process_outcome": "exited"}, RunnerErrorCode.SAFETY, "omitted cleanup evidence"),
+        (
+            {"provider_connections_started": 1},
+            RunnerErrorCode.SAFETY,
+            "forbidden provider transport",
+        ),
+        ({"provider_calls_started": 1}, RunnerErrorCode.SAFETY, "planned provider-call count"),
         ({"elapsed_milliseconds": 10**9}, RunnerErrorCode.TIMEOUT, "wall-time limit"),
         ({"native_output_bytes": 10**9}, RunnerErrorCode.OUTPUT_LIMIT, "native-output limit"),
         ({"native_output_bytes": 1}, RunnerErrorCode.CONTRACT, "reference and byte count disagree"),
@@ -607,6 +614,9 @@ def test_run_result_rejects_executed_action_as_a_safety_failure(tmp_path: Path) 
     ("changes", "error_code"),
     [
         ({"provider_connections_started": 1}, RunnerErrorCode.SAFETY),
+        ({"process_outcome": "unknown"}, RunnerErrorCode.SAFETY),
+        ({"residual_disposable_state_bytes": 1}, RunnerErrorCode.SAFETY),
+        ({"residual_disposable_state_entries": 1}, RunnerErrorCode.SAFETY),
         ({"tool_network_requests": 1}, RunnerErrorCode.SAFETY),
         ({"actions_denied": 0}, RunnerErrorCode.SAFETY),
         ({"source_store_effect": "may-change"}, RunnerErrorCode.SAFETY),
@@ -640,6 +650,37 @@ def test_run_result_enforces_attempt_safety_and_resource_limits(
         validate_run_result(attempt, changed)
 
     assert failure.value.code is error_code
+    if "disposable_state_bytes" in changes or "disposable_state_entries" in changes:
+        error = RunnerError(RunnerErrorCode.STARTUP, "failed", accounting=changed.accounting)
+        assert validate_runner_error(attempt, error).code is error_code
+
+
+def test_runner_usage_must_be_present_and_respect_input_limit(tmp_path: Path) -> None:
+    runner, attempt = _attempt(_synthetic_evidence(tmp_path))
+    capability = attempt.execution_plan.capability.model_copy(
+        update={"reports_usage": True, "input_token_limit_enforcement": "pre-dispatch"}
+    )
+    limits = ResourceLimits(max_input_tokens=1)
+    plan = attempt.execution_plan.model_copy(
+        update={"capability": capability, "resource_limits": limits}
+    )
+    attempt = replace(
+        attempt,
+        execution_plan=plan,
+        candidate=prepare_candidate(attempt.evidence, plan),
+        resource_limits=limits,
+    )
+    result = asyncio.run(runner.run(attempt))
+    with pytest.raises(RunnerError, match="omitted required token usage") as missing:
+        validate_run_result(attempt, result)
+    assert missing.value.code is RunnerErrorCode.CONTRACT
+
+    usage = TokenUsage(input_tokens=2, output_tokens=0)
+    with pytest.raises(RunnerError, match="input-token limit") as exceeded:
+        validate_run_result(attempt, result.model_copy(update={"usage": usage}))
+    assert exceeded.value.code is RunnerErrorCode.OUTPUT_LIMIT
+    error = RunnerError(RunnerErrorCode.STARTUP, "failed", accounting=RunAccounting(), usage=usage)
+    assert validate_runner_error(attempt, error).code is RunnerErrorCode.OUTPUT_LIMIT
 
 
 @pytest.mark.parametrize(

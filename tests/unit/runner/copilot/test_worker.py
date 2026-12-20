@@ -210,7 +210,13 @@ def test_private_request_refuses_invalid_reasoning_effort(tmp_path: Path, effort
 def test_physical_request_verifies_selected_reasoning_effort(body: dict[str, object]) -> None:
     request = httpx.Request("POST", "https://api.githubcopilot.com/responses", json=body)
     assert (
-        worker._managed_request(request, _context(), session_id="session-1", reasoning_effort="low")
+        worker._managed_request(
+            request,
+            _context(),
+            session_id="session-1",
+            model="fixture-model",
+            reasoning_effort="low",
+        )
         == request.content
     )
 
@@ -228,7 +234,13 @@ def test_physical_request_verifies_selected_reasoning_effort(body: dict[str, obj
 def test_physical_request_refuses_unverified_reasoning_effort(body: bytes) -> None:
     request = httpx.Request("POST", "https://api.githubcopilot.com/responses", content=body)
     with pytest.raises(worker.WorkerError, match="reasoning effort"):
-        worker._managed_request(request, _context(), session_id="session-1", reasoning_effort="low")
+        worker._managed_request(
+            request,
+            _context(),
+            session_id="session-1",
+            model="fixture-model",
+            reasoning_effort="low",
+        )
 
 
 @pytest.mark.parametrize(
@@ -525,9 +537,31 @@ def _assert_installed_sdk_resume_options(tmp_path: Path, target: str) -> None:
     assert payload["continuePendingWork"] is payload["allowTranscriptRecovery"] is False
 
 
-def _outgoing(*, url: str = "https://api.githubcopilot.com/responses") -> httpx.Request:
-    # Managed provider encoding belongs to the SDK, including non-JSON bodies.
-    return httpx.Request("POST", url, content=b"opaque SDK provider encoding")
+# Sanitized CLI 1.0.127 / SDK 2.0.9 shapes intercepted offline with an OpenAI-compatible
+# fixture provider. Only the body is replayed against the managed route.
+_BASH = {
+    "name": "bash",
+    "description": "Fixture shell",
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "command": {"type": "string", "description": "Command"},
+            "description": {"type": "string", "description": "Summary"},
+            "shellId": {"type": "string", "description": "Shell"},
+            "mode": {"type": "string", "enum": ["sync", "async"], "description": "Mode"},
+            "detach": {"type": "boolean", "description": "Detach"},
+            "initial_wait": {"type": "number", "description": "Wait"},
+        },
+        "required": ["command", "description"],
+    },
+}
+_SHELL_BODY = {"tools": [{"type": "function", **_BASH, "strict": False}]}
+
+
+def _outgoing(
+    *, url: str = "https://api.githubcopilot.com/responses", shell: bool = False
+) -> httpx.Request:
+    return httpx.Request("POST", url, json=_SHELL_BODY if shell else {"tools": []})
 
 
 def _context(**changes: object) -> SimpleNamespace:
@@ -617,12 +651,136 @@ def _validate(
         outgoing,
         _context() if context is None else context,
         session_id="session-1",
+        model="fixture-model",
     )
 
 
-def test_managed_route_preserves_opaque_sdk_encoding() -> None:
-    outgoing = _outgoing()
+@pytest.mark.parametrize(
+    ("path", "body"),
+    [
+        ("responses", {"input": "fixture"}),
+        ("v1/responses", {"tools": [], "tool_choice": "auto"}),
+        ("chat/completions", {"tools": [], "tool_choice": "none"}),
+    ],
+)
+def test_final_response_preserves_tool_free_requests(path: str, body: dict[str, Any]) -> None:
+    outgoing = httpx.Request("POST", f"https://api.githubcopilot.com/{path}", json=body)
     assert _validate(outgoing) == outgoing.content
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"opaque",
+        b'{"tools":[{"type":"web_search"}],"tools":[]}',
+        b'{"tools":[{"type":"mcp"}]}',
+        b'{"tools":null}',
+        b'{"tool_choice":"required"}',
+        b'{"functions":[]}',
+        b'{"function_call":"auto"}',
+        b'{"web_search_options":{}}',
+        b'{"previous_response_id":"other"}',
+        b'{"input":{"type":"message"}}',
+        b'{"input":[{"type":"future_tool_loader"}]}',
+    ],
+)
+def test_final_response_requires_verifiable_tool_absence(content: bytes) -> None:
+    outgoing = httpx.Request("POST", "https://api.githubcopilot.com/responses", content=content)
+    with pytest.raises(worker._InferenceInputError):
+        _validate(outgoing)
+
+
+@pytest.mark.parametrize("shell", [False, True], ids=["final-response", "shell-action"])
+@pytest.mark.parametrize("path", ["responses", "chat/completions"])
+def test_cli_request_preserves_verified_inference_bytes(path: str, shell: bool) -> None:
+    body: dict[str, Any] = {"model": "fixture-model"}
+    if path == "responses":
+        body.update(
+            instructions="Fixture guidance",
+            input=[
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "Fixture task"}],
+                }
+            ],
+            tools=[],
+            reasoning={"effort": "medium", "summary": "auto"},
+            text={"verbosity": "low"},
+            prompt_cache_key="fixture",
+            store=False,
+            include=["reasoning.encrypted_content"],
+        )
+        if shell:
+            body.update(_SHELL_BODY, parallel_tool_calls=True)
+    else:
+        body.update(
+            messages=[
+                {"role": "system", "content": "Fixture guidance"},
+                {"role": "user", "content": "Fixture task"},
+            ],
+            reasoning_effort="medium",
+            temperature=1,
+        )
+        if shell:
+            body["tools"] = [{"type": "function", "function": _BASH}]
+    request = httpx.Request("POST", f"https://api.githubcopilot.com/v1/{path}", json=body)
+    assert (
+        worker._managed_request(
+            request,
+            _context(),
+            session_id="session-1",
+            model="fixture-model",
+            require_shell=shell,
+            reasoning_effort="medium",
+        )
+        == request.content
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"opaque",
+        b'{"tools":[],"tools":[]}',
+        {},
+        {"tools": []},
+        {"tools": [*_SHELL_BODY["tools"], {"type": "web_search"}]},
+        {"tools": [{"type": "function", **_BASH, "defer_loading": True}]},
+        {"tools": [{"type": "function", **_BASH, "name": "shell"}]},
+        {"tools": [{"type": "function", "name": "bash"}]},
+        {"tools": [{"type": "function", "function": _BASH}]},
+        {**_SHELL_BODY, "tool_choice": "none"},
+        {**_SHELL_BODY, "functions": []},
+    ],
+)
+def test_shell_request_requires_only_callable_bash(body: object) -> None:
+    content = body if isinstance(body, bytes) else json.dumps(body).encode()
+    request = httpx.Request("POST", "https://api.githubcopilot.com/responses", content=content)
+    with pytest.raises(worker._InferenceInputError, match="visibility"):
+        worker._managed_request(
+            request, _context(), session_id="session-1", model="fixture-model", require_shell=True
+        )
+
+
+@pytest.mark.parametrize(
+    "constraint",
+    [
+        {"maxProperties": 0},
+        {
+            "properties": {"command": {"type": "string"}, "other": {"not": {}}},
+            "required": ["command", "other"],
+        },
+        {"required": ["absent"], "additionalProperties": False},
+        {"properties": {"command": {"type": "string", "maxLength": 0}}},
+        {"properties": {"command": {"type": "string", "enum": []}}},
+    ],
+)
+def test_shell_tool_refuses_unverified_command_constraints(constraint: dict[str, Any]) -> None:
+    parameters = {"type": "object", "properties": {"command": {"type": "string"}}, **constraint}
+    body = {"tools": [{"type": "function", "name": "bash", "parameters": parameters}]}
+    with pytest.raises(worker._InferenceInputError, match="visibility"):
+        worker._verify_shell_tool(body, "/responses")
 
 
 @pytest.mark.parametrize(
@@ -885,10 +1043,18 @@ def test_catalogue_recovery_is_bounded_and_never_replays_inference(
         ("global-invocation", 0, 0, "native-context-unverified"),
         ("unknown-get", 0, 0, "native-context-unverified"),
         ("missing-model", 1, 0, "native-context-unverified"),
+        ("conflicting-model", 1, 0, "inference-request-refused"),
         ("wrong-system", 1, 0, "native-context-unverified"),
         ("after-inference", 1, 1, "session-metadata-failed"),
         ("global-after-inference", 1, 1, "session-metadata-failed"),
         ("second-inference", 1, 1, "inference-request-refused"),
+        ("opaque", 1, 0, "inference-request-refused"),
+        ("hosted-tool", 1, 0, "inference-request-refused"),
+        ("tool-search", 1, 0, "inference-request-refused"),
+        ("tool-search-shell", 1, 0, "inference-request-refused"),
+        ("subagent-policy", 0, 0, "managed-policy-unverified"),
+        ("parentToolCallId", 1, 0, "native-context-unverified"),
+        ("agentId", 1, 0, "native-context-unverified"),
     ],
 )
 def test_metadata_precedes_context_proof_with_independent_bounded_accounting(
@@ -901,6 +1067,8 @@ def test_metadata_precedes_context_proof_with_independent_bounded_accounting(
     reason: str | None,
 ) -> None:
     request = _request(tmp_path)
+    if scenario == "tool-search-shell":
+        request["target"] = "shell-action"
     native = Path(request["nativeSession"])
     native.write_bytes(b'{"type":"session.start"}\n')
     native.chmod(0o600)
@@ -934,7 +1102,10 @@ def test_metadata_precedes_context_proof_with_independent_bounded_accounting(
             pending = asyncio.create_task(handler.send_request(metadata, context))
             await asyncio.sleep(0)
             assert recorded["metadata"] == recorded["inference"] == 0
-            emit(_permission_event(not scenario.endswith("policy-refused")))
+            policy = _permission_event(not scenario.endswith("policy-refused"))
+            if scenario == "subagent-policy":
+                policy["agentId"] = "other"
+            emit(policy)
             await pending
             if scenario in {"two", "three", "fourth"}:
                 await handler.send_request(metadata, context)
@@ -956,8 +1127,32 @@ def test_metadata_precedes_context_proof_with_independent_bounded_accounting(
                 }
             )
             if scenario != "missing-model":
-                emit({"type": "model.call_start", "data": {"model": request["model"]}})
-            inference = asyncio.create_task(handler.send_request(_outgoing(), _context()))
+                data = {"model": request["model"]}
+                if scenario in {"agentId", "parentToolCallId"}:
+                    data[scenario] = "other"
+                emit({"type": "model.call_start", "data": data})
+            outgoing = _outgoing()
+            if scenario == "opaque":
+                outgoing = httpx.Request("POST", outgoing.url, content=b"opaque")
+            elif scenario == "conflicting-model":
+                outgoing = httpx.Request("POST", outgoing.url, json={"model": "other"})
+            elif scenario == "hosted-tool":
+                outgoing = httpx.Request(
+                    "POST", outgoing.url, json={"tools": [{"type": "web_search"}]}
+                )
+            elif scenario in {"tool-search", "tool-search-shell"}:
+                body: dict[str, Any] = dict(_SHELL_BODY) if scenario == "tool-search-shell" else {}
+                body["input"] = [
+                    {
+                        "type": "tool_search_output",
+                        "execution": "client",
+                        "call_id": "fixture",
+                        "status": "completed",
+                        "tools": [{"type": "function", "name": "lookup"}],
+                    }
+                ]
+                outgoing = httpx.Request("POST", outgoing.url, json=body)
+            inference = asyncio.create_task(handler.send_request(outgoing, _context()))
             await asyncio.sleep(0)
             if scenario in {"missing-model", "wrong-system"}:
                 assert recorded["inference"] == 0
@@ -1244,7 +1439,7 @@ def test_sdk_worker_empty_batch_adds_no_messages_and_emits_native_events(
 
         async def send_messages(self, message: SimpleNamespace) -> SimpleNamespace:
             recorded["messages"] = message.messages
-            outgoing = _outgoing()
+            outgoing = _outgoing(shell=shell_event)
             dispatch = (
                 asyncio.create_task(
                     recorded["client"]["models"]["request_handler"].send_request(
@@ -1611,7 +1806,8 @@ def _replay_body() -> dict[str, Any]:
 
 
 @pytest.mark.parametrize(
-    "change", ["omitted", "duplicate", "late", "system", "task", "role", "extra", "override"]
+    "change",
+    ["omitted", "duplicate", "late", "system", "task", "role", "extra", "override", "tools"],
 )
 def test_restored_post_rejects_changed_delivery(change: str) -> None:
     body = _replay_body()
@@ -1630,6 +1826,8 @@ def test_restored_post_rejects_changed_delivery(change: str) -> None:
         messages[1]["role"] = "system"
     elif change == "extra":
         messages[1]["content"].append(messages[1]["content"][0])
+    elif change == "tools":
+        body["tools"] = [{"type": "web_search"}]
     elif change == "override":
         body["instructions"] = "Another instruction."
     outgoing = httpx.Request("POST", "https://api.githubcopilot.com/responses", json=body)
@@ -1638,6 +1836,7 @@ def test_restored_post_rejects_changed_delivery(change: str) -> None:
             outgoing,
             _context(),
             session_id="session-1",
+            model="fixture-model",
             restored=worker._RestoredInput(
                 (_REPLAY_SYSTEM, _REPLAY_GUIDANCE, _REPLAY_TASK),
                 _replay_body()["input"][3:],
@@ -1654,7 +1853,12 @@ def test_restored_request_verifies_nested_reasoning_effort() -> None:
     )
     assert (
         worker._managed_request(
-            request, _context(), session_id="session-1", reasoning_effort="low", restored=restored
+            request,
+            _context(),
+            session_id="session-1",
+            model="fixture-model",
+            reasoning_effort="low",
+            restored=restored,
         )
         == request.content
     )
@@ -1708,6 +1912,7 @@ def test_restored_arguments_preserve_model_visible_number_spelling() -> None:
         "late",
         "after-forward",
         "after-denial",
+        "hidden-shell",
         "authority",
         "ephemeral",
         "encoding",
@@ -1723,9 +1928,9 @@ def test_initial_runtime_guidance_is_checked_by_worker_and_host_parser(
 ) -> None:
     request = _request(tmp_path)
     replay = change.startswith("replay")
-    bad_delivery = replay and change not in ("replay", "replay-fresh")
+    bad_delivery = change == "hidden-shell" or (replay and change not in ("replay", "replay-fresh"))
     request["systemMessage"] = _REPLAY_SYSTEM if replay or change == "captured" else None
-    if change == "after-denial":
+    if change in ("after-denial", "hidden-shell"):
         request["target"] = "shell-action"
     instruction = {
         "type": "instruction.update",
@@ -1750,7 +1955,7 @@ def test_initial_runtime_guidance_is_checked_by_worker_and_host_parser(
         instruction["data"]["content"] = object()  # ty: ignore[invalid-assignment]
     native = Path(request["nativeSession"])
     native.write_bytes(b'{"type":"session.start"}\n')
-    outgoing = _outgoing()
+    outgoing = _outgoing(shell=change == "after-denial")
     if change == "malformed-source":
         native.write_bytes(b'{"type":"session.start","type":"session.start"}\n')
     if change == "developer":

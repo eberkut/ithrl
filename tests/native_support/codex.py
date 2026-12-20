@@ -158,7 +158,7 @@ emit("summary", {
     "final_text": None if overloaded or limited or action else final_text,
     "model_returned": "private-model-" * 30 if mode == "action-long-metadata" else "rerouted-model" if mode == "model-rerouted" else request["model"],
     "service_tier": "default",
-    "usage": None if overloaded else {"input_tokens": 101, "output_tokens": 7, "cached_input_tokens": 50},
+    "usage": None if overloaded or mode == "missing-usage" else {"input_tokens": 101, "output_tokens": 7, "cached_input_tokens": 50},
     "provider_acceptance": "unknown" if overloaded or limited else "accepted",
     "provider_calls_started": request_count,
     "provider_calls_completed": request_count,
@@ -166,6 +166,8 @@ emit("summary", {
     "actions_denied": int(action),
     "behavior_output_observed": not overloaded or mode == "overload-after-output",
 })
+if mode == "failed-after-summary":
+    raise SystemExit(1)
 """
 
 

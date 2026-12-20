@@ -89,6 +89,13 @@ def test_prepares_private_worker_state_and_minimal_environment(tmp_path: Path) -
     assert "private-token" not in " ".join(spec.argv)
     assert "do not expose" not in " ".join(spec.argv)
     assert "--tmpfs" in spec.argv
+    assert spec.argv.count("--remount-ro") == 5
+    assert spec.environment["TMPDIR"] == f"{isolation.SANDBOX_ROOT}/tmp"  # noqa: S108
+    before = state.measure()
+    (state.root / "tmp" / "scratch").write_bytes(b"fixture")
+    after = state.measure()
+    assert after.bytes == before.bytes + 7
+    assert after.entries == before.entries + 1
     assert "/home" in spec.argv
     assert "/tmp/ithrl-state/runner/codex" in spec.argv  # noqa: S108
     assert spec.argv[-2:] == (
@@ -226,7 +233,7 @@ def test_preparation_failures_close_authentication_and_keep_errors_content_safe(
 
 
 @pytest.mark.skipif(not hasattr(os, "memfd_create"), reason="requires Linux memfd")
-@pytest.mark.parametrize("failure", ["write-error", "short-write", "create-error"])
+@pytest.mark.parametrize("failure", ["write-error", "short-write", "create-error", "interrupted"])
 def test_authentication_write_failure_closes_the_memory_file(
     monkeypatch: pytest.MonkeyPatch,
     failure: str,
@@ -242,12 +249,18 @@ def test_authentication_write_failure_closes_the_memory_file(
     monkeypatch.setattr(os, "memfd_create", remember)
     if failure == "create-error":
         monkeypatch.setattr(os, "memfd_create", Mock(side_effect=OSError("private-create-detail")))
+    elif failure == "interrupted":
+        monkeypatch.setattr(os, "write", Mock(side_effect=KeyboardInterrupt))
     elif failure == "short-write":
         monkeypatch.setattr(os, "write", Mock(return_value=0))
     else:
         monkeypatch.setattr(os, "write", Mock(side_effect=OSError("private-write-detail")))
-    with pytest.raises(CodexIsolationError, match="private Codex authentication"):
-        isolation._memory_file(b"fixture-auth")
+    if failure == "interrupted":
+        with pytest.raises(KeyboardInterrupt):
+            isolation._memory_file(b"fixture-auth")
+    else:
+        with pytest.raises(CodexIsolationError, match="private Codex authentication"):
+            isolation._memory_file(b"fixture-auth")
     assert len(descriptors) == (0 if failure == "create-error" else 1)
     for descriptor in descriptors:
         with pytest.raises(OSError, match="Bad file descriptor"):
@@ -417,7 +430,8 @@ def test_proves_current_runtime_layout_independent_of_installed_environment(
         assert runtime._python_prefix == prefix
         runtime.assert_unchanged()
         boundary = _bubblewrap_boundary(runtime, state=prefix.parent / "attempt-state")
-        assert boundary[-3:] == ("--ro-bind", str(prefix), str(prefix))
+        mount = boundary.index(str(prefix))
+        assert boundary[mount - 1 : mount + 2] == ("--ro-bind", str(prefix), str(prefix))
         with pytest.raises(CodexIsolationError, match="overlaps disposable state"):
             _bubblewrap_boundary(runtime, state=prefix / "attempt-state")
 
@@ -449,7 +463,7 @@ def test_private_directory_refuses_replacement_after_creation(
     monkeypatch.setattr(Path, "mkdir", replace_directory)
     target = tmp_path / "private"
     with pytest.raises(CodexIsolationError, match="unsafe directory"):
-        isolation._private_directory(target)
+        isolation._files.private_directory(target)
     assert target.read_bytes() == b"fixture replacement"
 
 
@@ -460,13 +474,13 @@ def test_runtime_executables_require_existing_absolute_executable_files(
     path = tmp_path / "program"
     if fault == "relative":
         with pytest.raises(ValueError, match="paths must be absolute"):
-            isolation._read_executable(Path("relative"))
+            isolation._files.read_executable(Path("relative"))
         return
     if fault == "nonexecutable":
         path.write_bytes(b"fixture")
         path.chmod(0o600)
     with pytest.raises(CodexIsolationError, match="executable is unavailable"):
-        isolation._read_executable(path)
+        isolation._files.read_executable(path)
 
 
 @pytest.mark.parametrize("prefix", [Path("/tmp"), Path("/home/fixture-account"), Path.home()])  # noqa: S108

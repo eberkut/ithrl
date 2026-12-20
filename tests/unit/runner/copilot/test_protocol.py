@@ -248,7 +248,9 @@ def test_worker_and_parser_agree_on_denial_only_completion_payloads(
     else:
         with pytest.raises(CopilotProtocolError) as refused:
             _parse(events, shell_target=True)
-        assert refused.value.code == "action-not-denied"
+        assert refused.value.code == (
+            "subagent-event" if path == ("parentToolCallId",) else "action-not-denied"
+        )
 
 
 def test_denial_wrapper_message_is_bounded_before_it_can_prove_denial() -> None:
@@ -618,6 +620,8 @@ def test_projected_telemetry_preserves_behavior_and_refuses_output_free_recovery
         "permissions",
         "input",
         "post-dispatch-usage",
+        "agentId",
+        "parentToolCallId",
     ],
 )
 def test_transport_replacement_refuses_captured_output_or_unsafe_proof(change: str) -> None:
@@ -640,6 +644,8 @@ def test_transport_replacement_refuses_captured_output_or_unsafe_proof(change: s
         events[-1]["permissions_denied"] = 1
     elif change == "input":
         events[0]["native_session_sha256"] = "b" * 64
+    elif change in {"agentId", "parentToolCallId"}:
+        events[6]["data"][change] = "other"
     elif change == "post-dispatch-usage":
         events.insert(-1, _event("session.usage_info", outputTokens=0))
     with pytest.raises(CopilotProtocolError) as caught:

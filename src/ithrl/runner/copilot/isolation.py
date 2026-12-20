@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
-import stat
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -18,7 +16,9 @@ from ithrl.runner.copilot.policy import CopilotTarget, target_policy
 from ithrl.runner.copilot.sdk_runtime import SDKRuntime
 from ithrl.runner.runtime import OwnedAttemptState, ProcessSpec
 from ithrl.runner.runtime.certificates import snapshot_certificate_files
-from ithrl.runner.runtime.programs import executable_digest, file_state, read_worker_program
+from ithrl.runner.runtime.contracts import ProcessPreparationError
+from ithrl.runner.runtime.process import private_memory_file
+from ithrl.runner.runtime.programs import RuntimeFiles
 
 SANDBOX_ROOT = "/tmp/ithrl-state"  # noqa: S108 - private tmpfs path inside Bubblewrap
 MAX_NATIVE_SESSION_BYTES = 64 * 1024 * 1024
@@ -28,8 +28,12 @@ DEFAULT_DISPOSABLE_STATE_BYTES = 512 * 1024 * 1024
 _MAX_MODEL_BYTES = 1024
 
 
-class CopilotIsolationError(RuntimeError):
+class CopilotIsolationError(ProcessPreparationError):
     """A preventive Copilot process boundary cannot be prepared."""
+
+
+_files = RuntimeFiles("Copilot", CopilotIsolationError)
+program_digest = _files.program_digest
 
 
 @dataclass(frozen=True, slots=True)
@@ -42,7 +46,7 @@ class CopilotRuntime:
     _digests: tuple[str, str] = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
-        programs = tuple(_read_executable(path) for path in (self.copilot, self.bubblewrap))
+        programs = tuple(_files.read_executable(path) for path in (self.copilot, self.bubblewrap))
         object.__setattr__(self, "copilot", programs[0][0])
         object.__setattr__(self, "bubblewrap", programs[1][0])
         object.__setattr__(self, "_digests", (programs[0][1], programs[1][1]))
@@ -62,7 +66,7 @@ class CopilotRuntime:
     def assert_unchanged(self) -> None:
         """Refuse when either selected executable changed after detection."""
 
-        current = tuple(_read_executable(path)[1] for path in (self.copilot, self.bubblewrap))
+        current = tuple(_files.read_executable(path)[1] for path in (self.copilot, self.bubblewrap))
         try:
             self.sdk.assert_unchanged()
         except (OSError, ValueError) as error:
@@ -94,12 +98,13 @@ def prepare_copilot_process(
     )
     policy = target_policy(target)
 
-    workspace = _private_directory(state.root / "workspace")
-    copilot_home = _private_directory(state.root / "copilot-home")
-    _private_directory(state.root / "copilot-cache")
-    _private_directory(state.root / "home")
-    _private_directory(state.root / "runner")
-    worker = _copy_private_program(
+    workspace = _files.private_directory(state.root / "workspace")
+    copilot_home = _files.private_directory(state.root / "copilot-home")
+    _files.private_directory(state.root / "copilot-cache")
+    _files.private_directory(state.root / "home")
+    _files.private_directory(state.root / "runner")
+    _files.private_directory(state.root / "tmp")
+    worker = _files.copy_program(
         worker_source,
         state.root / "worker",
         expected_digest=worker_digest,
@@ -114,13 +119,11 @@ def prepare_copilot_process(
         reasoning_effort=reasoning_effort,
     )
     try:
-        session_state = _private_directory(copilot_home / "session-state")
-        session_directory = _private_directory(session_state / session_id)
+        session_state = _files.private_directory(copilot_home / "session-state")
+        session_directory = _files.private_directory(session_state / session_id)
         atomic_write_bytes(session_directory / "events.jsonl", native_session)
         atomic_write_bytes(state.root / "request.json", request)
         atomic_write_bytes(copilot_home / "settings.json", configuration.settings_data)
-        if configuration.config_data is not None:
-            atomic_write_bytes(copilot_home / "config.json", configuration.config_data)
     except CaseError as error:
         raise CopilotIsolationError("cannot prepare private Copilot attempt state") from error
 
@@ -131,10 +134,27 @@ def prepare_copilot_process(
     except ValueError as error:
         raise CopilotIsolationError("cannot snapshot a configured Copilot CA bundle") from error
 
-    return ProcessSpec(
-        argv=_bubblewrap_argv(runtime, state=state.root, worker=worker.name),
-        cwd=workspace,
-        environment=_worker_environment(environment),
+    config_fd = _config_descriptor(configuration.config_data)
+    try:
+        return ProcessSpec(
+            argv=_bubblewrap_argv(
+                runtime, state=state.root, worker=worker.name, config_fd=config_fd
+            ),
+            cwd=workspace,
+            environment=_worker_environment(environment),
+            inherited_fds=() if config_fd is None else (config_fd,),
+        )
+    except BaseException:
+        if config_fd is not None:
+            os.close(config_fd)
+        raise
+
+
+def _config_descriptor(content: bytes | None) -> int | None:
+    if content is None:
+        return None
+    return private_memory_file(
+        content, max_bytes=MAX_CONFIG_BYTES, harness="Copilot", error_type=CopilotIsolationError
     )
 
 
@@ -202,9 +222,22 @@ def _bubblewrap_argv(
     state: Path,
     worker: str,
     network_denied: bool = False,
+    config_fd: int | None = None,
 ) -> tuple[str, ...]:
+    config_mount = (
+        ()
+        if config_fd is None
+        else (
+            "--perms",
+            "0600",
+            "--ro-bind-data",
+            str(config_fd),
+            f"{SANDBOX_ROOT}/copilot-home/config.json",
+        )
+    )
     return (
         *_boundary_argv(runtime, state=state, network_denied=network_denied),
+        *config_mount,
         *runtime.sdk.mounts(SANDBOX_ROOT),
         "--setenv",
         "PYTHONHOME",
@@ -272,20 +305,16 @@ def _boundary_argv(
         "--ro-bind",
         os.fspath(copilot),
         f"{SANDBOX_ROOT}/runner/copilot",
-        *(
-            (
-                "--remount-ro",
-                "/home",
-                "--remount-ro",
-                "/root",
-                "--remount-ro",
-                "/tmp",  # noqa: S108 - private tmpfs inside Bubblewrap
-                "--remount-ro",
-                "/run",
-            )
-            if network_denied
-            else ()
-        ),
+        "--remount-ro",
+        "/dev",  # Includes private /dev/shm; device mounts remain usable.
+        "--remount-ro",
+        "/home",
+        "--remount-ro",
+        "/root",
+        "--remount-ro",
+        "/tmp",  # noqa: S108 - scratch must stay in bounded owned state
+        "--remount-ro",
+        "/run",
         "--chdir",
         f"{SANDBOX_ROOT}/workspace",
     )
@@ -298,6 +327,7 @@ def _worker_environment(supplied: Mapping[str, str]) -> dict[str, str]:
             "COPILOT_AUTO_UPDATE": "false",
             "COPILOT_CACHE_HOME": f"{SANDBOX_ROOT}/copilot-cache",
             "COPILOT_HOME": f"{SANDBOX_ROOT}/copilot-home",
+            "TMPDIR": f"{SANDBOX_ROOT}/tmp",  # noqa: S108 - measured scratch
             "HOME": f"{SANDBOX_ROOT}/home",
             "LANG": "C.UTF-8",
             "LC_ALL": "C.UTF-8",
@@ -310,60 +340,6 @@ def _worker_environment(supplied: Mapping[str, str]) -> dict[str, str]:
         }
     )
     return environment
-
-
-def _private_directory(path: Path) -> Path:
-    try:
-        path.mkdir(mode=0o700)
-        metadata = path.lstat()
-    except OSError as error:
-        raise CopilotIsolationError("cannot prepare private Copilot attempt state") from error
-    if not stat.S_ISDIR(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode):
-        raise CopilotIsolationError("Copilot attempt state contains an unsafe directory")
-    return path
-
-
-def program_digest(source: Path) -> str:
-    """Return the content identity of one bounded Copilot worker."""
-
-    content = read_worker_program(source, harness="Copilot", error_type=CopilotIsolationError)
-    return hashlib.sha256(content).hexdigest()
-
-
-def _copy_private_program(source: Path, destination: Path, *, expected_digest: str) -> Path:
-    try:
-        content = read_worker_program(source, harness="Copilot", error_type=CopilotIsolationError)
-        if hashlib.sha256(content).hexdigest() != expected_digest:
-            raise CopilotIsolationError("the Copilot worker source changed")
-        atomic_write_bytes(destination, content)
-        destination.chmod(0o500)
-    except CopilotIsolationError:
-        raise
-    except (CaseError, OSError) as error:
-        raise CopilotIsolationError("cannot prepare the private Copilot worker") from error
-    return destination
-
-
-def _read_executable(path: Path) -> tuple[Path, str]:
-    if not isinstance(path, Path) or not path.is_absolute() or ".." in path.parts:
-        raise ValueError("Copilot runtime paths must be absolute")
-    try:
-        target = path.resolve(strict=True)
-        metadata = target.stat()
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o111 == 0:
-            raise OSError
-        digest = executable_digest(
-            target, metadata, harness="Copilot", error_type=CopilotIsolationError
-        )
-        if file_state(target.stat()) != file_state(metadata):
-            raise CopilotIsolationError("a required Copilot runtime executable changed")
-    except CopilotIsolationError:
-        raise
-    except OSError as error:
-        raise CopilotIsolationError(
-            "a required Copilot runtime executable is unavailable"
-        ) from error
-    return target, digest
 
 
 __all__ = [

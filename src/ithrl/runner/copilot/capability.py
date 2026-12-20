@@ -25,6 +25,7 @@ from ithrl.runner.copilot.isolation import (
     CopilotIsolationError,
     CopilotRuntime,
     _bubblewrap_argv,
+    _config_descriptor,
     _discovery_argv,
     _worker_environment,
 )
@@ -54,11 +55,13 @@ _MAX_PROBE_STATE_ENTRIES = 2_000
 _MAX_PROBE_STATE_DEPTH = 64
 _VERSION = re.compile(r"^GitHub Copilot CLI (?P<version>[^\s]+)$")
 _ISOLATION_RESULT = b"ithrl-copilot-isolation-ok\n"
+_ISOLATION_CONFIG_MARKER = b'{"ithrl":"isolation-probe"}'
 _ISOLATION_HOST_MARKER = b"ithrl-copilot-readable-host-marker\n"
 _ISOLATION_HOST_PARENT = Path("/var/tmp")  # noqa: S108 - host view outside private /tmp
 _ISOLATION_UNAVAILABLE = "Copilot isolation runtime is unavailable or incompatible"
 _ISOLATION_PROBE_SOURCE = f"""\
 #!/usr/bin/python3
+import errno
 import json
 from pathlib import Path
 
@@ -75,6 +78,17 @@ except OSError:
     pass
 else:
     raise SystemExit(70)
+if request["managed"]:
+    config = Path({f"{SANDBOX_ROOT}/copilot-home/config.json"!r})
+    if config.read_bytes() != {_ISOLATION_CONFIG_MARKER!r}:
+        raise SystemExit(71)
+    try:
+        config.write_bytes(b"unsafe")
+    except OSError as error:
+        if error.errno != errno.EROFS:
+            raise
+    else:
+        raise SystemExit(72)
 Path("isolation-probe.txt").write_bytes({_ISOLATION_RESULT!r})
 """.encode()
 
@@ -152,8 +166,8 @@ def detect_copilot_capability(
                 CopilotCapabilityErrorCode.PROBE_FAILED,
                 "Copilot capability state could not be prepared",
             ) from error
-        environment = _discovery_environment()
-        _probe_isolation_boundary(runtime, root)
+        environment = _worker_environment({})
+        _probe_isolation_boundary(runtime, root, managed=configuration.config_data is not None)
         version = _probe_version(runtime, environment, workspace)
         _probe_sdk_protocol(runtime, environment, workspace, target)
     _require_runtime_unchanged(runtime)
@@ -232,7 +246,7 @@ def _profile(
     )
 
 
-def _probe_isolation_boundary(runtime: CopilotRuntime, root: Path) -> None:
+def _probe_isolation_boundary(runtime: CopilotRuntime, root: Path, *, managed: bool) -> None:
     probe_root: Path | None = None
     protected_root: Path | None = None
     result: _CommandResult | None = None
@@ -247,22 +261,28 @@ def _probe_isolation_boundary(runtime: CopilotRuntime, root: Path) -> None:
             probe_root = Path(temporary)
             protected_root = Path(protected_temporary)
             workspace, worker = _prepare_isolation_probe(
-                probe_root,
-                protected_root,
+                probe_root, protected_root, managed=managed
             )
-            result = _run_probe(
-                _bubblewrap_argv(
-                    runtime,
-                    state=probe_root,
-                    worker=worker.name,
-                    network_denied=True,
-                ),
-                _discovery_environment(),
-                workspace,
-                failure_code=CopilotCapabilityErrorCode.UNAVAILABLE,
-                state_root=probe_root,
-                probe_stage="isolation",
-            )
+            descriptor = _config_descriptor(_ISOLATION_CONFIG_MARKER if managed else None)
+            try:
+                result = _run_probe(
+                    _bubblewrap_argv(
+                        runtime,
+                        state=probe_root,
+                        worker=worker.name,
+                        network_denied=True,
+                        config_fd=descriptor,
+                    ),
+                    _worker_environment({}),
+                    workspace,
+                    failure_code=CopilotCapabilityErrorCode.UNAVAILABLE,
+                    state_root=probe_root,
+                    probe_stage="isolation",
+                    inherited_fds=() if descriptor is None else (descriptor,),
+                )
+            finally:
+                if descriptor is not None:
+                    os.close(descriptor)
             _verify_isolation_probe(workspace, protected_root)
     except CopilotCapabilityError as error:
         error.probe_stage = "isolation"
@@ -294,6 +314,8 @@ def _probe_isolation_boundary(runtime: CopilotRuntime, root: Path) -> None:
 def _prepare_isolation_probe(
     probe_root: Path,
     protected_root: Path,
+    *,
+    managed: bool,
 ) -> tuple[Path, Path]:
     workspace = _private_directory(probe_root / "workspace")
     for name in ("home", "copilot-home", "copilot-cache", "runner", "tmp"):
@@ -305,7 +327,7 @@ def _prepare_isolation_probe(
     atomic_write_bytes(
         request,
         json.dumps(
-            {"protected": os.fspath(protected_root)},
+            {"protected": os.fspath(protected_root), "managed": managed},
             allow_nan=False,
             separators=(",", ":"),
         ).encode("utf-8"),
@@ -315,8 +337,11 @@ def _prepare_isolation_probe(
 
 
 def _verify_isolation_probe(workspace: Path, protected_root: Path) -> None:
+    # Bubblewrap may leave an empty mount point, never the mounted contents.
+    config = workspace.parent / "copilot-home" / "config.json"
     if (
-        (workspace / "isolation-probe.txt").read_bytes() != _ISOLATION_RESULT
+        (config.exists() and config.stat().st_size != 0)
+        or (workspace / "isolation-probe.txt").read_bytes() != _ISOLATION_RESULT
         or (protected_root / "readable-marker").read_bytes() != _ISOLATION_HOST_MARKER
         or (protected_root / "unexpected-write").exists()
     ):
@@ -434,6 +459,7 @@ def _run_probe(
     failure_code: CopilotCapabilityErrorCode = CopilotCapabilityErrorCode.PROBE_FAILED,
     state_root: Path | None = None,
     probe_stage: str | None = None,
+    inherited_fds: tuple[int, ...] = (),
 ) -> _CommandResult:
     process: subprocess.Popen[bytes] | None = None
     with TemporaryFile() as stdout, TemporaryFile() as stderr:
@@ -448,6 +474,7 @@ def _run_probe(
                 stdout=stdout,
                 stderr=stderr,
                 start_new_session=True,
+                pass_fds=inherited_fds,
             )
             returncode = _wait_for_probe(process, stdout, stderr, failure_code, state_root)
         except CopilotCapabilityError as error:
@@ -644,13 +671,6 @@ def _require_bounded_probe_state(root: Path) -> None:
             CopilotCapabilityErrorCode.PROBE_FAILED,
             "Copilot capability state could not be inspected",
         ) from error
-
-
-def _discovery_environment() -> dict[str, str]:
-    return {
-        **_worker_environment({}),
-        "TMPDIR": f"{SANDBOX_ROOT}/tmp",  # noqa: S108 - bounded private state
-    }
 
 
 def _private_directory(path: Path) -> Path:

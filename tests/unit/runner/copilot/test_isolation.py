@@ -29,7 +29,7 @@ from ithrl.runner.copilot.isolation import (
     program_digest,
 )
 from ithrl.runner.copilot.policy import CopilotTarget, target_policy
-from ithrl.runner.runtime import OwnedAttemptState
+from ithrl.runner.runtime import OwnedAttemptState, programs
 
 ATTEMPT_ID = "attempt-00000000000000000000000000000001"
 
@@ -45,7 +45,7 @@ def test_discovery_uses_same_filesystem_boundary_with_network_denied(tmp_path: P
     assert argv[argv.index("--ro-bind") + 1 : argv.index("--ro-bind") + 3] == ("/", "/")
     assert argv[-2:] == ("/tmp/ithrl-state/runner/copilot", "--help")  # noqa: S108
     assert argv.count(str(runtime.copilot)) == 1
-    assert argv.count("--remount-ro") == 4
+    assert argv.count("--remount-ro") == 5
 
 
 def _program(path: Path, content: str = "#!/bin/sh\nexit 0\n") -> Path:
@@ -141,6 +141,8 @@ def test_prepares_private_target_specific_worker_state(
     assert spec.stop_after_stdout_line is None
     assert spec.argv[-1] == "/tmp/ithrl-state/worker"  # noqa: S108
     assert spec.cwd == state.root / "workspace"
+    assert spec.inherited_fds == ()
+    assert "--ro-bind-data" not in spec.argv
     assert spec.environment["GH_TOKEN"] == "private-token"
     assert spec.environment["COPILOT_HOME"] == "/tmp/ithrl-state/copilot-home"  # noqa: S108
     assert spec.environment["COPILOT_CACHE_HOME"] == (
@@ -148,8 +150,14 @@ def test_prepares_private_target_specific_worker_state(
     )
     assert spec.environment["HOME"] == "/tmp/ithrl-state/home"  # noqa: S108
     assert "--tmpfs" in spec.argv
+    assert spec.argv.count("--remount-ro") == 5
+    assert spec.environment["TMPDIR"] == f"{isolation.SANDBOX_ROOT}/tmp"  # noqa: S108
+    before = state.measure()
+    (state.root / "tmp" / "scratch").write_bytes(b"fixture")
+    after = state.measure()
+    assert after.bytes == before.bytes + 7
+    assert after.entries == before.entries + 1
     assert "--unshare-net" not in spec.argv
-    assert "--remount-ro" not in spec.argv
     assert "/home" in spec.argv
     assert "/tmp" in spec.argv  # noqa: S108
     assert "/run" in spec.argv
@@ -348,18 +356,30 @@ def test_configured_ca_file_refusals_are_bounded_and_content_safe(
     assert state.cleanup().residual_bytes == 0
 
 
-def test_managed_config_is_written_only_inside_private_copilot_home(tmp_path: Path) -> None:
+@pytest.mark.skipif(not hasattr(os, "memfd_create"), reason="requires Linux memfd")
+def test_managed_config_uses_a_private_memory_mount(tmp_path: Path) -> None:
     config_file = tmp_path / "config.json"
     config_data = b'{\n// retained comment\n"oauth_token":"private-token"\n}\n'
     config_file.write_bytes(config_data)
     config_file.chmod(0o600)
     configuration = resolve_copilot_configuration(environment={}, config_file=config_file)
     state = OwnedAttemptState.create(tmp_path / "state", ATTEMPT_ID)
-    worker = _program(tmp_path / "worker.py")
-
+    worker = _program(
+        tmp_path / "worker.py",
+        """import os
+from pathlib import Path
+config = Path(os.environ["COPILOT_HOME"]) / "config.json"
+assert b"private-token" in config.read_bytes()
+assert not os.access(config, os.W_OK)
+assert not os.access("/tmp", os.W_OK)
+assert not os.access("/dev/shm", os.W_OK)
+Path(os.environ["TMPDIR"], "scratch").write_bytes(b"fixture")
+os._exit(42)
+""",
+    )
     spec = prepare_copilot_process(
         state,
-        runtime=_runtime(tmp_path),
+        runtime=CopilotRuntime(copilot=Path("/bin/true"), bubblewrap=Path("/usr/bin/bwrap")),
         configuration=configuration,
         native_session=b'{"type":"session"}\n',
         session_id="session-1",
@@ -370,11 +390,71 @@ def test_managed_config_is_written_only_inside_private_copilot_home(tmp_path: Pa
         worker_digest=program_digest(worker),
     )
 
-    copied = state.root / "copilot-home" / "config.json"
-    assert copied.read_bytes() == config_data
-    assert stat.S_IMODE(copied.stat().st_mode) == 0o600
+    (descriptor,) = spec.inherited_fds
+    try:
+        index = spec.argv.index("--ro-bind-data")
+        assert spec.argv[index - 2 : index + 3] == (
+            "--perms",
+            "0600",
+            "--ro-bind-data",
+            str(descriptor),
+            f"{isolation.SANDBOX_ROOT}/copilot-home/config.json",
+        )
+        assert stat.S_IMODE(os.fstat(descriptor).st_mode) == 0o600
+        assert not (state.root / "copilot-home" / "config.json").exists()
+        completed = subprocess.run(  # noqa: S603 - fixed synthetic worker inside Bubblewrap
+            spec.argv,
+            env=spec.environment,
+            cwd=spec.cwd,
+            pass_fds=spec.inherited_fds,
+            timeout=10,
+            capture_output=True,
+            check=False,
+        )
+        assert completed.returncode == 42, completed.stderr.decode(errors="replace")
+        assert (state.root / "tmp" / "scratch").read_bytes() == b"fixture"
+        placeholder = state.root / "copilot-home" / "config.json"
+        assert not placeholder.exists() or placeholder.stat().st_size == 0
+    finally:
+        os.close(descriptor)
     assert "private-token" not in repr(spec)
     assert "private-token" not in " ".join(spec.argv)
+
+
+@pytest.mark.skipif(not hasattr(os, "memfd_create"), reason="requires Linux memfd")
+@pytest.mark.parametrize("managed", [True, False])
+def test_preparation_releases_private_config_on_launch_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, managed: bool
+) -> None:
+    state = OwnedAttemptState.create(tmp_path / "state", ATTEMPT_ID)
+    worker = _program(tmp_path / "worker.py")
+    configuration = _configuration()
+    if managed:
+        config = tmp_path / "config.json"
+        config.write_bytes(b'{"oauth_token":"private-token"}')
+        config.chmod(0o600)
+        configuration = resolve_copilot_configuration(environment={}, config_file=config)
+    build = Mock(side_effect=CopilotIsolationError("launch refused"))
+    monkeypatch.setattr(isolation, "_bubblewrap_argv", build)
+    with pytest.raises(CopilotIsolationError, match="launch refused"):
+        prepare_copilot_process(
+            state,
+            runtime=_runtime(tmp_path),
+            configuration=configuration,
+            native_session=b'{"type":"session"}\n',
+            session_id="session-1",
+            system_message=None,
+            model="fixture-model",
+            target="final-response",
+            worker_source=worker,
+            worker_digest=program_digest(worker),
+        )
+    descriptor = build.call_args.kwargs["config_fd"]
+    if managed:
+        with pytest.raises(OSError, match="Bad file descriptor"):
+            os.fstat(descriptor)
+    else:
+        assert descriptor is None
 
 
 def test_runtime_identity_detects_executable_mutation(tmp_path: Path) -> None:
@@ -414,7 +494,9 @@ def test_preparation_io_and_serialization_errors_are_content_safe(
         return write(path, content)
 
     if failure in {"worker-write", "configuration-write"}:
-        monkeypatch.setattr(isolation, "atomic_write_bytes", fail_write)
+        monkeypatch.setattr(
+            programs if failure == "worker-write" else isolation, "atomic_write_bytes", fail_write
+        )
     elif failure == "directory-race":
         mkdir = Path.mkdir
 
