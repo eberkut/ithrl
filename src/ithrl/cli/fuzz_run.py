@@ -326,25 +326,31 @@ def _report(
         ),
     }
     if progress is not None and (dry_run or recovering):
-        refusal: dict[str, str | bool | None] | None = None
         if prepared is None and any(trial.plan is None for trial in progress.trials):
-            refusal = {
-                "error_code": "candidate-admission-unverified",
-                "next_action": "The preview cannot verify saved candidate refusals without the original runner.",
-            }
-        else:
-            try:
-                validate_materializations(
-                    evidence, state, profile.execution_plan, prepared=prepared
-                )
-            except (Exception, KeyboardInterrupt, asyncio.CancelledError):
-                refusal = {
+            return FuzzOutput.model_validate(
+                {
+                    **accounting,
+                    "status": "refused",
+                    "error_code": "candidate-admission-unverified",
+                    "next_action": "The preview cannot verify saved candidate refusals without the original runner.",
+                }
+            )
+        try:
+            validate_materializations(evidence, state, profile.execution_plan, prepared=prepared)
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            return FuzzOutput.interrupted(harness_started=report.harness_started).model_copy(
+                update=accounting
+            )
+        except Exception:
+            return FuzzOutput.model_validate(
+                {
+                    **accounting,
+                    "status": "refused",
                     "error_code": "campaign-evidence-unverified",
                     "harness_started": report.harness_started,
                     "next_action": "Inspect the saved campaign evidence before continuing.",
                 }
-        if refusal is not None:
-            return FuzzOutput.model_validate({**accounting, "status": "refused", **refusal})
+            )
         if terminal is not None:
             stop_reason = None
     holdout = next((b for b in blocks if b.plan.role == "confirmation"), None)
@@ -545,7 +551,11 @@ def execute_fuzz(
             report = _report(
                 session, state_file, store, stop_reason=stop, dry_run=False, prepared=prepared
             )
-        except (Exception, KeyboardInterrupt, asyncio.CancelledError):
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            return FuzzOutput.interrupted(
+                harness_started=prepared.experiment.runner.type != "fake"
+            ).model_copy(update={"run_state_path": str(session.run_directory)})
+        except Exception:
             return FuzzOutput(
                 status="refused",
                 error_code="fuzz-report-unavailable",
@@ -556,11 +566,19 @@ def execute_fuzz(
                 actions_executed=None,
                 next_action="Inspect the canonical run and observation store before continuing.",
             )
-        if report.status == "refused":
+        if report.status == "refused" or report.error_code == "interrupted":
             return report
         try:
             result_path = publish_fuzz_result(session, state_file, store, report)
-        except (Exception, KeyboardInterrupt, asyncio.CancelledError):
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            return report.model_copy(
+                update={
+                    "status": "interrupted",
+                    "error_code": "interrupted",
+                    "next_action": "Receipt publication interrupted. Inspect the canonical run before resuming.",
+                }
+            )
+        except Exception:
             # Sampling evidence is already durable. Retain its accounting and run
             # identity even when the separate immutable receipt cannot be saved.
             command, shell = report.next_command, report.next_command_shell
@@ -575,4 +593,12 @@ def execute_fuzz(
                     "next_command_shell": shell,
                 }
             )
+        # A cancelled attempt can make the campaign durably incomplete. Only the
+        # invocation that collected it was interrupted.
+        if (
+            stop == "user-interrupt"
+            and report.status == "incomplete"
+            and (state.fuzz_progress is None or state.fuzz_progress.terminal is None)
+        ):
+            report = report.model_copy(update={"status": "interrupted"})
         return report.model_copy(update={"result_path": str(result_path)})

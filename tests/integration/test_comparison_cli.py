@@ -452,21 +452,28 @@ def test_interruption_after_calibration_resumes_fresh_confirmation(
     assert not original_ids & {a.observation.observation_id for a in final.confirmation.attempts}
 
 
+@pytest.mark.parametrize("failure", [OSError, KeyboardInterrupt, asyncio.CancelledError])
 def test_failed_result_publication_preserves_terminal_run_for_retry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: type[BaseException]
 ) -> None:
     args = inputs(tmp_path)
 
     def failed_write(*_args: object, **_kwargs: object) -> None:
-        raise OSError("PRIVATE-PATH-DETAIL")
+        raise failure("PRIVATE-PATH-DETAIL")
 
     with monkeypatch.context() as scoped:
         scoped.setattr("ithrl.comparison.results.write_comparison_result", failed_write)
         failed = CliRunner().invoke(app, args)
     assert failed.exit_code != 0
     report = json.loads(failed.stdout)
-    assert report["status"] == "confirmed-improvement"
-    assert report["error_code"] == "result-publication-failed"
+    if failure is OSError:
+        assert report["status"] == "confirmed-improvement"
+        assert report["error_code"] == "result-publication-failed"
+    else:
+        assert failed.exit_code == 130
+        assert report["status"] == report["error_code"] == "interrupted"
+        assert report["result_path"] is None
+    assert report["usage"]["charged_provider_calls"] == 0
     assert "PRIVATE-PATH-DETAIL" not in failed.output
 
     def forbidden(*_args: object, **_kwargs: object) -> None:
@@ -1027,6 +1034,26 @@ def test_completed_resume_does_not_require_historical_original_workspace(tmp_pat
     assert json.loads(resumed.stdout)["harness_started"] is False
 
 
+def test_cancelled_progress_teardown_recovers_completed_comparison(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    @contextmanager
+    def interrupted_display():
+        yield lambda message: None
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr("ithrl.cli.progress.progress_display", interrupted_display)
+    result = CliRunner().invoke(app, inputs(tmp_path))
+    report = json.loads(result.stdout)
+    assert result.exit_code == 130
+    assert report["status"] == "interrupted"
+    assert report["next_command"] is None
+    assert report["usage"]["charged_provider_calls"] == 0
+    assert (
+        load_comparison_result(Path(report["result_path"])).outcome.value == "confirmed-improvement"
+    )
+
+
 def test_cancelled_invocation_reports_interruption_even_with_terminal_refusal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1040,6 +1067,7 @@ def test_cancelled_invocation_reports_interruption_even_with_terminal_refusal(
     assert result.exit_code == 130, result.output
     report = json.loads(result.stdout)
     assert report["status"] == "interrupted"
+    assert report["next_command"] is None
     retained = load_comparison_result(Path(report["result_path"]))
     assert retained.state.comparison_progress is not None
     assert retained.state.comparison_progress.terminal is not None

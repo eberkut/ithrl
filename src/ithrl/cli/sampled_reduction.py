@@ -32,6 +32,7 @@ from ithrl.cli.output import (
 )
 from ithrl.cli.progress import calibration_status, progress_display, sampling_status
 from ithrl.cli.sampled import (
+    _interrupt_before_execution,
     _observation_store_path,
     _preflight_report,
     _require_model_acknowledgement,
@@ -123,6 +124,8 @@ def resume_sampled_shrink(
         )
         if prepared.identity != session.original_identity:
             raise ValueError("execution identity changed")
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        _interrupt_before_execution(output_format, None, "native-selection-interrupted")
     except Exception:
         fail_sampled(
             error_code="sampled-resume-mismatch",
@@ -232,6 +235,8 @@ def handle_sampled_reduction(
             save_preflight_receipt(
                 workspace, prepared, original_workspace, save_preflight, store_path
             )
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        _interrupt_before_execution(output_format, True, "sampled-preflight-interrupted")
     except typer.Exit:
         raise
     except Exception:
@@ -242,22 +247,25 @@ def handle_sampled_reduction(
             status="refused",
             provider_call_accounting="not-started",
         )
-    if dry_run:
-        render_sampled_reduction(preflight, output_format, verbose=verbose)
-        return
-    if limits.provider_calls is None or limits.wall_seconds is None:
-        fail_sampled(
-            error_code="sampling-budget-required",
-            code=ExitCode.USAGE,
-            output_format=output_format,
-            status="refused",
-            provider_call_accounting="not-started",
-            minimum_provider_calls=preflight.minimum_provider_calls,
-            minimum_wall_time_seconds=int(preflight.minimum_wall_time_seconds),
-        )
-    # Preflight belongs on stderr so stdout contains exactly one final JSON document.
-    with redirect_stdout(sys.stderr):
-        render_sampled_reduction(preflight, output_format, verbose=verbose)
+    try:
+        if dry_run:
+            render_sampled_reduction(preflight, output_format, verbose=verbose)
+            return
+        if limits.provider_calls is None or limits.wall_seconds is None:
+            fail_sampled(
+                error_code="sampling-budget-required",
+                code=ExitCode.USAGE,
+                output_format=output_format,
+                status="refused",
+                provider_call_accounting="not-started",
+                minimum_provider_calls=preflight.minimum_provider_calls,
+                minimum_wall_time_seconds=int(preflight.minimum_wall_time_seconds),
+            )
+        # Preflight belongs on stderr so stdout contains exactly one final JSON document.
+        with redirect_stdout(sys.stderr):
+            render_sampled_reduction(preflight, output_format, verbose=verbose)
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        _interrupt_before_execution(output_format, True, "sampled-preflight-interrupted")
     if not acknowledge_model_execution:
         _require_model_acknowledgement(
             output_format,
@@ -1014,12 +1022,15 @@ def _recover_output(
                 calibration_result=calibration,
             )
         render_sampled_reduction(report, output_format, verbose=verbose)
-    except Exception:
+    except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:
+        interrupted = reason == "user-interrupt" or isinstance(
+            error, (KeyboardInterrupt, asyncio.CancelledError)
+        )
         fail_sampled(
-            error_code="sampled-run-incomplete",
-            code=ExitCode.CANCELLED if reason == "user-interrupt" else ExitCode.INTERNAL,
+            error_code="sampled-run-interrupted" if interrupted else "sampled-run-incomplete",
+            code=ExitCode.CANCELLED if interrupted else ExitCode.INTERNAL,
             output_format=output_format,
-            status="interrupted" if reason == "user-interrupt" else "incomplete",
+            status="interrupted" if interrupted else "incomplete",
             provider_call_accounting="started-unknown",
             diagnostic_path=None
             if state_file is None

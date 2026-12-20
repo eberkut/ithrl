@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Literal, TypedDict, cast
@@ -446,16 +447,8 @@ def fuzz(
             diagnostic_path=str(error.diagnostic_path) if error.diagnostic_path else None,
             next_action="Resolve the structural detection refusal before execution.",
         )
-    except (KeyboardInterrupt, typer.Abort):
-        report = FuzzOutput(
-            status="interrupted",
-            error_code="interrupted",
-            harness_started=None,
-            provider_call_accounting="started-unknown",
-            provider_calls=None,
-            actions_executed=None,
-            next_action="Inspect saved run evidence before continuing.",
-        )
+    except (KeyboardInterrupt, asyncio.CancelledError, typer.Abort):
+        report = FuzzOutput.interrupted()
     except Exception:
         # Never echo private payloads, native diagnostics or exception reprs. An early
         # unknown failure cannot truthfully assert that no external work happened.

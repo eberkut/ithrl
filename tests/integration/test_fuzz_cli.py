@@ -471,13 +471,15 @@ def test_native_detection_consent_and_saved_profile_dry_run(
         ("inconclusive", None),
         ("incomplete", "discovery"),
         ("incomplete", "confirmation"),
+        ("interrupted", "discovery"),
+        ("interrupted", "confirmation"),
         ("no-candidate-found", None),
     ],
 )
 def test_mock_native_terminal_outcomes_are_not_retried(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outcome: str, failure_phase: str | None
 ) -> None:
-    args, runner, _ = mock_native(tmp_path, monkeypatch)
+    args, runner = _detected_mock_command(tmp_path, monkeypatch)
     if outcome == "no-candidate-found":
         runner.mutant_matches = True
     elif outcome == "inconclusive":
@@ -495,19 +497,23 @@ def test_mock_native_terminal_outcomes_are_not_retried(
 
         async def failed(attempt: PreparedAttempt) -> RunResult:
             if attempt.phase == failure_phase:
+                if outcome == "interrupted":
+                    runner.calls.append(attempt)
+                    raise asyncio.CancelledError
                 runner.fail = True
             return await original_run(attempt)
 
         monkeypatch.setattr(runner, "run", failed)
-    profile = tmp_path / "profile.json"
-    detected = CliRunner().invoke(app, [*args, "--detect", "--profile", str(profile)])
-    assert detected.exit_code == 0, detected.output
-    result = CliRunner().invoke(
-        app, [*args, "--profile", str(profile), "--acknowledge-model-execution"]
-    )
+    result = CliRunner().invoke(app, args)
     output = json.loads(result.stdout)
     assert output["status"] == outcome, output
-    if outcome == "incomplete":
+    if outcome == "interrupted":
+        assert result.exit_code == ExitCode.CANCELLED
+        assert output["stop_reason"] == "user-interrupt"
+        assert output["usage"]["charged_provider_calls"] == len(runner.calls)
+        assert output["next_command"] is None
+        assert sum(a.phase == failure_phase for a in runner.calls) == 1
+    if outcome in {"interrupted", "incomplete"}:
         assert output["execution_reliability"]["runner_errors"] == 1
         assert output["confirmation_original"]["no_matches"] == 0
         assert output["confirmation_mutant"]["no_matches"] == 0
@@ -525,8 +531,10 @@ def test_mock_native_terminal_outcomes_are_not_retried(
                 == 1
             )
     before = len(runner.calls)
-    preview = _preview_resume(output, ExitCode(result.exit_code))
-    assert preview["status"] == outcome
+    saved_status = "incomplete" if outcome == "interrupted" else outcome
+    saved_exit = ExitCode.PROVIDER if outcome == "interrupted" else ExitCode(result.exit_code)
+    preview = _preview_resume(output, saved_exit)
+    assert preview["status"] == saved_status
     assert preview["next_command"] is None
     resumed = CliRunner().invoke(
         app,
@@ -539,7 +547,8 @@ def test_mock_native_terminal_outcomes_are_not_retried(
             "json",
         ],
     )
-    assert json.loads(resumed.stdout)["status"] == outcome, resumed.output
+    assert resumed.exit_code == saved_exit, resumed.output
+    assert json.loads(resumed.stdout)["status"] == saved_status, resumed.output
     assert len(runner.calls) == before
 
 
@@ -562,6 +571,7 @@ def _preview_resume(report: dict[str, Any], expected_exit: ExitCode) -> dict[str
         "trial",
         "confirmation",
         "recorded-confirmation",
+        "recorded-discovery",
         "completed-confirmation",
         "progress",
     ],
@@ -614,6 +624,21 @@ def test_interruption_resumes_exact_campaign_without_repeating_observations(
             interrupted = True
             raise KeyboardInterrupt()
 
+    if boundary == "recorded-discovery":
+        import ithrl.sampling as sampling
+
+        observe = sampling.observe_once
+
+        async def stop_after_discovery(**kwargs: Any):
+            nonlocal interrupted
+            observation = await observe(**kwargs)
+            if not interrupted and sum(a.phase == "discovery" for a in runner.calls) == 4:
+                interrupted = True
+                raise asyncio.CancelledError
+            return observation
+
+        monkeypatch.setattr(sampling, "observe_once", stop_after_discovery)
+
     if boundary == "final-calibration":
         import ithrl.calibration as calibration
 
@@ -654,6 +679,8 @@ def test_interruption_resumes_exact_campaign_without_repeating_observations(
         preview = _preview_resume(report, ExitCode.SUCCESS)
         assert preview["status"] == "ready"
         assert preview["next_command"] == report["next_command"] is not None
+    if boundary == "recorded-discovery":
+        assert runner.calls[-1].phase == "discovery"
     if boundary == "final-calibration":
         assert len(runner.calls) == 2
     if boundary == "recorded-confirmation":
@@ -724,9 +751,33 @@ def test_failure_after_terminal_save_revalidates_and_reports_the_verdict(
     assert preview["next_command"] is None
 
 
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, asyncio.CancelledError])
+def test_cancelled_saved_preview_preserves_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupt: type[BaseException]
+) -> None:
+    args, runner = _detected_mock_command(tmp_path, monkeypatch)
+    with monkeypatch.context() as stopped:
+        stopped.setattr(fuzz_run, "_run_fuzz_campaign_owned", Mock(side_effect=KeyboardInterrupt))
+        result = CliRunner().invoke(app, args)
+    assert result.exit_code == ExitCode.CANCELLED, result.output
+    before = protected_tree(tmp_path)
+    calls = len(runner.calls)
+    monkeypatch.setattr(fuzz_run, "validate_materializations", Mock(side_effect=interrupt))
+    report = json.loads(result.stdout)
+    preview = _preview_resume(report, ExitCode.CANCELLED)
+    assert preview["run_state_path"] == report["run_state_path"]
+    assert preview["harness_started"] is False
+    assert preview["usage"]["charged_provider_calls"] == calls
+    assert preview["status"] == preview["error_code"] == "interrupted"
+    assert preview["next_command"] is None
+    assert len(runner.calls) == calls
+    assert protected_tree(tmp_path) == before
+
+
 @pytest.mark.parametrize("failure", ["admission", "snapshot"])
+@pytest.mark.parametrize("interrupted", [False, True])
 def test_failed_terminal_recovery_only_reports_verified_accounting(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str, interrupted: bool
 ) -> None:
     from ithrl.run_state import RunStateError
 
@@ -735,7 +786,7 @@ def test_failed_terminal_recovery_only_reports_verified_accounting(
     assert completed.exit_code == ExitCode.SUCCESS, completed.output
     run = json.loads(completed.stdout)["run_state_path"]
     calls = len(runner.calls)
-    error = RunStateError("PRIVATE-RECOVERY-FAILURE")
+    error = (asyncio.CancelledError if interrupted else RunStateError)("PRIVATE-RECOVERY-FAILURE")
     if failure == "admission":
 
         def refuse_mutation(attempt: PreparedAttempt) -> None:
@@ -749,9 +800,16 @@ def test_failed_terminal_recovery_only_reports_verified_accounting(
         app, ["fuzz", run, "--resume", "--acknowledge-model-execution", "--format", "json"]
     )
     report = json.loads(result.stdout)
-    assert result.exit_code == ExitCode.UNSUPPORTED
+    assert result.exit_code == (ExitCode.CANCELLED if interrupted else ExitCode.UNSUPPORTED)
     assert "PRIVATE-RECOVERY-FAILURE" not in result.output
-    assert report["status"] == "refused"
+    assert report["status"] == ("interrupted" if interrupted else "refused")
+    assert report["error_code"] == (
+        "interrupted"
+        if interrupted
+        else "campaign-evidence-unverified"
+        if failure == "admission"
+        else "fuzz-report-unavailable"
+    )
     assert report["run_state_path"] == run
     assert report["result_path"] is report["next_command"] is None
     assert report["selected_mutation_digest"] is report["lower_bound"] is None
@@ -1681,9 +1739,13 @@ def test_failed_result_publication_retains_accounting_and_resumes_without_dispat
     monkeypatch.setattr("ithrl.cli.fuzz_session._save_private", fail)
     result = CliRunner().invoke(app, args)
     report = json.loads(result.stdout)
-    assert result.exit_code == ExitCode.INTERNAL
-    assert report["status"] == "incomplete", report
-    assert report["error_code"] == "result-publication-failed"
+    if issubclass(failure, Exception):
+        assert result.exit_code == ExitCode.INTERNAL
+        assert report["status"] == "incomplete", report
+        assert report["error_code"] == "result-publication-failed"
+    else:
+        assert result.exit_code == ExitCode.CANCELLED
+        assert report["status"] == report["error_code"] == "interrupted"
     assert report["usage"]["charged_provider_calls"] == len(runner.calls)
     assert report["provider_calls"] == len(runner.calls)
     assert report["confirmation_result"] == "confirmed-change"

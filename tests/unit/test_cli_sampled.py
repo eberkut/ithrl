@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shlex
@@ -312,6 +313,7 @@ def test_acknowledgement_required_or_declined_before_store_writes(
     [
         (RuntimeError("PRIVATE_EXCEPTION"), "incomplete", ExitCode.PROVIDER),
         (KeyboardInterrupt(), "interrupted", ExitCode.CANCELLED),
+        (asyncio.CancelledError(), "interrupted", ExitCode.CANCELLED),
     ],
 )
 def test_post_dispatch_failures_never_claim_zero_or_expose_exception_text(
@@ -518,19 +520,21 @@ def test_store_lifecycle_hardlinks_refused_before_ack_or_write(
 
 
 @pytest.mark.parametrize("stage", ["preflight", "render", "store"])
-def test_ctrl_c_before_dispatch_is_sampled_and_explicitly_unstarted(
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, asyncio.CancelledError])
+def test_interruption_before_dispatch_is_sampled_and_explicitly_unstarted(
     prepared_case: _PreparedCase,
     services: tuple[Mock, Mock, Mock],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     stage: str,
+    interrupt: type[BaseException],
 ) -> None:
     if stage == "preflight":
-        monkeypatch.setattr(sampled, "_preflight_report", Mock(side_effect=KeyboardInterrupt()))
+        monkeypatch.setattr(sampled, "_preflight_report", Mock(side_effect=interrupt))
     elif stage == "render":
-        monkeypatch.setattr(sampled, "render_sampled", Mock(side_effect=KeyboardInterrupt()))
+        monkeypatch.setattr(sampled, "render_sampled", Mock(side_effect=interrupt))
     else:
-        services[0].side_effect = KeyboardInterrupt()
+        services[0].side_effect = interrupt
     with pytest.raises(typer.Exit) as raised:
         _invoke(prepared_case, acknowledge_model_execution=True)
     assert raised.value.exit_code == ExitCode.CANCELLED

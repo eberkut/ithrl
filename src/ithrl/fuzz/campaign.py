@@ -556,8 +556,13 @@ async def _run_fuzz_campaign_owned(
             mutation=mutation,
             on_progress=partial(on_progress, len(progress.trials)) if on_progress else None,
         )
-        if collected.stop_reason == "unresolved-dispatch" or (
-            collected.stop_reason == "clock-precedes-progress" and not collected.evidence.complete
+        if (
+            collected.stop_reason == "unresolved-dispatch"
+            or (collected.stop_reason == "user-interrupt" and collected.evidence.eligible)
+            or (
+                collected.stop_reason == "clock-precedes-progress"
+                and not collected.evidence.complete
+            )
         ):
             return _result(state_file, store, clock(), collected.stop_reason)
         if plan.role == "confirmation":

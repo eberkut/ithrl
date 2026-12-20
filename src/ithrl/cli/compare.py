@@ -383,8 +383,8 @@ def execute_comparison(
             OutputFormat.HUMAN,
             target=error_console,
         )
-        with progress_display() as progress:
-            try:
+        try:
+            with progress_display() as progress:
                 result = asyncio.run(
                     run_comparison(
                         evidence=CaseWorkspace(session.profile.case_path).load(),
@@ -406,14 +406,14 @@ def execute_comparison(
                         ),
                     )
                 )
-            except (KeyboardInterrupt, asyncio.CancelledError):
-                interrupted = True
-                with state_file.acquire_lock(store):
-                    result = _snapshot(session, state_file, store)
-            except Exception:
-                execution_refused = True
-                with state_file.acquire_lock(store):
-                    result = _snapshot(session, state_file, store)
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            interrupted = True
+            with state_file.acquire_lock(store):
+                result = _snapshot(session, state_file, store)
+        except Exception:
+            execution_refused = True
+            with state_file.acquire_lock(store):
+                result = _snapshot(session, state_file, store)
     with state_file.acquire_lock(store):
         current_state = state_file.load(store)
         validate_session_state(session, current_state)
@@ -435,10 +435,9 @@ def execute_comparison(
             return report.model_copy(
                 update={"next_action": "Saved evidence inspected without native execution."}
             )
-        if (
-            result.state.comparison_progress is not None
-            and result.state.comparison_progress.terminal is not None
-        ):
+        progress_state = result.state.comparison_progress
+        terminal = progress_state is not None and progress_state.terminal is not None
+        if terminal:
             destination = session.result_path
         else:
             destination = session.result_path.with_name(f"{session.run_id}-{uuid4().hex}.json")
@@ -449,6 +448,14 @@ def execute_comparison(
                 report = result_report(result).model_copy(update=session_fields)
             else:
                 write_comparison_result(destination, result)
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            return report.model_copy(
+                update={
+                    "status": "interrupted",
+                    "error_code": "interrupted",
+                    "next_action": "Result publication interrupted. Inspect the canonical run before resuming.",
+                }
+            )
         except (OSError, ValueError) as error:
             resume_args = (
                 "ithrl",
@@ -479,7 +486,9 @@ def execute_comparison(
                 }
             )
         report = report.model_copy(update={"result_path": str(destination)})
-        if execution_refused:
+        if interrupted:
+            report = report.model_copy(update={"status": "interrupted"})
+        elif execution_refused:
             report = report.model_copy(update={"error_code": "comparison-execution-refused"})
         if report.stop_reason in {"wall-time-exhausted", "freshness-expired"}:
             return report.model_copy(
@@ -487,18 +496,12 @@ def execute_comparison(
                     "next_action": "Inspect the saved evidence. The frozen time limit has expired; a new comparison requires a new run."
                 }
             )
-        if (
-            interrupted
-            or report.status == "calibrated"
-            or (
-                result.outcome.value == "incomplete"
-                and result.state.comparison_progress is not None
-                and result.state.comparison_progress.terminal is None
-            )
+        if terminal:
+            return report
+        if report.status in {"interrupted", "calibrated"} or (
+            result.outcome.value == "incomplete" and progress_state is not None
         ):
-            calibration_passed = (
-                report.status == "calibrated" and not interrupted and not execution_refused
-            )
+            calibration_passed = report.status == "calibrated" and not execution_refused
             resume_args = (
                 "ithrl",
                 "compare",
@@ -511,7 +514,6 @@ def execute_comparison(
             command, shell = shell_command(resume_args)
             report = report.model_copy(
                 update={
-                    "status": "interrupted" if interrupted else report.status,
                     "next_action": "Calibration passed; confirmation has not started. If confirmation is authorized, use the displayed command within the original allowance."
                     if calibration_passed
                     else "Inspect saved accounting and resume only the same frozen comparison. Unresolved dispatches are never replayed.",
@@ -1013,7 +1015,7 @@ def compare(
             diagnostic_path=str(error.diagnostic_path) if error.diagnostic_path else None,
             next_action="Resolve structural detection before execution.",
         )
-    except (KeyboardInterrupt, typer.Abort):
+    except (KeyboardInterrupt, asyncio.CancelledError, typer.Abort):
         report = ComparisonOutput(
             status="interrupted",
             error_code="interrupted",

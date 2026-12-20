@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import socket
@@ -809,17 +810,36 @@ def test_absent_baseline_target_saves_evidence_and_skips_search(tmp_path: Path) 
     assert snapshot.summary.search_result == "not-run"
 
 
-def test_keyboard_interrupt_saves_an_explicit_partial_result(
+def test_cancelled_deterministic_preview_reports_no_dispatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runner = CliRunner()
     case = tmp_path / "case"
     assert _extract(runner, case).exit_code == ExitCode.SUCCESS
 
-    async def interrupt(_self: object, _evidence: CaseEvidence) -> None:
-        raise KeyboardInterrupt
+    def stop(**kwargs: object) -> None:
+        raise asyncio.CancelledError
 
-    monkeypatch.setattr("ithrl.cli.DeterministicReducer.reduce", interrupt)
+    monkeypatch.setattr("ithrl.cli._render_dry_run", stop)
+    result = runner.invoke(app, ["shrink", str(case), "--dry-run", "--format", "json"])
+    assert result.exit_code == ExitCode.CANCELLED, result.output
+    report = json.loads(result.stdout)
+    assert report["kind"] == "deterministic"
+    assert report["provider_calls"] == 0
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, asyncio.CancelledError])
+def test_interruption_saves_an_explicit_partial_result(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupt: type[BaseException]
+) -> None:
+    runner = CliRunner()
+    case = tmp_path / "case"
+    assert _extract(runner, case).exit_code == ExitCode.SUCCESS
+
+    async def stop(_self: object, _evidence: CaseEvidence) -> None:
+        raise interrupt
+
+    monkeypatch.setattr("ithrl.cli.DeterministicReducer.reduce", stop)
     result = runner.invoke(
         app,
         [
@@ -1258,6 +1278,24 @@ def test_json_failures_use_the_versioned_machine_envelope(tmp_path: Path) -> Non
         "status": "error",
     }
     assert result.stderr == ""
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, asyncio.CancelledError])
+def test_interrupted_inspection_returns_a_safe_json_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupt: type[BaseException]
+) -> None:
+    def stop(_path: Path) -> None:
+        raise interrupt("private-sentinel")
+
+    monkeypatch.setattr("ithrl.alternatives.results.load_alternatives_result", stop)
+    result = CliRunner().invoke(
+        app, ["inspect", "alternatives", str(tmp_path / "snapshot.json"), "--format", "json"]
+    )
+    assert result.exit_code == ExitCode.CANCELLED, result.output
+    report = json.loads(result.stdout)
+    assert report["command"] == "inspect"
+    assert report["error_code"] == "cancelled"
+    assert "private-sentinel" not in result.output
 
 
 def test_unexpected_cli_failures_are_sanitized_without_a_traceback(

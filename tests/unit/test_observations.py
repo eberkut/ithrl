@@ -417,28 +417,25 @@ def test_compatible_query_can_filter_role_candidate_and_arm(
     tmp_path: Path, read_only: bool
 ) -> None:
     store = ObservationStore(tmp_path / "observations.sqlite")
+    expected = _observation(attempt=1)
     store.append_many(
         (
-            _observation(attempt=1),
-            _observation(
-                attempt=1,
-                candidate_digest="original",
-                role=ObservationRole.CALIBRATION,
-                arm=ObservationArm.BASELINE,
-            ),
+            expected,
+            _observation(attempt=1, candidate_digest="other"),
+            _observation(attempt=1, role=ObservationRole.CONFIRMATION),
+            _observation(attempt=1, arm=ObservationArm.BASELINE),
         )
     )
 
     observations = store.list_compatible(
         _identity(),
-        role=ObservationRole.CALIBRATION,
-        candidate_digest="original",
-        arm=ObservationArm.BASELINE,
+        role=expected.role,
+        candidate_digest=expected.candidate_digest,
+        arm=expected.arm,
         read_only=read_only,
     )
 
-    assert len(observations) == 1
-    assert observations[0].candidate_digest == "original"
+    assert observations == (expected,)
 
 
 def test_read_only_compatible_query_does_not_create_missing_store(tmp_path: Path) -> None:

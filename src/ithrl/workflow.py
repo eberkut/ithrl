@@ -289,7 +289,7 @@ def run_phases(
                 progress=progress,
             )
         )
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, asyncio.CancelledError):
         stop_reason = "user-interrupt"
     except (WorkflowError, RunnerExecutionError) as error:
         stop_reason = "operational-error"
@@ -615,6 +615,8 @@ def _confirmation_search_refusal(
 ) -> str | None:
     if state.pending is not None:
         return "unresolved-dispatch"
+    if reason == "user-interrupt":
+        return reason
     if any(not b.eligible for b in blocks):
         return "ineligible-prior-block"
     if reason not in _SAFE_SEARCH_STOPS:
