@@ -449,10 +449,9 @@ def _load_sampled(
     if selected.digest != result.selected_candidate_digest:
         raise ValueError("selected candidate does not match the case")
     retained = captured.texts["retained-context.jsonl"]
+    retained_ids = frozenset(selected.retained_context_ids)
     expected = "".join(
-        n.model_dump_json() + "\n"
-        for n in evidence.context.nodes
-        if n.id in selected.retained_context_ids
+        n.model_dump_json() + "\n" for n in evidence.context.nodes if n.id in retained_ids
     )
     if retained != expected:
         raise ValueError("retained context does not match the case")
@@ -541,10 +540,11 @@ def _validate_sampled_trials(
             raise ValueError("trial candidate does not match captured context")
     checkpoint = result.checkpoint
     if checkpoint.final_sweep_complete:
+        removed = frozenset(checkpoint.removed_context_ids)
         neighbors = tuple(
             (node.id,)
             for node in evidence.context.nodes
-            if node.mutable and not node.protected and node.id not in checkpoint.removed_context_ids
+            if node.mutable and not node.protected and node.id not in removed
         )
         if checkpoint.expected_final_neighbors != neighbors:
             raise ValueError("final-sweep witness does not cover the captured context")

@@ -642,10 +642,9 @@ def validate_result_case(snapshot: ResultSnapshot, evidence: CaseEvidence) -> No
             raise ResultSnapshotError("result request does not match source-case materialization")
     elif snapshot.reduced_request is not None:
         raise ResultSnapshotError("source-backed result contains a materialized request")
+    retained = frozenset(summary.retained_context_ids)
     retained_lines = tuple(
-        node.model_dump_json()
-        for node in evidence.context.nodes
-        if node.id in summary.retained_context_ids
+        node.model_dump_json() for node in evidence.context.nodes if node.id in retained
     )
     if retained_lines != snapshot.retained_context_lines:
         raise ResultSnapshotError("retained context does not match the source case")

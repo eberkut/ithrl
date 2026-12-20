@@ -69,18 +69,20 @@ class Candidate(_ImmutableContract):
 
     @model_validator(mode="after")
     def validate_partition(self) -> Candidate:
-        if len(set(self.retained_context_ids)) != len(self.retained_context_ids):
+        retained = set(self.retained_context_ids)
+        removed = set(self.removed_context_ids)
+        if len(retained) != len(self.retained_context_ids):
             raise ValueError("retained_context_ids must not contain duplicates")
-        if len(set(self.removed_context_ids)) != len(self.removed_context_ids):
+        if len(removed) != len(self.removed_context_ids):
             raise ValueError("removed_context_ids must not contain duplicates")
-        if set(self.retained_context_ids) & set(self.removed_context_ids):
+        if not retained.isdisjoint(removed):
             raise ValueError("retained and removed context IDs must be disjoint")
         if (
             any(isinstance(edit, TextAppend) for edit in self.mutation.edits)
             and self.removed_context_ids
         ):
             raise ValueError("text mutation requires the unchanged original context partition")
-        if any(edit.context_id not in self.retained_context_ids for edit in self.mutation.edits):
+        if any(edit.context_id not in retained for edit in self.mutation.edits):
             raise ValueError("mutation must address a retained context node")
         return self
 
