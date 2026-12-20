@@ -70,6 +70,9 @@ interaction = [
 audit = [
   "pip-audit==2.10.1",
 ]
+build = [
+  "hatchling==1.33.0",
+]
 docs = [
   "mkdocs==1.6.1",
   "mkdocs-shadcn==0.13.0",

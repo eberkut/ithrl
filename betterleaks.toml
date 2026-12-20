@@ -1,0 +1,17 @@
+# The reduction trace uses SHA-256 trial keys. Routing tests deliberately reject userinfo.
+filter = '''
+(attributes.path == "research/reduction/data/search-tree.json" &&
+ finding.rule_id == "generic-api-key" &&
+ finding.line matches `^\s*"key": "[a-f0-9]{64}",?\s*$`) ||
+(finding.rule_id == "generic-credential-uri" &&
+ finding.captures.username == "user" &&
+ ((attributes.path == "tests/unit/runner/codex/test_configuration.py" &&
+   finding.captures.host == "gateway.example.invalid" && finding.secret == "private") ||
+  (attributes.path in ["tests/unit/test_sampled_cli_output.py", "tests/unit/test_cli_sampled_output.py"] &&
+   finding.captures.host == "example.invalid" && finding.secret == "secret") ||
+  (attributes.path == "tests/unit/runner/copilot/test_worker.py" &&
+   finding.captures.host == "api.githubcopilot.com" && finding.secret == "password")))
+'''
+
+[extend]
+useDefault = true

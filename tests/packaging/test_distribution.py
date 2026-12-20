@@ -100,6 +100,7 @@ RUNTIME_MODULES = frozenset(
         PurePosixPath("ithrl/execution/__init__.py"),
         PurePosixPath("ithrl/execution/budget.py"),
         PurePosixPath("ithrl/execution/contracts.py"),
+        PurePosixPath("ithrl/execution/implementation.py"),
         PurePosixPath("ithrl/execution/preflight.py"),
         PurePosixPath("ithrl/experiment.py"),
         PurePosixPath("ithrl/families/__init__.py"),
@@ -265,19 +266,27 @@ def distributions(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]
     configured_output = os.environ.get("ITHRL_DIST_DIR")
     if configured_output is None:
         output = tmp_path_factory.mktemp("distributions")
-        _run(
-            "uv",
-            "build",
-            "--sdist",
-            "--wheel",
-            "--no-sources",
-            "--out-dir",
-            str(output),
-            cwd=PROJECT_ROOT,
-        )
+        _build(output, "--sdist", "--wheel", cwd=PROJECT_ROOT)
     else:
         output = Path(configured_output).resolve()
     return _one_distribution(output, "*.whl"), _one_distribution(output, "*.tar.gz")
+
+
+def _build(output: Path, *args: str, cwd: Path) -> None:
+    constraints = _run("uv", "export", "--locked", "--only-group", "build", cwd=PROJECT_ROOT)
+    _run(
+        "uv",
+        "build",
+        *args,
+        "--no-sources",
+        "--build-constraints",
+        "-",
+        "--require-build-hashes",
+        "--out-dir",
+        str(output),
+        cwd=cwd,
+        stdin=constraints.stdout,
+    )
 
 
 def test_wheel_contains_only_runtime_package_and_metadata(
@@ -402,16 +411,7 @@ def _rebuild_wheel(sdist: Path, tmp_path: Path) -> Path:
     source_root = extracted_roots[0]
 
     rebuilt = tmp_path / "rebuilt"
-    _run(
-        "uv",
-        "build",
-        "--wheel",
-        "--no-sources",
-        "--out-dir",
-        str(rebuilt),
-        str(source_root),
-        cwd=tmp_path,
-    )
+    _build(rebuilt, "--wheel", str(source_root), cwd=tmp_path)
     return _one_distribution(rebuilt, "*.whl")
 
 
@@ -2278,12 +2278,14 @@ def _one_distribution(directory: Path, pattern: str) -> Path:
 def _run(
     *command: str,
     cwd: Path,
+    stdin: str | None = None,
     env: dict[str, str] | None = None,
     expected_exits: tuple[int, ...] = (0,),
 ) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(  # noqa: S603 - every argument is controlled by this test module.
         command,
         cwd=cwd,
+        input=stdin,
         env=env,
         check=False,
         text=True,
