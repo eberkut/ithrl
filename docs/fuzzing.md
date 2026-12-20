@@ -185,7 +185,14 @@ uv run ithrl fuzz "$FUZZ_RUN/case" --config "$FUZZ_RUN/campaign.toml" \
 ```
 
 Save the reported run/result path. A completed campaign may confirm a change, remain
-inconclusive or find no candidate; use [fuzz results](results.md#fuzz-results) to interpret it.
+inconclusive or find no candidate. See [fuzz results](results.md#fuzz-results) for interpretation.
+
+Once the campaign has generated its mutations, both `--resume --dry-run` and `--resume` check
+the full calibration sequence against the observation store and reproduce the mutation order
+from the saved inputs. A mismatch prevents further sampling and invalidates the saved verdict.
+A native preview cannot verify a previous candidate refusal without the original runner. In that
+case it reports `candidate-admission-unverified`. An acknowledged resume rechecks admission
+before it can continue or report a verdict.
 
 The same procedure accepts an eligible final-response case extracted from your own saved session.
 Pass that session's original workspace instead of the empty example workspace, and keep its case and

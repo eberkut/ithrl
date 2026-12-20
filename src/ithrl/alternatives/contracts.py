@@ -22,6 +22,7 @@ from ithrl.families.contracts import (
     Contract,
     Digest,
     FamilyLimits,
+    FamilyState,
     NodeId,
     family_implementation_digest,
 )
@@ -109,11 +110,13 @@ class AlternativesConfiguration(Contract):
         return content_digest(self.model_dump(mode="json"))
 
     @property
+    def discovery_attempts(self) -> int:
+        return 3 + 12 * self.screens_per_branch
+
+    @property
     def maximum_attempts(self) -> int:
-        return (
-            3
-            + 12 * self.screens_per_branch
-            + self.k_max * (6 + self.original_samples + self.candidate_samples)
+        return self.discovery_attempts + self.k_max * (
+            6 + self.original_samples + self.candidate_samples
         )
 
 
@@ -186,7 +189,7 @@ class FamilyChild(Contract):
         return self
 
 
-class AlternativesState(Contract):
+class AlternativesState(FamilyState):
     schema_version: Literal[1] = 1
     kind: Literal["alternatives-state"] = "alternatives-state"
     run_id: Annotated[str, Field(pattern=r"^alternatives-[0-9a-f]{32}$")]
@@ -277,6 +280,10 @@ class AlternativesState(Contract):
             self.selected_at is None or self.confirmation_opened_at <= self.selected_at
         ):
             raise ValueError("confirmation must open after candidate selection")
+        self.validate_initialization(
+            tuple(child.slot for child in (self.discovery, *self.members)),
+            require_all=self.phase in {"review", "confirmation", "complete"},
+        )
         return self
 
     @property

@@ -18,8 +18,10 @@ from ithrl.interactions.contracts import InteractionError, InteractionState
 from ithrl.interactions.engine import _Campaign, create_interaction_run, prepare_interaction
 from ithrl.interactions.results import InteractionEvidence, load_interaction_result
 from ithrl.interactions.storage import InteractionStateFile
+from ithrl.observations import ObservationStore
 from ithrl.runner import PreparedAttempt
 from native_support.interaction import campaign, run
+from storage_support import change_observation_facts
 
 
 def test_archived_collection_reuses_evidence_without_republishing_snapshot(
@@ -319,7 +321,12 @@ def test_review_rechecks_saved_child_calibration_before_committing_confirmation(
                 payload["blocks"][0]["archived"] = False
             altered = SampledRunState.model_validate_json(json.dumps(payload))
             file.path.write_text(altered.model_dump_json())
-        with pytest.raises(InteractionError, match="interaction-calibration-review-required"):
+        reason = (
+            "interaction-orphan-observations"
+            if fault == "missing-calibration"
+            else "interaction-calibration-review-required"
+        )
+        with pytest.raises(InteractionError, match=reason):
             owned.open_confirmation()
     assert parent.path.read_bytes() == before
     assert len(fixture.runner.attempts) == 12
@@ -524,6 +531,15 @@ def test_terminal_resume_returns_identical_published_evidence_without_replay(
         assert result_path.read_bytes() == published
     assert len(fixture.runner.attempts) == attempts
 
+    observation = completed.blocks[-1].attempts[-1].observation
+    change_observation_facts(fixture.store.path, observation, change_outcome=True)
+    with pytest.raises(InteractionError, match="interaction-terminal-evidence-changed"):
+        run(fixture, state, "resume")
+    change_observation_facts(fixture.store.path, observation, change_outcome=False)
+    with pytest.raises(InteractionError, match="interaction-terminal-evidence-changed"):
+        run(fixture, state, "confirm")
+    assert len(fixture.runner.attempts) == attempts
+
 
 def test_creation_and_campaign_admission_reconstruct_each_input_once_without_cross_call_caching(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -628,3 +644,27 @@ def test_native_reconstruction_that_collapses_cells_is_refused_without_execution
     with pytest.raises(InteractionError, match="interaction-materialization-collision"):
         prepare_interaction(evidence, prepared, profile)
     assert _files(tmp_path) == before
+
+
+def test_child_disappearing_after_parent_validation_never_reinitializes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture, _, parent = campaign(tmp_path)
+    with parent.acquire_lock():
+        owner = _Campaign(
+            fixture.evidence, fixture.prepared, parent, fixture.store, lambda: datetime.now(UTC)
+        )
+        child = owner.state.members[0]
+        file = owner.child(child)
+        load = parent.load
+
+        def lose_child(store: ObservationStore) -> InteractionState:
+            state = load(store)
+            file.path.unlink()
+            return state
+
+        monkeypatch.setattr(parent, "load", lose_child)
+        with pytest.raises(InteractionError, match="interaction-initialized-child-missing"):
+            owner.child(child)
+        assert not file.path.exists()
+    assert not fixture.runner.attempts

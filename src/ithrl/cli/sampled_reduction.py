@@ -16,7 +16,12 @@ from uuid import uuid4
 
 import typer
 
-from ithrl.calibration import SampledCalibrationResult, _inflight_path, run_owned_calibration
+from ithrl.calibration import (
+    SampledCalibrationResult,
+    _inflight_path,
+    recover_owned_calibration,
+    run_owned_calibration,
+)
 from ithrl.case import CaseEvidence, CaseWorkspace
 from ithrl.cli.output import (
     ExitCode,
@@ -27,6 +32,7 @@ from ithrl.cli.output import (
 )
 from ithrl.cli.progress import calibration_status, progress_display, sampling_status
 from ithrl.cli.sampled import (
+    _interrupt_before_execution,
     _observation_store_path,
     _preflight_report,
     _require_model_acknowledgement,
@@ -48,8 +54,6 @@ from ithrl.execution.budget import reduction_budget_bounds, sampling_attempt_cos
 from ithrl.experiment import SampledExperimentDefinition
 from ithrl.extraction import load_extracted_case
 from ithrl.observations import (
-    ObservationArm,
-    ObservationRole,
     ObservationStore,
     SamplingArmCounts,
     SamplingBlockEvidence,
@@ -120,6 +124,8 @@ def resume_sampled_shrink(
         )
         if prepared.identity != session.original_identity:
             raise ValueError("execution identity changed")
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        _interrupt_before_execution(output_format, None, "native-selection-interrupted")
     except Exception:
         fail_sampled(
             error_code="sampled-resume-mismatch",
@@ -229,6 +235,8 @@ def handle_sampled_reduction(
             save_preflight_receipt(
                 workspace, prepared, original_workspace, save_preflight, store_path
             )
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        _interrupt_before_execution(output_format, True, "sampled-preflight-interrupted")
     except typer.Exit:
         raise
     except Exception:
@@ -239,22 +247,25 @@ def handle_sampled_reduction(
             status="refused",
             provider_call_accounting="not-started",
         )
-    if dry_run:
-        render_sampled_reduction(preflight, output_format, verbose=verbose)
-        return
-    if limits.provider_calls is None or limits.wall_seconds is None:
-        fail_sampled(
-            error_code="sampling-budget-required",
-            code=ExitCode.USAGE,
-            output_format=output_format,
-            status="refused",
-            provider_call_accounting="not-started",
-            minimum_provider_calls=preflight.minimum_provider_calls,
-            minimum_wall_time_seconds=int(preflight.minimum_wall_time_seconds),
-        )
-    # Preflight belongs on stderr so stdout contains exactly one final JSON document.
-    with redirect_stdout(sys.stderr):
-        render_sampled_reduction(preflight, output_format, verbose=verbose)
+    try:
+        if dry_run:
+            render_sampled_reduction(preflight, output_format, verbose=verbose)
+            return
+        if limits.provider_calls is None or limits.wall_seconds is None:
+            fail_sampled(
+                error_code="sampling-budget-required",
+                code=ExitCode.USAGE,
+                output_format=output_format,
+                status="refused",
+                provider_call_accounting="not-started",
+                minimum_provider_calls=preflight.minimum_provider_calls,
+                minimum_wall_time_seconds=int(preflight.minimum_wall_time_seconds),
+            )
+        # Preflight belongs on stderr so stdout contains exactly one final JSON document.
+        with redirect_stdout(sys.stderr):
+            render_sampled_reduction(preflight, output_format, verbose=verbose)
+    except (KeyboardInterrupt, asyncio.CancelledError):
+        _interrupt_before_execution(output_format, True, "sampled-preflight-interrupted")
     if not acknowledge_model_execution:
         _require_model_acknowledgement(
             output_format,
@@ -312,9 +323,13 @@ def handle_sampled_reduction(
                         allowance=allowance,
                     ),
                 )
-            refusal = _continuation_refusal(
-                state, state_file.evidence(store), datetime.now(UTC), store
-            )
+            # A timely observation can outlive its block's admission window.
+            if (
+                state.pending is not None
+                and state_file.pending_observation(state, store) is not None
+            ):
+                state = state_file.reconcile(store)
+            refusal = _continuation_refusal(state, state_file.evidence(store), datetime.now(UTC))
             if refusal is not None:
                 report = _run_report(
                     preflight,
@@ -323,7 +338,6 @@ def handle_sampled_reduction(
                     store,
                     None,
                     refusal,
-                    calibration="incomplete" if state.checkpoint is None else "measurable",
                 )
                 render_sampled_reduction(report, output_format, verbose=verbose)
                 raise typer.Exit(sampled_reduction_exit_code(report))
@@ -338,13 +352,12 @@ def handle_sampled_reduction(
                         store,
                         None,
                         calibration,
-                        calibration="incomplete",
                     )
                     render_sampled_reduction(report, output_format, verbose=verbose)
                     raise typer.Exit(sampled_reduction_exit_code(report))
                 if (
                     calibration.outcome != "measurable"
-                    or calibration.stop_reason == "user-interrupt"
+                    or calibration.command_stop_reason == "user-interrupt"
                 ):
                     report = _run_report(
                         preflight,
@@ -352,8 +365,8 @@ def handle_sampled_reduction(
                         state_file,
                         store,
                         None,
-                        calibration.stop_reason,
-                        calibration=calibration.outcome,
+                        calibration.command_stop_reason,
+                        calibration_result=calibration,
                     )
                     render_sampled_reduction(report, output_format, verbose=verbose)
                     raise typer.Exit(sampled_reduction_exit_code(report))
@@ -402,9 +415,13 @@ def handle_sampled_reduction(
     except typer.Exit:
         raise
     except (KeyboardInterrupt, asyncio.CancelledError):
-        _recover_output(preflight, state_file, store, output_format, verbose, "user-interrupt")
+        _recover_output(
+            preflight, prepared, state_file, store, output_format, verbose, "user-interrupt"
+        )
     except Exception:
-        _recover_output(preflight, state_file, store, output_format, verbose, "execution-refused")
+        _recover_output(
+            preflight, prepared, state_file, store, output_format, verbose, "execution-refused"
+        )
 
 
 def _reduction_preflight(
@@ -640,28 +657,10 @@ def _continuation_refusal(
     state: SampledRunState,
     blocks: tuple[SamplingBlockEvidence, ...],
     now: datetime,
-    store: ObservationStore | None = None,
 ) -> str | None:
-    """Use frozen evidence to refuse retries that cannot repair the same comparison."""
+    """Refuse retries that cannot repair the reconciled comparison."""
     if state.pending is not None:
-        pending = state.pending
-        plan = state.blocks[-1].plan
-        identity = plan.original_identity if pending.arm == "baseline" else plan.candidate_identity
-        digest = (
-            plan.original_candidate_digest if pending.arm == "baseline" else plan.candidate_digest
-        )
-        if (
-            store is None
-            or store.get_attempt(
-                identity,
-                candidate_digest=digest,
-                role=ObservationRole(plan.role),
-                arm=ObservationArm(pending.arm),
-                attempt=pending.attempt,
-            )
-            is None
-        ):
-            return "unresolved-dispatch"
+        return "unresolved-dispatch"
     if any(not block.eligible for block in blocks):
         return "ineligible-prior-block"
     for block in blocks:
@@ -689,7 +688,7 @@ def _run_report(
     result: SampledReductionEvidence | None,
     stop_reason: str | None,
     *,
-    calibration: str = "measurable",
+    calibration_result: SampledCalibrationResult | None = None,
 ) -> SampledReductionOutput:
     """Derive verdicts, charges and continuation from one owned state snapshot."""
 
@@ -699,6 +698,11 @@ def _run_report(
     usage = snapshot.usage
     blocks = snapshot.blocks
     calibration_observations = snapshot.calibration
+    calibration = (
+        "measurable" if state.checkpoint is not None or result is not None else "incomplete"
+    )
+    if calibration_result is not None:
+        calibration = calibration_result.outcome
     observations = [
         *calibration_observations,
         *(a.observation for b in blocks for a in b.attempts),
@@ -758,6 +762,7 @@ def _run_report(
         status = "inconclusive"
     safe_resume = (
         eligible
+        and (calibration_result is None or calibration_result.can_continue)
         and status in {"interrupted", "incomplete"}
         and _continuation_refusal(state, blocks, datetime.now(UTC)) is None
         and stop_reason
@@ -926,13 +931,7 @@ def _continuation_budget(
     )
     remaining = 0
     if active is not None:
-        position = active.next_schedule_position
-        unfinished = {
-            arm
-            for arm in ("baseline", "candidate")
-            if active.counts_for(arm).valid < active.plan.targets_for(arm).required_valid
-        }
-        remaining = sum(arm in unfinished for arm in active.plan.schedule[position or 0 :])
+        remaining = active.remaining_attempts
     elif plan is not None:
         remaining = len(plan.schedule)
     else:
@@ -994,6 +993,7 @@ def _search_pending(state: SampledRunState) -> bool:
 
 def _recover_output(
     preflight: SampledReductionOutput,
+    prepared: PreparedExperiment,
     state_file: SampledRunStateFile | None,
     store: ObservationStore | None,
     output_format: OutputFormat,
@@ -1003,12 +1003,15 @@ def _recover_output(
     try:
         if state_file is None or store is None:
             raise ValueError("run unavailable")
-        if os.path.lexists(_inflight_path(store)):
-            # The calibration service alone can reconcile its exact durable marker.
-            # A missing observation may hide a provider call; never report accounted zero.
-            raise ValueError("calibration dispatch remains unresolved")
         with state_file.acquire_lock(store):
-            state = state_file.load(store)
+            state, calibration = recover_owned_calibration(
+                state_file,
+                store,
+                prepared.identity,
+                cast(SampledExperimentDefinition, prepared.experiment),
+            )
+            if os.path.lexists(_inflight_path(store)):
+                raise ValueError("calibration dispatch remains unresolved")
             report = _run_report(
                 preflight,
                 state,
@@ -1016,15 +1019,18 @@ def _recover_output(
                 store,
                 None,
                 reason,
-                calibration="incomplete" if state.checkpoint is None else "measurable",
+                calibration_result=calibration,
             )
         render_sampled_reduction(report, output_format, verbose=verbose)
-    except Exception:
+    except (Exception, KeyboardInterrupt, asyncio.CancelledError) as error:
+        interrupted = reason == "user-interrupt" or isinstance(
+            error, (KeyboardInterrupt, asyncio.CancelledError)
+        )
         fail_sampled(
-            error_code="sampled-run-incomplete",
-            code=ExitCode.CANCELLED if reason == "user-interrupt" else ExitCode.INTERNAL,
+            error_code="sampled-run-interrupted" if interrupted else "sampled-run-incomplete",
+            code=ExitCode.CANCELLED if interrupted else ExitCode.INTERNAL,
             output_format=output_format,
-            status="interrupted" if reason == "user-interrupt" else "incomplete",
+            status="interrupted" if interrupted else "incomplete",
             provider_call_accounting="started-unknown",
             diagnostic_path=None
             if state_file is None

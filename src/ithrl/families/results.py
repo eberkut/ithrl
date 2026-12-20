@@ -11,17 +11,73 @@ import tempfile
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+from typing import Literal, Self
+
+from pydantic import Field
 
 from ithrl.case.filesystem import (
     prepare_private_directory,
     reject_symlink_components,
     rename_noreplace,
     sync_directory,
+    write_descriptor,
 )
-from ithrl.families.storage import check_family_capacity
+from ithrl.execution import ExecutionPlanMetadata
+from ithrl.families.contracts import Contract, FamilyState
+from ithrl.families.storage import PrivateFamilyFile, encode_family_json
 from ithrl.observations import SamplingBlockEvidence
 from ithrl.path_safety import private_file_lock, validate_directory_chain
 from ithrl.run_state import SampledRunState, SampledRunStateFile, SamplingBlockProgress
+
+
+class FamilyEvidence[State: FamilyState, Kind: str](Contract):
+    """The parent and its resolved child evidence at one durable publication."""
+
+    schema_version: Literal[1] = 1
+    kind: Kind
+    state: State = Field(repr=False)
+    runs: tuple[SampledRunState, ...] = Field(repr=False)
+    blocks: tuple[SamplingBlockEvidence, ...] = Field(repr=False)
+    execution_metadata: ExecutionPlanMetadata
+    recorded_at: datetime
+
+    @classmethod
+    def snapshot(
+        cls,
+        owner: PrivateFamilyFile,
+        state: State,
+        children: tuple[tuple[object, SampledRunState], ...],
+        resolved: list[SamplingBlockEvidence],
+        *,
+        path: Path,
+        terminal: bool,
+        load: Callable[[Path], Self],
+        write: Callable[[Path, Self], Path],
+        metadata: ExecutionPlanMetadata,
+        clock: Callable[[], datetime],
+    ) -> Self:
+        """Recheck terminal evidence against the current children before reusing it."""
+        owner.require_lock()
+        runs = tuple(run for _, run in children)
+        blocks = tuple(resolved)
+        if terminal and path.exists():
+            previous = load(path)
+            if previous.state == state:
+                if previous.runs != runs or previous.blocks != blocks:
+                    raise owner.error(owner.prefix + "-terminal-evidence-changed")
+                return previous
+        result = cls.model_validate(
+            {
+                "state": state,
+                "runs": runs,
+                "blocks": blocks,
+                "execution_metadata": metadata,
+                "recorded_at": clock(),
+            }
+        )
+        owner.sync_parent()
+        write(path, result)
+        return result
 
 
 def block_matches_model(block: SamplingBlockEvidence, model_requested: str | None) -> bool:
@@ -83,6 +139,23 @@ def family_usage(
         for key in totals:
             totals[key] += getattr(usage, key)
     return totals
+
+
+def validate_initialized_runs(
+    initialized: tuple[str, ...], runs: tuple[SampledRunState, ...]
+) -> None:
+    """An interrupted creation may leave an empty child, never unowned progress."""
+    remaining = set(initialized)
+    for run in runs:
+        procedure = run.family_collection
+        if procedure is None:
+            raise ValueError("family snapshot lacks a child procedure")
+        if procedure.slot in remaining:
+            remaining.remove(procedure.slot)
+        elif run.blocks or run.selection is not None or run.pending is not None:
+            raise ValueError("family snapshot contains uninitialized child progress")
+    if remaining:
+        raise ValueError("family snapshot loses child progress from an initialized slot")
 
 
 def validate_family_observations(
@@ -294,7 +367,7 @@ def write_family_snapshot(
     """Publish typed, rendered evidence after validating any prior snapshot under lock."""
 
     try:
-        check_family_capacity(content, max_bytes)
+        encoded = encode_family_json(content, max_bytes)
     except ValueError:
         raise ValueError(f"{label} evidence exceeds its size limit") from None
     path = path.absolute()
@@ -308,10 +381,7 @@ def write_family_snapshot(
         descriptor, name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
         temporary = Path(name)
         try:
-            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
-                stream.write(content)
-                stream.flush()
-                os.fsync(stream.fileno())
+            write_descriptor(descriptor, encoded)
             if replacing:
                 temporary.replace(path)
             elif publish_new is None:

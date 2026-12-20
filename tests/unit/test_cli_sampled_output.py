@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 from unittest.mock import Mock
 
@@ -279,7 +280,38 @@ def test_sampled_refusal_gives_a_specific_content_safe_remedy(
     assert payload["provider_calls"] == 0
 
 
-@pytest.mark.parametrize("failure", [OSError("closed output"), KeyboardInterrupt()])
+@pytest.mark.parametrize(
+    ("command", "kind"),
+    [
+        ("alternatives", "alternatives-error"),
+        ("interaction", "interaction-error"),
+        ("ablate", "ablation-error"),
+    ],
+)
+def test_interrupted_recovery_never_asserts_zero_calls(
+    command: output_module.BoundaryCommand,
+    kind: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    @output_module.command_boundary(command)
+    def recover(*, output_format: OutputFormat) -> None:
+        raise asyncio.CancelledError("PRIVATE-DETAIL")
+
+    with pytest.raises(typer.Exit) as stopped:
+        recover(output_format=OutputFormat.JSON)
+    assert stopped.value.exit_code == ExitCode.CANCELLED
+    captured = capsys.readouterr()
+    assert "PRIVATE-DETAIL" not in captured.out
+    report = json.loads(captured.out)
+    assert report["kind"] == kind
+    assert report["status"] == "interrupted"
+    assert report["provider_call_accounting"] == "unknown"
+    assert report.get("provider_calls") is None
+
+
+@pytest.mark.parametrize(
+    "failure", [OSError("closed output"), KeyboardInterrupt(), asyncio.CancelledError()]
+)
 def test_failed_error_publication_preserves_the_sampled_exit_and_unknown_calls(
     monkeypatch: pytest.MonkeyPatch, failure: BaseException
 ) -> None:

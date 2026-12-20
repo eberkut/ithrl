@@ -693,7 +693,7 @@ def _continue(
         store = ObservationStore(safe_store)
         with state_file.acquire_lock():
             try:
-                state = state_file.load(store)
+                state = state_file.load_for_recovery(store)
             except AlternativesError as error:
                 _recovery_refusal(
                     state_file,

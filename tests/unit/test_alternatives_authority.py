@@ -47,6 +47,7 @@ def _family(
     tmp_path: Path,
     *,
     counted: bool = False,
+    initialize_discovery: bool = True,
     max_calls: int = 100,
     wall_seconds: int = 1000,
     delay: int = 0,
@@ -122,6 +123,10 @@ def _family(
     cost = sampling_attempt_cost(
         profile.execution_plan.capability, profile.execution_plan.resource_limits
     )
+    if initialize_discovery:
+        with parent.acquire_lock():
+            parent.ensure_child(state, state.discovery, fixture.store, cost=cost)
+            state = parent.load(fixture.store)
     return fixture, parent, state, cost, child
 
 
@@ -408,6 +413,7 @@ def _selected_family(
     calibration = []
     for child in children:
         file = parent.ensure_child(state, child, fixture.store, cost=cost)
+        state = parent.load(fixture.store)
         plan = _plan(state, child, "calibration", now=clock())
         result = _collect(fixture, file, authority, plan, child, clock=clock)
         assert result.complete
@@ -619,7 +625,8 @@ def test_member_calibration_requires_archived_complete_earlier_member(tmp_path: 
         parent.write(state)
         authority = FamilyAuthority(parent, fixture.store, cost=cost)
         files = tuple(
-            parent.ensure_child(state, member, fixture.store, cost=cost) for member in state.members
+            parent.ensure_child(parent.load(fixture.store), member, fixture.store, cost=cost)
+            for member in state.members
         )
         plans = tuple(
             _plan(state, member, "calibration", now=datetime.now(UTC)) for member in state.members
@@ -689,7 +696,7 @@ def _protected_source(fixture: ComparisonFixture) -> dict[Path, bytes]:
     }
 
 
-@pytest.mark.parametrize("boundary", ["construct", "admit"])
+@pytest.mark.parametrize("boundary", ["construct", "refresh", "admit"])
 def test_mismatched_attempt_cost_never_authorizes_discovery(tmp_path: Path, boundary: str) -> None:
     fixture, parent, state, cost, _ = _family(tmp_path)
     before = _protected_source(fixture)
@@ -699,6 +706,11 @@ def test_mismatched_attempt_cost_never_authorizes_discovery(tmp_path: Path, boun
         if boundary == "construct":
             with pytest.raises(AlternativesError, match="alternative-attempt-cost-mismatch"):
                 FamilyAuthority(parent, fixture.store, cost=wrong)
+        elif boundary == "refresh":
+            authority = FamilyAuthority(parent, fixture.store, cost=cost)
+            authority.cost = wrong
+            with pytest.raises(AlternativesError, match="alternative-attempt-cost-mismatch"):
+                authority._state_and_runs()
         else:
             authority = FamilyAuthority(parent, fixture.store, cost=cost)
             plan = _plan(state, state.discovery, "calibration", now=datetime.now(UTC))
@@ -719,15 +731,19 @@ def test_mismatched_attempt_cost_never_authorizes_discovery(tmp_path: Path, boun
 
 
 @pytest.mark.parametrize(
-    "refusal", ["foreign-store", "foreign-child", "missing-child", "invalid-child"]
+    "refusal", ["foreign-store", "foreign-child", "uninitialized", "missing-child", "invalid-child"]
 )
 def test_discovery_authority_refuses_foreign_or_unavailable_child_inputs(
     tmp_path: Path, refusal: str
 ) -> None:
-    fixture, parent, state, cost, _ = _family(tmp_path)
+    fixture, parent, state, cost, _ = _family(
+        tmp_path, initialize_discovery=refusal != "uninitialized"
+    )
     before = _protected_source(fixture)
     with parent.acquire_lock():
-        file = parent.ensure_child(state, state.discovery, fixture.store, cost=cost)
+        file = parent.child_file(state, state.discovery)
+        if refusal == "uninitialized":
+            file.path.parent.mkdir(mode=0o700)
         authority = FamilyAuthority(parent, fixture.store, cost=cost)
         plan = _plan(state, state.discovery, "calibration", now=datetime.now(UTC))
         store = fixture.store
@@ -739,8 +755,9 @@ def test_discovery_authority_refuses_foreign_or_unavailable_child_inputs(
         code = {
             "foreign-store": "alternative-observation-store-mismatch",
             "foreign-child": "alternative-foreign-child",
-            "missing-child": "alternative-child-intent-mismatch",
-            "invalid-child": "alternative-child-evidence-invalid",
+            "missing-child": "alternative-initialized-child-missing",
+            "uninitialized": "alternative-child-intent-mismatch",
+            "invalid-child": "alternative-child-progress-invalid",
         }[refusal]
         with file.acquire_lock(store):
             if refusal == "missing-child":
@@ -812,7 +829,7 @@ def test_discovery_cannot_rebind_a_frozen_plan_or_skip_calibration(
 
 
 def test_child_procedure_cannot_replace_the_parent_freshness_policy(tmp_path: Path) -> None:
-    fixture, parent, state, cost, _ = _family(tmp_path)
+    fixture, parent, state, cost, _ = _family(tmp_path, initialize_discovery=False)
     before = _protected_source(fixture)
     procedure = state.discovery.procedure.model_copy(
         update={"freshness_seconds": state.profile.configuration.freshness_seconds - 1}
@@ -841,10 +858,13 @@ def test_member_calibration_never_changes_its_selection_boundary(tmp_path: Path,
     before = _protected_source(fixture)
     with parent.acquire_lock():
         state = _selected_state(state, child)
-        if when == "after-review":
-            state = replace_state(state, phase="review")
         parent.write(state)
         file = parent.ensure_child(state, state.members[0], fixture.store, cost=cost)
+        if when == "after-review":
+            parent.ensure_child(
+                parent.load(fixture.store), state.members[1], fixture.store, cost=cost
+            )
+            parent.write(replace_state(parent.load(fixture.store), phase="review"))
         authority = FamilyAuthority(parent, fixture.store, cost=cost)
         assert state.selected_at is not None
         now = (

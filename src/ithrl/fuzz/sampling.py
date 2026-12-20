@@ -20,7 +20,12 @@ from ithrl.experiment import (
     SampledExperimentDefinition,
     SampledSearchPhase,
 )
-from ithrl.fuzz.contracts import FuzzCampaignConfig, FuzzOutcome, require_fuzz_mutation
+from ithrl.fuzz.contracts import (
+    FuzzCampaignConfig,
+    FuzzCampaignSettings,
+    FuzzOutcome,
+    require_fuzz_mutation,
+)
 from ithrl.fuzz.simplify import MutationDecision
 from ithrl.fuzz.statistics import (
     ChangeConfirmation,
@@ -150,7 +155,7 @@ class FuzzBudgetBounds:
 
 
 def fuzz_budget_bounds(
-    campaign: FuzzCampaignConfig,
+    campaign: FuzzCampaignSettings,
     cost: SamplingAttemptCost,
     *,
     inter_attempt_delay_seconds: int = 0,
@@ -161,10 +166,8 @@ def fuzz_budget_bounds(
     ):
         raise ValueError("pacing requires a bounded nonnegative number of seconds")
     comparisons = campaign.max_candidates + campaign.max_simplification_trials
-    exploratory = comparisons * (
-        campaign.screening.original.max_attempts + campaign.screening.mutant.max_attempts
-    )
-    final = campaign.confirmation.original.max_attempts + campaign.confirmation.mutant.max_attempts
+    exploratory = comparisons * campaign.screening.max_attempts
+    final = campaign.confirmation.max_attempts
     attempts = campaign.calibration.max_attempts + exploratory + final
     return FuzzBudgetBounds(
         exploratory_comparisons=comparisons,

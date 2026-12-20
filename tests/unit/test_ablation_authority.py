@@ -8,7 +8,6 @@ from collections.abc import Iterator
 from dataclasses import dataclass, replace
 from datetime import timedelta
 from pathlib import Path
-from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -51,12 +50,14 @@ def test_authority_constructor_requires_exact_attempt_reservation(
     authority: AuthorityFixture,
 ) -> None:
     owner, store = authority.owner, authority.fixture.store
+    wrong = replace(owner.cost, runner_seconds=owner.cost.runner_seconds + 1)
     with pytest.raises(AblationError, match="ablation-attempt-cost-mismatch"):
-        AblationAuthority(
-            owner.file,
-            store,
-            cost=replace(owner.cost, runner_seconds=owner.cost.runner_seconds + 1),
-        )
+        AblationAuthority(owner.file, store, cost=wrong)
+    owner.authority.cost = wrong
+    with pytest.raises(AblationError, match="ablation-attempt-cost-mismatch"):
+        owner.authority._state_and_runs()
+    with pytest.raises(AblationError, match="ablation-child-intent-mismatch"):
+        owner.file.ensure_child(owner.state, owner.state.members[1], store, cost=wrong)
 
 
 @pytest.mark.parametrize("clock", ["naive", "before-start", "before-plan"])
@@ -372,9 +373,7 @@ def test_initialized_child_lost_after_parent_validation(
     assert not authority.child.path.exists()
 
 
-def test_child_progress_before_initialization_marker_is_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_child_progress_before_initialization_marker_is_refused(tmp_path: Path) -> None:
     fixture, _, parent = campaign(tmp_path)
     with parent.acquire_lock():
         owner = _Campaign(fixture.evidence, fixture.prepared, parent, fixture.store, now)
@@ -384,15 +383,9 @@ def test_child_progress_before_initialization_marker_is_refused(
         # Reproduce an interrupted initialization with a visible child and no marker.
         parent.path.write_bytes(initial)
         owner.state = parent.load(fixture.store)
-        create = parent.ensure_collection_child
-
-        def advance(*args: Any, **kwargs: Any) -> SampledRunStateFile:
-            file = create(*args, **kwargs)
-            with file.acquire_lock(fixture.store, recover_store=False):
-                file.admit_block(fixture.store, plan)
-            return file
-
-        monkeypatch.setattr(parent, "ensure_collection_child", advance)
+        file = parent.child_file(owner.state, member)
+        with file.acquire_lock(fixture.store, recover_store=False):
+            file.admit_block(fixture.store, plan)
         with pytest.raises(AblationError, match="ablation-uninitialized-child-progress"):
             owner.child(member)
         assert parent.path.read_bytes() == initial

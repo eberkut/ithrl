@@ -25,6 +25,7 @@ from ithrl.families.contracts import (
     Contract,
     Digest,
     FamilyLimits,
+    FamilyState,
     NodeId,
     family_implementation_digest,
 )
@@ -359,7 +360,7 @@ def ablation_members(profile: AblationProfile, suffix: str) -> tuple[AblationChi
     )
 
 
-class AblationState(Contract):
+class AblationState(FamilyState):
     schema_version: Literal[1] = 1
     kind: Literal["ablation-state"] = "ablation-state"
     run_id: Annotated[str, Field(pattern=r"^ablation-[0-9a-f]{32}$")]
@@ -375,7 +376,6 @@ class AblationState(Contract):
     confirmation_plans: Annotated[
         tuple[SamplingBlockPlan, ...], Field(max_length=9, repr=False)
     ] = ()
-    initialized_children: Annotated[tuple[AblationSlot, ...], Field(max_length=9)] = ()
     confirmation_opened_at: datetime | None = None
     calibration_review_digest: Digest | None = None
     refusal: AblationRefusal | None = None
@@ -409,14 +409,6 @@ class AblationState(Contract):
         )
         if len(self.members) != len(expected):
             raise ValueError("ablation state requires the complete frozen family")
-        slots = tuple(child.slot for child in self.members)
-        if self.initialized_children != slots[: len(self.initialized_children)]:
-            raise ValueError("ablation initialized children require canonical monotone order")
-        if (
-            self.phase in {"review", "confirmation", "complete"}
-            and self.initialized_children != slots
-        ):
-            raise ValueError("ablation phase requires every child initialization committed")
         suffix = self.run_id.removeprefix("ablation-")
         family_digest: str | None = None
         for child, (slot, candidate, digest) in zip(self.members, expected, strict=True):
@@ -448,6 +440,10 @@ class AblationState(Contract):
             and self.confirmation_opened_at <= self.started_at
         ):
             raise ValueError("ablation confirmation must follow frozen selection")
+        self.validate_initialization(
+            tuple(child.slot for child in self.members),
+            require_all=self.phase in {"review", "confirmation", "complete"},
+        )
         return self
 
     @property

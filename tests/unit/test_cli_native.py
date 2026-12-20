@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from functools import partial
 from pathlib import Path
@@ -300,6 +301,7 @@ def test_harness_home_refuses_empty_or_relative_override(
             ExitCode.UNSUPPORTED,
         ),
         (KeyboardInterrupt(), "native-selection-interrupted", ExitCode.CANCELLED),
+        (asyncio.CancelledError(), "native-selection-interrupted", ExitCode.CANCELLED),
         (RuntimeError("PRIVATE-SELECTION-DETAIL"), "native-selection-internal", ExitCode.INTERNAL),
     ],
 )

@@ -54,7 +54,10 @@ class FuzzCounts(BaseModel):
 
     @classmethod
     def observations(cls, observations: tuple[Observation, ...]) -> FuzzCounts:
-        counts = SamplingArmCounts.from_observations(observations)
+        return cls.from_arm_counts(SamplingArmCounts.from_observations(observations))
+
+    @classmethod
+    def from_arm_counts(cls, counts: SamplingArmCounts) -> FuzzCounts:
         return cls(**counts.model_dump(exclude={"valid"}))
 
 
@@ -161,6 +164,19 @@ class FuzzOutput(BaseModel):
     next_action: str | None = None
     next_command: str | None = None
     next_command_shell: Literal["posix", "powershell"] | None = None
+
+    @classmethod
+    def interrupted(cls, *, harness_started: bool | None = None) -> FuzzOutput:
+        """Report cancellation without assuming that no attempts ran."""
+        return cls(
+            status="interrupted",
+            error_code="interrupted",
+            harness_started=harness_started,
+            provider_call_accounting="started-unknown",
+            provider_calls=None,
+            actions_executed=None,
+            next_action="Inspect saved run evidence before continuing.",
+        )
 
     def public(self) -> dict[str, object]:
         result: dict[str, object] = self.model_dump(mode="json")
@@ -294,6 +310,8 @@ def render_fuzz(
 
 
 def fuzz_exit_code(report: FuzzOutput) -> ExitCode:
+    if report.status == "interrupted":
+        return ExitCode.CANCELLED
     if report.error_code == "result-publication-failed":
         return ExitCode.INTERNAL
     if report.runner_error_category == "provider-call-limit":
@@ -308,8 +326,6 @@ def fuzz_exit_code(report: FuzzOutput) -> ExitCode:
         return ExitCode.SUCCESS
     if report.status == "inconclusive":
         return ExitCode.INCONCLUSIVE
-    if report.status == "interrupted":
-        return ExitCode.CANCELLED
     if report.stop_reason and any(
         token in report.stop_reason for token in ("budget", "limit", "exhausted")
     ):

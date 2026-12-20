@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import json
 import os
-from collections.abc import Generator, Iterator
-from contextlib import contextmanager
+from collections.abc import Iterator
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -408,13 +408,13 @@ def test_staging_file_disappearing_after_enumeration_refuses_before_child_public
             profile.execution_plan.capability, profile.execution_plan.resource_limits
         )
 
-        @contextmanager
-        def disappearing(directory: Path) -> Generator[Iterator[os.DirEntry[str]]]:
+        def disappearing(directory: Path) -> AbstractContextManager[Iterator[os.DirEntry[str]]]:
+            if directory != child.path.parent:
+                return original(directory)
             with original(directory) as entries:
                 captured = list(entries)
-                if directory == child.path.parent:
-                    staging.unlink()
-                yield iter(captured)
+            staging.unlink()
+            return nullcontext(iter(captured))
 
         with monkeypatch.context() as patch:
             patch.setattr(storage.os, "scandir", disappearing)

@@ -20,7 +20,7 @@ from ithrl.case.filesystem import (
     sync_directory,
     validate_existing_root,
 )
-from ithrl.execution.budget import SamplingAttemptCost
+from ithrl.execution.budget import SamplingAttemptCost, sampling_attempt_cost
 from ithrl.families.storage import (
     PrivateFamilyFile,
     initial_collection_state,
@@ -28,7 +28,12 @@ from ithrl.families.storage import (
 from ithrl.families.storage import (
     read_private_json as read_family_json,
 )
-from ithrl.observations import ObservationIdentity, ObservationStore, SamplingBudgetAllowance
+from ithrl.observations import (
+    ObservationIdentity,
+    ObservationStore,
+    SamplingBlockEvidence,
+    SamplingBudgetAllowance,
+)
 from ithrl.run_state import SampledRunState, SampledRunStateFile
 
 _MAX_CHILD_STAGING_FILES = 32
@@ -64,7 +69,7 @@ def initial_child_state(
 
     profile, config = state.profile, state.profile.configuration
     attempts = (
-        3 + 12 * config.screens_per_branch
+        config.discovery_attempts
         if child.slot == "discovery"
         else 6 + config.original_samples + config.candidate_samples
     )
@@ -132,6 +137,44 @@ class AlternativesStateFile(PrivateFamilyFile):
     def load(
         self, store: ObservationStore, *, require_current_implementation: bool = True
     ) -> AlternativesState:
+        state, _ = self.load_with_children(
+            store, require_current_implementation=require_current_implementation
+        )
+        return state
+
+    def load_with_children(
+        self,
+        store: ObservationStore,
+        *,
+        require_current_implementation: bool = True,
+        snapshot_blocks: list[SamplingBlockEvidence] | None = None,
+    ) -> tuple[AlternativesState, tuple[tuple[FamilyChild, SampledRunState], ...]]:
+        state = self.load_for_recovery(
+            store, require_current_implementation=require_current_implementation
+        )
+        cost = sampling_attempt_cost(
+            state.profile.execution_plan.capability, state.profile.execution_plan.resource_limits
+        )
+        children: list[tuple[FamilyChild, SampledRunState]] = []
+        for child in (state.discovery, *state.members):
+            run = self.validate_collection_child(
+                self.child_file(state, child),
+                initial_child_state(state, child, cost=cost),
+                store,
+                initialized=child.slot in state.initialized_children,
+                snapshot_blocks=snapshot_blocks,
+                discovery_limit=state.profile.configuration.discovery_attempts
+                if child.slot == "discovery"
+                else None,
+            )
+            if run is not None:
+                children.append((child, run))
+        return state, tuple(children)
+
+    def load_for_recovery(
+        self, store: ObservationStore, *, require_current_implementation: bool = True
+    ) -> AlternativesState:
+        """Bind the parent before SQLite recovery. Full load must follow recovery."""
         self.require_lock()
         try:
             state = AlternativesState.model_validate_json(read_private_json(self.path))
@@ -148,11 +191,10 @@ class AlternativesStateFile(PrivateFamilyFile):
             raise
         except (OSError, ValueError):
             raise AlternativesError("alternative-observation-store-unavailable") from None
-        if (
-            require_current_implementation
-            and state.implementation_digest != alternatives_implementation_digest()
-        ):
-            raise AlternativesError("alternative-implementation-changed")
+        if require_current_implementation:
+            self.check_implementation(
+                state.implementation_digest, alternatives_implementation_digest
+            )
         return state
 
     def write(self, state: AlternativesState) -> None:
@@ -189,11 +231,18 @@ class AlternativesStateFile(PrivateFamilyFile):
         instance = self.child_file(state, child)
         if self.load(store) != state:
             raise AlternativesError("alternative-child-intent-not-committed")
-        expected = initial_child_state(state, child, cost=cost)
-        return self.ensure_collection_child(
-            instance,
-            expected,
-            store,
-            max_staging_files=_MAX_CHILD_STAGING_FILES,
-            sync=sync_directory,
-        )
+        if cost != sampling_attempt_cost(
+            state.profile.execution_plan.capability, state.profile.execution_plan.resource_limits
+        ):
+            raise AlternativesError("alternative-child-intent-mismatch")
+        if child.slot not in state.initialized_children:
+            updated = self.initialize_collection_child(
+                state,
+                instance,
+                initial_child_state(state, child, cost=cost),
+                store,
+                max_staging_files=_MAX_CHILD_STAGING_FILES,
+                sync=sync_directory,
+            )
+            self.write(updated)
+        return instance

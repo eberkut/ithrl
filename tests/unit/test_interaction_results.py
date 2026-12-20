@@ -67,6 +67,7 @@ def _calibration_payload(evidence: InteractionEvidence) -> dict[str, Any]:
 def _first_child_payload(evidence: InteractionEvidence) -> dict[str, Any]:
     payload = _calibration_payload(evidence)
     payload["runs"] = payload["runs"][:1]
+    payload["state"]["initialized_children"] = ["cells-1"]
     payload["blocks"] = payload["blocks"][:1]
     return payload
 
@@ -511,7 +512,8 @@ def test_snapshot_extension_preserves_recorded_history(
     if rewrite == "lost-child":
         payload["runs"].clear()
         payload["blocks"].clear()
-        message = "snapshot loses child progress"
+        payload["state"]["initialized_children"].clear()
+        message = "snapshot cannot replace its frozen history"
     elif rewrite == "outcome":
         observation = payload["blocks"][0]["attempts"][0]["observation"]
         observation["outcome"] = "no_match" if observation["outcome"] == "match" else "match"

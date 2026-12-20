@@ -56,7 +56,6 @@ from ithrl.observations import ObservationStore
 from ithrl.results import SampledReductionEvidence, load_sampling_snapshot
 from ithrl.run_state import SampledRunState, SampledRunStateFile
 from ithrl.runner import (
-    NativeOutputReference,
     PreparedAttempt,
     ProviderAcceptanceState,
     RunAccounting,
@@ -877,12 +876,20 @@ def test_section_inspection_sanitizes_consistent_malformed_saved_checkpoints(
     operator_case.assert_sources_unchanged()
 
 
-@pytest.mark.parametrize("phase", ["calibration", "search", "confirmation"])
+@pytest.mark.parametrize(
+    ("phase", "interrupted"),
+    [("calibration", False), ("calibration", True), ("search", False), ("confirmation", False)],
+)
 def test_complete_workflow_keeps_overload_cost_and_reliability_separate(
     operator_case: OperatorCase,
     monkeypatch: pytest.MonkeyPatch,
     phase: str,
+    interrupted: bool,
 ) -> None:
+    from storage_support import interrupt_calibration, provider_overload
+
+    if interrupted:
+        interrupt_calibration(monkeypatch, "marker", 1)
     experiment = operator_case.selection.experiment
     assert experiment.reduction is not None
     reduction = experiment.reduction
@@ -915,7 +922,9 @@ def test_complete_workflow_keeps_overload_cost_and_reliability_separate(
                         ),
                     }
                 ),
-                "calibration": experiment.calibration.model_copy(update={"max_attempts": 3}),
+                "calibration": experiment.calibration.model_copy(
+                    update={"max_attempts": 1 if interrupted else 3}
+                ),
             }
         ),
     )
@@ -943,33 +952,18 @@ def test_complete_workflow_keeps_overload_cost_and_reliability_separate(
         if attempt.phase == phase and not failed:
             failed = True
             runner.calls.append(attempt)
-            raise RunnerError(
-                RunnerErrorCode.PROVIDER_OVERLOADED,
-                "Fixture overload.",
-                provider_acceptance_state=ProviderAcceptanceState.UNKNOWN,
-                model_requested=attempt.execution_plan.model_requested,
-                provider=_PROVIDER,
-                endpoint=_ENDPOINT,
-                effective_policy_digest=attempt.safety_policy.digest,
-                behavior_output_observed=False,
-                native_output=NativeOutputReference(
-                    artifact_id="fixture-overload",
-                    sha256="a" * 64,
-                    media_type="application/json",
-                    size_bytes=100,
-                ),
-                accounting=RunAccounting(
-                    provider_calls_started=1,
-                    native_output_bytes=100,
-                    process_outcome="exited",
-                    cleanup_outcome="verified",
-                ),
-            )
+            raise provider_overload(attempt)
         return await original_run(attempt)
 
     monkeypatch.setattr(runner, "run", overload_once)
     result = _invoke(operator_case.command())
     report = _json(result)
+    if interrupted:
+        assert result.exit_code == ExitCode.CANCELLED
+        assert report["next_command"] is None
+        assert report["calibration_result"] == "incomplete"
+        assert report["charged_provider_calls"] == len(runner.calls) == 1
+        return
     assert result.exit_code == ExitCode.SUCCESS, report
     assert report["confirmation_result"] == "confirmed-preserving"
     assert report["evidence_eligibility"] == "eligible"
@@ -1209,6 +1203,24 @@ def test_standalone_calibration_admits_future_pauses_and_rechecks_wall_budget_af
     operator_case.assert_sources_unchanged()
 
 
+@pytest.mark.parametrize("stage", ["_reduction_preflight", "render_sampled_reduction"])
+def test_interrupted_reduction_preview_reports_no_dispatch(
+    operator_case: OperatorCase, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    def cancel(*args: object, **kwargs: object) -> None:
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(sampled_reduction, stage, cancel)
+    result = _invoke(operator_case.command("--dry-run", acknowledged=False))
+    assert result.exit_code == ExitCode.CANCELLED
+    report = _json(result)
+    assert report["status"] == "interrupted"
+    assert report["provider_call_accounting"] == "not-started"
+    assert report["provider_calls"] == 0
+    assert "did not start" in report["next_action"]
+    _assert_no_dispatch(operator_case)
+
+
 def test_operator_dry_run_exposes_complete_plan_without_creating_run(
     operator_case: OperatorCase,
 ) -> None:
@@ -1269,14 +1281,38 @@ def test_public_experiment_file_refuses_without_dispatch(operator_case: Operator
     _assert_no_dispatch(operator_case)
 
 
-def test_unmeasurable_calibration_does_not_start_search(operator_case: OperatorCase) -> None:
+@pytest.mark.parametrize("interrupt", [None, "record", "marker", "before", "after"])
+def test_unmeasurable_calibration_does_not_start_search(
+    operator_case: OperatorCase, monkeypatch: pytest.MonkeyPatch, interrupt: str | None
+) -> None:
     operator_case.runner.calibration_matches = False
+    if interrupt:
+        from storage_support import interrupt_calibration
+
+        interrupt_calibration(monkeypatch, interrupt, 1)
     result = _invoke(operator_case.command())
-    assert result.exit_code == ExitCode.INCONCLUSIVE, result.output
+    assert result.exit_code == (ExitCode.CANCELLED if interrupt else ExitCode.INCONCLUSIVE), (
+        result.output
+    )
     report = _json(result)
+    assert report["status"] == ("interrupted" if interrupt else "inconclusive")
+    assert report["next_command"] is None
     assert report["calibration_result"] == "not-measurable"
     assert report["search_result"] == report["confirmation_result"] == "not-run"
     assert report["provider_calls"] == 1
+    if interrupt:
+        resumed = _invoke(
+            [
+                "shrink",
+                report["run_state_path"],
+                "--resume",
+                "--acknowledge-model-execution",
+                "--format",
+                "json",
+            ]
+        )
+        assert resumed.exit_code == ExitCode.INCONCLUSIVE, resumed.output
+        assert _json(resumed)["next_command"] is None
     assert [a.phase for a in operator_case.runner.calls] == ["calibration"]
     operator_case.assert_sources_unchanged()
 
@@ -1512,6 +1548,99 @@ def test_terminal_confirmation_is_not_resampled(
     assert sum(a.phase == "confirmation" for a in operator_case.runner.calls) == 8
     assert {p: p.read_bytes() for p in private_before} == private_before
     operator_case.assert_sources_unchanged()
+
+
+@pytest.mark.parametrize("standalone", [False, True])
+def test_interrupt_after_last_calibration_observation_requires_resume(
+    operator_case: OperatorCase, monkeypatch: pytest.MonkeyPatch, standalone: bool
+) -> None:
+    args = operator_case.command()
+    if standalone:
+        args.append("--calibrate-only")
+        for flag in ("--max-wall-time", "--max-candidates"):
+            index = args.index(flag)
+            del args[index : index + 2]
+    from storage_support import interrupt_calibration
+
+    with monkeypatch.context() as patch:
+        interrupt_calibration(patch, "record", 1)
+        stopped = _invoke(args)
+    assert stopped.exit_code == ExitCode.CANCELLED, stopped.output
+    report = _json(stopped)
+    assert report["stop_reason"] == "user-interrupt"
+    assert report["provider_calls"] == len(operator_case.runner.calls) == 1
+    if standalone:
+        assert report["next_command"] is None
+        assert report["matches"] == 1
+        return
+    assert report["calibration_result"] == "measurable"
+    resumed = _invoke([*shlex.split(report["next_command"])[1:], "--format", "json"])
+    assert resumed.exit_code == ExitCode.SUCCESS, resumed.output
+    assert sum(a.phase == "calibration" for a in operator_case.runner.calls) == 1
+
+
+@pytest.mark.parametrize(("phase", "attempts"), [("search", 2), ("confirmation", 8)])
+def test_late_resume_reconciles_complete_timely_block_without_repeating_it(
+    operator_case: OperatorCase, monkeypatch: pytest.MonkeyPatch, phase: str, attempts: int
+) -> None:
+    advance = _install_wall_clock(monkeypatch)
+    reconcile = SampledRunStateFile.reconcile
+
+    def stop_before_publication(
+        self: SampledRunStateFile, store: ObservationStore, **kwargs: Any
+    ) -> SampledRunState:
+        if sum(a.phase == phase for a in operator_case.runner.calls) == attempts:
+            raise SystemExit(77)
+        return reconcile(self, store, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SampledRunStateFile, "reconcile", stop_before_publication)
+        stopped = _invoke(operator_case.command())
+    assert stopped.exit_code == 77, stopped.output
+    run = next((operator_case.workspace.root / ".runs").glob("*/sampled-state.json")).parent
+    calls = tuple(operator_case.runner.calls)
+    advance(75)
+    resumed = _invoke(
+        ["shrink", str(run), "--resume", "--acknowledge-model-execution", "--format", "json"]
+    )
+    assert resumed.exit_code == ExitCode.SUCCESS, resumed.output
+    report = _json(resumed)
+    assert report["confirmation_result"] == "confirmed-preserving"
+    assert report["pending_provider_calls"] == 0
+    assert report["actual_provider_calls"] == len(operator_case.runner.calls)
+    if phase == "confirmation":
+        assert tuple(operator_case.runner.calls) == calls
+        return
+    state_file = SampledRunStateFile.open(run)
+    store = ObservationStore(operator_case.store_path)
+    with state_file.acquire_lock(store):
+        block = next(b for b in state_file.evidence(store) if b.plan.role == phase)
+    assert block.attempt_ids == tuple(a.attempt_id for a in calls if a.phase == phase)
+    assert sum(a.phase == "confirmation" for a in operator_case.runner.calls) == 8
+
+
+@pytest.mark.parametrize("phase", ["search", "confirmation"])
+def test_cancelled_runner_stops_sampled_collection_without_retry(
+    operator_case: OperatorCase, monkeypatch: pytest.MonkeyPatch, phase: str
+) -> None:
+    runner = operator_case.runner
+    run = runner.run
+
+    async def cancel(attempt: PreparedAttempt) -> RunResult:
+        if attempt.phase == phase:
+            runner.calls.append(attempt)
+            raise asyncio.CancelledError
+        return await run(attempt)
+
+    monkeypatch.setattr(runner, "run", cancel)
+    result = _invoke(operator_case.command())
+    report = _json(result)
+    assert result.exit_code == ExitCode.CANCELLED, (report["status"], report["stop_reason"])
+    assert report["status"] == "interrupted"
+    assert report["stop_reason"] == "user-interrupt"
+    assert report["charged_provider_calls"] == len(runner.calls)
+    assert report["next_command"] is None
+    assert sum(a.phase == phase for a in runner.calls) == 1
 
 
 @pytest.mark.parametrize("phase", ["search", "confirmation"])
@@ -1777,6 +1906,24 @@ def test_interruption_after_session_publication_can_resume_without_recreating_ru
     assert after["confirmation_result"] == "confirmed-preserving"
     assert len(list((operator_case.workspace.root / ".runs").iterdir())) == 1
     operator_case.assert_sources_unchanged()
+
+
+def test_interrupted_sampled_recovery_keeps_run_path_and_unknown_usage(
+    operator_case: OperatorCase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def cancel(*args: object, **kwargs: object) -> None:
+        raise asyncio.CancelledError(_PRIVATE_RESPONSE)
+
+    monkeypatch.setattr(sampled_reduction, "save_cli_result", cancel)
+    monkeypatch.setattr(sampled_reduction, "recover_owned_calibration", cancel)
+    result = _invoke(operator_case.command())
+    assert result.exit_code == ExitCode.CANCELLED, result.output
+    report = _json(result)
+    assert report["status"] == "interrupted"
+    assert report["provider_call_accounting"] == "started-unknown"
+    assert report["provider_calls"] is None
+    assert operator_case.runner.calls
+    assert (Path(report["diagnostic_path"]) / "sampled-state.json").is_file()
 
 
 @pytest.mark.parametrize("output_format", ["json", "human"])

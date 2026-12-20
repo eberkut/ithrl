@@ -284,12 +284,12 @@ class SampledReductionOutput(BaseModel):
 
 def sampled_reduction_exit_code(report: SampledReductionOutput) -> ExitCode:
     """Map operational and statistical outcomes without treating errors as losses."""
+    if report.status == "interrupted":
+        return ExitCode.CANCELLED
     if report.runner_error_category == "provider-call-limit":
         return ExitCode.BUDGET
     if report.status in {"ready", "confirmed"}:
         return ExitCode.SUCCESS
-    if report.status == "interrupted":
-        return ExitCode.CANCELLED
     if report.status == "refused":
         return ExitCode.UNSUPPORTED
     if report.stop_reason in {

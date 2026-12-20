@@ -524,7 +524,7 @@ def _shrink(
 ) -> None:
     from ithrl.cli.native import NativeSelectionError, native_selection
     from ithrl.cli.preparation import preparation_destination
-    from ithrl.cli.sampled import handle_sampled_shrink
+    from ithrl.cli.sampled import _interrupt_before_execution, handle_sampled_shrink
     from ithrl.cli.sampled_reduction import (
         SampledCommandLimits,
         handle_sampled_reduction,
@@ -759,16 +759,9 @@ def _shrink(
                 provider_call_accounting="not-started",
             )
         fail(str(error), ExitCode.UNSUPPORTED, output_format, "shrink", "unsupported")
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, asyncio.CancelledError):
         if native_attempted:
-            fail_sampled(
-                error_code="native-selection-interrupted",
-                code=ExitCode.CANCELLED,
-                output_format=output_format,
-                status="interrupted",
-                harness_started=None,
-                provider_call_accounting="not-started",
-            )
+            _interrupt_before_execution(output_format, None, "native-selection-interrupted")
         raise
     except Exception:
         if native_attempted:

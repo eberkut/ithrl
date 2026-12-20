@@ -25,6 +25,7 @@ from ithrl.families.contracts import (
     Contract,
     Digest,
     FamilyLimits,
+    FamilyState,
     NodeId,
     family_implementation_digest,
 )
@@ -269,7 +270,7 @@ class InteractionChild(Contract):
         return self
 
 
-class InteractionState(Contract):
+class InteractionState(FamilyState):
     schema_version: Literal[1] = 1
     kind: Literal["interaction-state"] = "interaction-state"
     run_id: Annotated[str, Field(pattern=r"^interaction-[0-9a-f]{32}$")]
@@ -348,6 +349,10 @@ class InteractionState(Contract):
             and self.confirmation_opened_at <= self.started_at
         ):
             raise ValueError("interaction confirmation must follow frozen selection")
+        self.validate_initialization(
+            tuple(child.slot for child in self.members),
+            require_all=self.phase in {"review", "confirmation", "complete"},
+        )
         return self
 
     @property

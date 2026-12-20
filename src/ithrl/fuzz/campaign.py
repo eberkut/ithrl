@@ -10,13 +10,23 @@ from typing import Literal, cast
 
 from ithrl.case import CaseEvidence
 from ithrl.context import content_digest
-from ithrl.execution.budget import sampling_attempt_cost
-from ithrl.fuzz.contracts import FuzzCampaignConfig, FuzzOutcome
+from ithrl.execution import ResolvedExecutionPlan
+from ithrl.execution.budget import (
+    SamplingAttemptCost,
+    sampling_attempt_cost,
+    sampling_budget_refusal,
+    sampling_freshness_refusal,
+)
+from ithrl.fuzz.contracts import (
+    FuzzCampaignConfig,
+    FuzzCampaignSettings,
+    FuzzOutcome,
+    campaign_implementation_digest,
+)
 from ithrl.fuzz.generation import generate_mutations
 from ithrl.fuzz.progress import (
     FuzzCampaignProgress,
     FuzzTrial,
-    campaign_implementation_digest,
     campaign_steps,
 )
 from ithrl.fuzz.sampling import (
@@ -40,13 +50,19 @@ from ithrl.observations import (
 from ithrl.run_state import (
     RunStateError,
     SampledFinalSelection,
+    SampledRunSnapshot,
     SampledRunState,
     SampledRunStateFile,
     SampledRunUsage,
 )
 from ithrl.runner import prepare_candidate
 from ithrl.runner.contracts import CandidateInvalidError
-from ithrl.sampling import _collect_sampling_block_owned
+from ithrl.sampling import (
+    _collect_sampling_block_owned,
+    sampling_block_budget_refusal,
+    sampling_pacing_delay,
+    sampling_time_refusal,
+)
 from ithrl.workflow import PreparedExperiment
 
 
@@ -175,6 +191,79 @@ def _replay(
     return expected
 
 
+def fuzz_resume_refusal(
+    snapshot: SampledRunSnapshot,
+    store: ObservationStore,
+    config: FuzzCampaignSettings,
+    cost: SamplingAttemptCost,
+    now: datetime,
+    *,
+    calibrated: bool,
+) -> str | None:
+    """Check the next sampling operation without admitting a block or dispatch."""
+    state, blocks, usage = snapshot.state, snapshot.blocks, snapshot.usage
+    progress = state.fuzz_progress
+    plan = state.selection.plan if state.selection else None
+    confirming = plan is not None
+    if progress is not None and plan is None:
+        position = _replay(state, blocks)
+        if position is None:
+            return None
+        confirming = isinstance(position, TextMutation)
+        if isinstance(position, tuple) and progress.trials:
+            trial = progress.trials[-1]
+            if trial.mutation == position[1]:
+                plan = trial.plan
+
+    if plan is not None:
+        active = bool(blocks and blocks[-1].plan == plan)
+        block = blocks[-1] if active else SamplingBlockEvidence(plan=plan, attempts=())
+        if block.complete or not block.eligible:
+            return block.eligibility_refusal
+        refusal = sampling_time_refusal(state, block, usage, now)
+        if refusal:
+            return refusal
+        remaining = block.remaining_attempts
+        if not remaining:
+            return "attempt-limit"
+        return sampling_block_budget_refusal(
+            state,
+            plan,
+            usage,
+            remaining,
+            cost,
+            active,
+            initial_pause_seconds=sampling_pacing_delay(state, store, now),
+        )
+
+    # No plan is frozen yet. Calibration protects the first full screen and holdout.
+    pause = sampling_pacing_delay(state, store, now)
+    remaining = config.confirmation.max_attempts if confirming else config.screening.max_attempts
+    if calibrated:
+        refusal = sampling_freshness_refusal(
+            remaining_attempts=remaining,
+            attempt_cost=cost,
+            remaining_seconds=config.freshness_seconds,
+            initial_pause_seconds=pause,
+            inter_attempt_delay_seconds=state.allowance.inter_attempt_delay_seconds,
+        )
+        if refusal:
+            return refusal
+    else:
+        remaining += config.calibration.max_attempts - len(state.calibration_observation_ids)
+    return sampling_budget_refusal(
+        allowance=state.allowance,
+        charged_provider_calls=usage.charged_provider_calls,
+        elapsed_seconds=usage.wall_time_seconds,
+        remaining_attempts=remaining,
+        attempt_cost=cost,
+        initial_pause_seconds=pause,
+        confirmation_attempts=config.confirmation.max_attempts,
+        search_blocks=len(blocks) + int(not confirming),
+        role="confirmation" if confirming else "search",
+    )
+
+
 def validate_campaign_progress(
     state: SampledRunState,
     calibration: tuple[Observation, ...],
@@ -262,19 +351,8 @@ def validate_campaign_progress(
         raise RunStateError("an incomplete campaign requires its collection refusal")
 
 
-def _validate_materializations(
-    evidence: CaseEvidence,
-    prepared: PreparedExperiment,
-    state: SampledRunState,
-) -> None:
-    progress = state.fuzz_progress
-    if progress is None:
-        raise RunStateError("fuzz campaign has not been initialized")
-    bound = prepare_fuzz_sampling(evidence, prepared, progress.config)
-    if bound.identity != state.original_identity:
-        raise RunStateError("campaign execution identity changed")
-    if bound.identity != prepared.identity:
-        raise RunStateError("prepare campaign-bound sampling before continuation")
+def validate_generation(evidence: CaseEvidence, progress: FuzzCampaignProgress) -> None:
+    """Reproduce the frozen proposal sequence without preparing a runner."""
     batch = generate_mutations(
         evidence.editable_text(), progress.config, stale_text=progress.stale_text
     )
@@ -284,11 +362,31 @@ def _validate_materializations(
         or _generation_input(evidence, progress.stale_text) != progress.generation_input_digest
     ):
         raise RunStateError("campaign generation differs from frozen source, seed or payload")
+
+
+def validate_materializations(
+    evidence: CaseEvidence,
+    state: SampledRunState,
+    plan: ResolvedExecutionPlan,
+    *,
+    prepared: PreparedExperiment | None,
+) -> None:
+    """Verify saved trial identities, including runner admission when available."""
+    progress = state.fuzz_progress
+    if progress is None:
+        raise RunStateError("fuzz campaign has not been initialized")
+    if prepared is not None:
+        bound = prepare_fuzz_sampling(evidence, prepared, progress.config)
+        if bound.identity != state.original_identity:
+            raise RunStateError("campaign execution identity changed")
+        if bound.identity != prepared.identity:
+            raise RunStateError("prepare campaign-bound sampling before continuation")
+    validate_generation(evidence, progress)
     # Validate the immutable original before accepting any candidate-local refusal.
     from ithrl.runner import PreparedAttempt
     from ithrl.runner.contracts import CandidateAdmission
 
-    if isinstance(prepared.runner, CandidateAdmission):
+    if prepared is not None and isinstance(prepared.runner, CandidateAdmission):
         prepared.runner.validate_candidate(
             PreparedAttempt(
                 evidence=evidence,
@@ -303,10 +401,8 @@ def _validate_materializations(
         )
     for trial in progress.trials:
         try:
-            partition = prepare_candidate(
-                evidence, prepared.execution_plan, mutation=trial.mutation
-            )
-            if isinstance(prepared.runner, CandidateAdmission):
+            partition = prepare_candidate(evidence, plan, mutation=trial.mutation)
+            if prepared is not None and isinstance(prepared.runner, CandidateAdmission):
                 prepared.runner.validate_candidate(
                     PreparedAttempt(
                         evidence=evidence,
@@ -366,15 +462,14 @@ async def _run_fuzz_campaign_owned(
     """Caller owns the shared run/store locks throughout composition."""
 
     state = state_file.load(store)
-    _validate_materializations(evidence, prepared, state)
+    validate_materializations(evidence, state, prepared.execution_plan, prepared=prepared)
     while True:
-        state = state_file.load(store)
+        state, _, blocks = state_file._read_validated(store)
         progress = state.fuzz_progress
         if progress is None:
             raise RunStateError("fuzz campaign has not been initialized")
         if progress.terminal is not None:
             return _result(state_file, store, clock(), None)
-        blocks = state_file.evidence(store)
         if (
             state.blocks
             and not state.blocks[-1].archived
@@ -461,8 +556,13 @@ async def _run_fuzz_campaign_owned(
             mutation=mutation,
             on_progress=partial(on_progress, len(progress.trials)) if on_progress else None,
         )
-        if collected.stop_reason == "unresolved-dispatch" or (
-            collected.stop_reason == "clock-precedes-progress" and not collected.evidence.complete
+        if (
+            collected.stop_reason == "unresolved-dispatch"
+            or (collected.stop_reason == "user-interrupt" and collected.evidence.eligible)
+            or (
+                collected.stop_reason == "clock-precedes-progress"
+                and not collected.evidence.complete
+            )
         ):
             return _result(state_file, store, clock(), collected.stop_reason)
         if plan.role == "confirmation":

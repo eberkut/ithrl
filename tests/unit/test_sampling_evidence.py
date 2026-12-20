@@ -179,8 +179,12 @@ def test_outcome_counts_consume_one_shot_input_without_losing_operational_errors
 
 def test_safe_replacements_do_not_use_percentage_cutoff_or_bernoulli_denominator() -> None:
     plan = _plan()
-    evidence = SamplingBlockEvidence(plan=plan, attempts=_attempts(plan, failure=True))
+    attempts = _attempts(plan, failure=True)
+    # The failed dispatch consumes a slot without contributing a valid sample.
+    assert SamplingBlockEvidence(plan=plan, attempts=attempts[:1]).remaining_attempts == 5
+    evidence = SamplingBlockEvidence(plan=plan, attempts=attempts)
     assert evidence.complete
+    assert evidence.remaining_attempts == 0
     assert evidence.eligible
     assert len(evidence.attempts) == 5
     assert evidence.original_counts.runner_errors + evidence.candidate_counts.runner_errors == 1
@@ -217,9 +221,11 @@ def test_completed_invalid_observations_refuse_eligibility() -> None:
 
 def test_partial_block_is_eligible_but_has_no_point_difference() -> None:
     plan = _plan()
-    evidence = SamplingBlockEvidence(plan=plan, attempts=_attempts(plan)[:1])
+    evidence = SamplingBlockEvidence(plan=plan, attempts=_attempts(plan)[:3])
     assert evidence.eligible
     assert not evidence.complete
+    # One arm has both valid observations. Only the other arm can use replacement slots.
+    assert evidence.remaining_attempts == 2
     assert evidence.point_difference is None
 
 

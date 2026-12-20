@@ -26,6 +26,7 @@ from ithrl.case.filesystem import (
     read_safe_text,
     validate_existing_root,
 )
+from ithrl.case.filesystem import sync_directory as _sync_directory
 from ithrl.experiment import SampledExperimentDefinition
 from ithrl.mutation import TextMutation
 from ithrl.observations import ObservationStore, ObservationStoreError
@@ -283,13 +284,3 @@ def _read_private(path: Path, *, max_bytes: int) -> str:
     if lstat_regular_file(path, label=path.name).st_nlink != 1:
         raise SampledCliSessionError("sampled CLI file acquired an unsafe link")
     return raw
-
-
-def _sync_directory(path: Path) -> None:
-    if os.name != "posix":
-        return
-    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)

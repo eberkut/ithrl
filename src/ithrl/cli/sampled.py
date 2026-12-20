@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import stat
@@ -129,7 +130,7 @@ def handle_sampled_shrink(
             save_preflight_receipt(
                 workspace, prepared, original_workspace, save_preflight, store_path
             )
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, asyncio.CancelledError):
         _interrupt_before_execution(output_format, harness_started)
     except (OSError, TypeError, ValueError):
         fail_sampled(
@@ -147,7 +148,7 @@ def handle_sampled_shrink(
         # Keep stdout available for the one final JSON document.
         with redirect_stdout(sys.stderr) if output_format is OutputFormat.JSON else nullcontext():
             render_sampled(preflight, output_format)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, asyncio.CancelledError):
         _interrupt_before_execution(output_format, harness_started)
     except Exception:
         fail_sampled(
@@ -166,7 +167,7 @@ def handle_sampled_shrink(
         # Recheck after acknowledgement before any SQLite or lock-file writes.
         store_path = _observation_store_path(workspace, original_workspace, store_path)
         store = ObservationStore(store_path)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, asyncio.CancelledError):
         _interrupt_before_execution(output_format, harness_started)
     except (OSError, ValueError):
         fail_sampled(
@@ -225,7 +226,7 @@ def handle_sampled_shrink(
             store=store,
             result=result,
         )
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, asyncio.CancelledError):
         fail_sampled(
             error_code="calibration-interrupted",
             code=ExitCode.CANCELLED,
@@ -251,7 +252,7 @@ def handle_sampled_shrink(
         report = _calibration_report(preflight, result, snapshot)
         report = report.model_copy(update={"wall_time_seconds": time.monotonic() - started})
         render_sampled(report, output_format)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, asyncio.CancelledError):
         fail_sampled(
             error_code="calibration-interrupted",
             code=ExitCode.CANCELLED,
@@ -269,10 +270,10 @@ def handle_sampled_shrink(
             harness_started=harness_started,
             provider_call_accounting="started-unknown",
         )
-    if report.runner_error_category == "provider-call-limit":
-        raise typer.Exit(ExitCode.BUDGET)
     if report.status == "interrupted":
         raise typer.Exit(ExitCode.CANCELLED)
+    if report.runner_error_category == "provider-call-limit":
+        raise typer.Exit(ExitCode.BUDGET)
     if summary.outcome in {"inconclusive", "not-measurable"}:
         raise typer.Exit(ExitCode.INCONCLUSIVE)
     if summary.outcome == "refused":
@@ -301,7 +302,7 @@ def _require_model_acknowledgement(
                 prompt,
                 default=False,
             )
-    except (KeyboardInterrupt, typer.Abort):
+    except (KeyboardInterrupt, asyncio.CancelledError, typer.Abort):
         _interrupt_before_execution(output_format, harness_started)
     except EOFError:
         acknowledged = False
@@ -326,9 +327,9 @@ def _calibration_report(
         and summary.provider_calls_started <= preflight.max_provider_calls
         else "started-unknown"
     )
-    status = "interrupted" if summary.stop_reason == "user-interrupt" else summary.outcome
+    status = "interrupted" if result.command_stop_reason == "user-interrupt" else summary.outcome
     continuation_safe = (
-        status in {"incomplete", "interrupted"}
+        summary.outcome == "incomplete"
         and summary.observations_recorded < preflight.max_attempts
         and all(
             item.allows_fresh_attempt(preflight.eligibility_policy) for item in result.observations
@@ -338,7 +339,7 @@ def _calibration_report(
     report_data.update(
         {
             "status": status,
-            "stop_reason": summary.stop_reason,
+            "stop_reason": result.command_stop_reason,
             "matches": summary.matches,
             "no_matches": summary.no_matches,
             "invalid_observations": summary.invalid_observations,
@@ -358,7 +359,7 @@ def _calibration_report(
             "next_action": (
                 "Continue the compatible calibration using the saved observations and remaining attempt budget."
                 if continuation_safe
-                else _outcome_next_action(status)
+                else _outcome_next_action(summary.outcome)
             ),
             "next_command": preflight.next_command if continuation_safe else None,
             "next_command_shell": preflight.next_command_shell if continuation_safe else None,
@@ -508,9 +509,13 @@ def _stop_before_execution(
     )
 
 
-def _interrupt_before_execution(output_format: OutputFormat, harness_started: bool) -> Never:
+def _interrupt_before_execution(
+    output_format: OutputFormat,
+    harness_started: bool | None,
+    error_code: str = "calibration-interrupted",
+) -> Never:
     fail_sampled(
-        error_code="calibration-interrupted",
+        error_code=error_code,
         code=ExitCode.CANCELLED,
         output_format=output_format,
         status="interrupted",

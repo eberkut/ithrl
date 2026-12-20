@@ -6,15 +6,12 @@ import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 import pytest
 
 from ithrl.alternatives.contracts import (
-    AlternativesConfiguration,
     AlternativesError,
-    AlternativesLimits,
-    AlternativesProfile,
     AlternativesState,
 )
 from ithrl.alternatives.engine import (
@@ -22,66 +19,11 @@ from ithrl.alternatives.engine import (
     prepare_alternatives,
     run_alternatives,
 )
-from ithrl.alternatives.preparation import bind_alternatives_profile
 from ithrl.alternatives.results import AlternativesEvidence, load_alternatives_result
 from ithrl.alternatives.storage import AlternativesStateFile
-from native_support.comparison import ComparisonFixture, CountingRunner, _fixture
-
-
-def _campaign(
-    tmp_path: Path, *, original_matches: bool = True, max_proposals: int = 2, samples: int = 1
-) -> tuple[ComparisonFixture, AlternativesProfile, AlternativesStateFile]:
-    runner = CountingRunner()
-    runner.required_markers = frozenset({"A" if original_matches else "MISSING"})
-    runner.alternative_marker_sets = (frozenset({"C"}),) if original_matches else ()
-    fixture = _fixture(tmp_path, runner=runner)
-    config = AlternativesConfiguration(
-        margin=0.5,
-        alpha=0.05,
-        original_samples=samples,
-        candidate_samples=samples,
-        seed=42,
-        freshness_seconds=1000,
-        max_proposals=max_proposals,
-        screens_per_branch=2,
-        limits=AlternativesLimits(
-            max_provider_calls=0,
-            max_wall_time_seconds=1000,
-            attempt_timeout_seconds=1,
-        ),
-    )
-    profile = bind_alternatives_profile(
-        fixture.evidence,
-        case_path=tmp_path / "case",
-        original_workspace=None,
-        experiment=fixture.prepared.experiment,
-        execution_plan=fixture.prepared.execution_plan,
-        configuration=config,
-    )
-    state = create_alternatives_run(
-        case_path=profile.case_path,
-        evidence=fixture.evidence,
-        prepared=fixture.prepared,
-        profile=profile,
-        store=fixture.store,
-    )
-    return fixture, profile, state
-
-
-def _run(
-    fixture: ComparisonFixture,
-    state: AlternativesStateFile,
-    action: Literal["discover", "confirm", "resume"] = "discover",
-) -> AlternativesEvidence:
-    return asyncio.run(
-        run_alternatives(
-            evidence=fixture.evidence,
-            prepared=fixture.prepared,
-            state_file=state,
-            store=fixture.store,
-            action=action,
-        )
-    )
+from native_support.alternatives import campaign as _campaign
+from native_support.alternatives import run as _run
+from storage_support import change_observation_facts
 
 
 def test_archived_collection_reuses_evidence_without_republishing_snapshot(
@@ -196,6 +138,15 @@ def test_discovery_stops_for_review_and_fresh_complete_family_confirms(tmp_path:
     )
     assert saved.state == completed.state
     assert all(saved.member_preservation(index).confirmed is True for index in (1, 2))
+
+    observation = completed.blocks[-1].attempts[-1].observation
+    change_observation_facts(fixture.store.path, observation, change_outcome=True)
+    with pytest.raises(AlternativesError, match="alternative-terminal-evidence-changed"):
+        _run(fixture, state, "resume")
+    change_observation_facts(fixture.store.path, observation, change_outcome=False)
+    with pytest.raises(AlternativesError, match="alternative-terminal-evidence-changed"):
+        _run(fixture, state, "confirm")
+    assert len(fixture.runner.attempts) == count
 
 
 def test_failed_initial_calibration_stops_without_search_or_selection(tmp_path: Path) -> None:
@@ -339,6 +290,15 @@ def test_process_loss_leaves_unresolved_dispatch_and_resume_does_not_replay(tmp_
     assert resumed.state.phase == "initial-calibration"
     assert any(run.pending is not None for run in resumed.runs)
     assert not resumed.state.selected
+    unmarked = resumed.state.model_copy(update={"initialized_children": ()})
+    for changed in (
+        resumed.model_copy(update={"runs": (), "blocks": ()}),
+        resumed.model_copy(update={"state": unmarked}),
+    ):
+        with pytest.raises(ValueError, match="child progress"):
+            type(changed).model_validate_json(changed.model_dump_json())
+        with pytest.raises(ValueError, match="child progress"):
+            changed.validate_for_case(fixture.evidence)
 
 
 def test_elapsed_parent_deadline_refuses_before_first_dispatch(tmp_path: Path) -> None:
@@ -646,3 +606,35 @@ def test_existing_block_intent_cannot_be_reused_for_another_candidate(tmp_path: 
         with pytest.raises(AlternativesError, match="block-intent-mismatch"):
             owner._plan(child, changed, "calibration", "calibration-discovery")
     assert fixture.runner.attempts == []
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+def test_child_loss_cannot_reset_dispatch_authority(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: bool
+) -> None:
+    import ithrl.sampling as sampling
+    from storage_support import lose_after_record
+
+    fixture, _, parent = _campaign(tmp_path)
+    initial = parent.path.read_bytes()
+    with monkeypatch.context() as patch:
+        if recorded:
+            patch.setattr(sampling, "observe_once", lose_after_record)
+        else:
+            patch.setattr(fixture.runner, "power_loss", True)
+        with pytest.raises(SystemExit):
+            _run(fixture, parent)
+    with parent.acquire_lock():
+        state = parent.load(fixture.store)
+        child = parent.child_file(state, state.discovery)
+        assert state.initialized_children == (state.discovery.slot,)
+    child.path.unlink()
+    (state.profile.case_path / "results" / (state.run_id + ".json")).unlink()
+    if recorded:
+        # Even a stale parent cannot erase observations in the bound store.
+        parent.path.write_bytes(initial)
+    reason = "orphan-observations" if recorded else "initialized-child-missing"
+    with pytest.raises(AlternativesError, match=reason):
+        _run(fixture, parent, "resume")
+    assert len(fixture.runner.attempts) == 1
+    assert not child.path.exists()

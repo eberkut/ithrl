@@ -22,6 +22,7 @@ from ithrl.case.filesystem import (
     reject_symlink_components,
     validate_existing_root,
 )
+from ithrl.case.filesystem import sync_directory as _sync_directory
 from ithrl.cli.fuzz_output import FuzzOutput
 from ithrl.context import content_digest
 from ithrl.execution import ResolvedExecutionPlan
@@ -111,15 +112,6 @@ def _read_private(path: Path) -> str:
     raw = read_safe_text(path, max_bytes=_MAX_BYTES, label="fuzz metadata")
     loads_json(raw, label="fuzz metadata")
     return raw
-
-
-def _sync_directory(path: Path) -> None:
-    if os.name == "posix":
-        descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
 
 
 def _save_private(path: Path, model: BaseModel) -> None:

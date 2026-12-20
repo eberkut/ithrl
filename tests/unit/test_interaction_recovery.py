@@ -20,6 +20,7 @@ from ithrl.interactions.storage import InteractionStateFile
 from ithrl.run_state import SampledRunStateFile
 from native_support.comparison import CountedFixtureRunner
 from native_support.interaction import campaign, run
+from storage_support import interrupt_child_creation
 
 
 def test_process_loss_keeps_unresolved_dispatch_and_never_redispatches_it(tmp_path: Path) -> None:
@@ -40,6 +41,15 @@ def test_process_loss_keeps_unresolved_dispatch_and_never_redispatches_it(tmp_pa
     usage = SampledRunStateFile._usage(pending[0], (), result.blocks, now=result.recorded_at)
     assert usage.pending_runner_seconds == 1
     assert result.confirmation().confirmed is None
+    unmarked = result.state.model_copy(update={"initialized_children": ()})
+    for changed in (
+        result.model_copy(update={"runs": (), "blocks": ()}),
+        result.model_copy(update={"state": unmarked}),
+    ):
+        with pytest.raises(ValueError, match="child progress"):
+            type(changed).model_validate_json(changed.model_dump_json())
+        with pytest.raises(ValueError, match="child progress"):
+            changed.validate_for_case(fixture.evidence)
 
 
 def test_recorded_observation_is_reconciled_without_repeating_the_attempt(
@@ -246,47 +256,55 @@ def test_snapshot_failure_preserves_the_primary_execution_exception(
         assert captured.value.__cause__ is failure
 
 
+@pytest.mark.parametrize("boundary", ["child", "parent"])
+def test_unsynced_initialization_does_not_advance_the_failure_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, boundary: str
+) -> None:
+    import ithrl.families.storage as storage
+    import ithrl.run_state as run_state
+
+    fixture, profile, parent = campaign(tmp_path)
+    with parent.acquire_lock():
+        state = parent.load(fixture.store)
+        child = parent.child_file(state, state.members[0])
+    before = parent.path.read_bytes()
+    target = child.path if boundary == "child" else parent.path
+    sync = storage.sync_directory
+    failures: list[OSError] = []
+
+    def fail_after_rename(directory: Path) -> None:
+        if directory == target.parent and target.exists() and target.read_bytes() != before:
+            failures.append(OSError("directory sync failed"))
+            raise failures[-1]
+        sync(directory)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(run_state, "_sync_directory", fail_after_rename)
+        patch.setattr(storage, "sync_directory", fail_after_rename)
+        with pytest.raises(OSError, match="directory sync failed") as caught:
+            run(fixture, parent)
+    assert caught.value is failures[0]
+    snapshot = load_interaction_result(profile.case_path / "results" / f"{state.run_id}.json")
+    assert snapshot.state.initialized_children == ()
+    assert snapshot.runs == ()
+    assert not fixture.runner.attempts
+
+    # A crash can lose the unsynced rename.
+    if boundary == "child":
+        child.path.unlink()
+    else:
+        assert len(failures) == 2
+        parent.path.write_bytes(before)
+    assert run(fixture, parent, "resume").state.phase == "review"
+    assert len(fixture.runner.attempts) == 12
+
+
 @pytest.mark.parametrize("partial", [False, True])
 def test_child_creation_recovers_a_real_process_exit_without_claiming_staging_progress(
     tmp_path: Path, partial: bool
 ) -> None:
     fixture, profile, state = campaign(tmp_path)
-    script = """
-import os
-import sys
-from pathlib import Path
-from ithrl.interactions.contracts import InteractionState
-from ithrl.interactions.storage import InteractionStateFile
-from ithrl.families.storage import read_private_json
-from ithrl.execution.budget import SamplingAttemptCost
-from ithrl.observations import ObservationStore
-import ithrl.run_state as sampled
-
-parent = InteractionStateFile.open(Path(sys.argv[1]))
-temporary = sampled.tempfile.mkstemp
-def interrupt(*args, **kwargs):
-    descriptor, name = temporary(*args, **kwargs)
-    if kwargs.get("prefix") == ".sampled-state-":
-        if sys.argv[2] == "partial":
-            os.write(descriptor, b'{"schema_version":')
-            os.fsync(descriptor)
-        os._exit(73)
-    return descriptor, name
-sampled.tempfile.mkstemp = interrupt
-with parent.acquire_lock():
-    state = InteractionState.model_validate_json(read_private_json(parent.path))
-    store = ObservationStore(state.observation_store)
-    parent.ensure_child(state, state.members[0], store,
-                        cost=SamplingAttemptCost(provider_calls=0, runner_seconds=1))
-raise AssertionError("child publication did not reach temporary creation")
-"""
-    result = subprocess.run(  # noqa: S603 - fixed interpreter, fixture script and private paths.
-        [sys.executable, "-c", script, str(state.path), "partial" if partial else "empty"],
-        capture_output=True,
-        check=False,
-        timeout=15,
-    )
-    assert result.returncode == 73, result.stderr.decode()
+    interrupt_child_creation(state.path, "interactions", partial=partial)
     with state.acquire_lock():
         parent = state.load(fixture.store)
         directory = profile.case_path / ".runs" / parent.members[0].run_id
@@ -433,3 +451,35 @@ def test_snapshot_and_live_authority_reject_pending_time_that_differs_from_the_f
     with pytest.raises(ValueError, match="interaction pending dispatch conflicts"):
         snapshot_interaction(state, fixture.store)
     assert len(fixture.runner.attempts) == 1
+
+
+@pytest.mark.parametrize("recorded", [False, True])
+def test_child_loss_cannot_reset_dispatch_authority(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: bool
+) -> None:
+    import ithrl.sampling as sampling
+    from storage_support import lose_after_record
+
+    fixture, _, parent = campaign(tmp_path)
+    initial = parent.path.read_bytes()
+    with monkeypatch.context() as patch:
+        if recorded:
+            patch.setattr(sampling, "observe_once", lose_after_record)
+        else:
+            patch.setattr(fixture.runner, "power_loss", True)
+        with pytest.raises(SystemExit):
+            run(fixture, parent)
+    with parent.acquire_lock():
+        state = parent.load(fixture.store)
+        child = parent.child_file(state, state.members[0])
+        assert state.initialized_children == (state.members[0].slot,)
+    child.path.unlink()
+    (state.profile.case_path / "results" / (state.run_id + ".json")).unlink()
+    if recorded:
+        # Even a stale parent cannot erase observations in the bound store.
+        parent.path.write_bytes(initial)
+    reason = "orphan-observations" if recorded else "initialized-child-missing"
+    with pytest.raises(InteractionError, match=reason):
+        run(fixture, parent, "resume")
+    assert len(fixture.runner.attempts) == 1
+    assert not child.path.exists()

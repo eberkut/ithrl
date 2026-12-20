@@ -412,29 +412,45 @@ def test_compatible_query_requires_every_reuse_identity(
     assert _reusable(store) == ()
 
 
-def test_compatible_query_can_filter_role_candidate_and_arm(tmp_path: Path) -> None:
+@pytest.mark.parametrize("read_only", [False, True])
+def test_compatible_query_can_filter_role_candidate_and_arm(
+    tmp_path: Path, read_only: bool
+) -> None:
     store = ObservationStore(tmp_path / "observations.sqlite")
+    expected = _observation(attempt=1)
     store.append_many(
         (
-            _observation(attempt=1),
-            _observation(
-                attempt=1,
-                candidate_digest="original",
-                role=ObservationRole.CALIBRATION,
-                arm=ObservationArm.BASELINE,
-            ),
+            expected,
+            _observation(attempt=1, candidate_digest="other"),
+            _observation(attempt=1, role=ObservationRole.CONFIRMATION),
+            _observation(attempt=1, arm=ObservationArm.BASELINE),
         )
     )
 
     observations = store.list_compatible(
         _identity(),
-        role=ObservationRole.CALIBRATION,
-        candidate_digest="original",
-        arm=ObservationArm.BASELINE,
+        role=expected.role,
+        candidate_digest=expected.candidate_digest,
+        arm=expected.arm,
+        read_only=read_only,
     )
 
-    assert len(observations) == 1
-    assert observations[0].candidate_digest == "original"
+    assert observations == (expected,)
+
+
+def test_read_only_compatible_query_does_not_create_missing_store(tmp_path: Path) -> None:
+    store = ObservationStore(tmp_path / "missing" / "observations.sqlite")
+
+    with pytest.raises(ObservationStoreError, match="cannot query observation database"):
+        store.list_compatible(
+            _identity(),
+            candidate_digest="candidate",
+            role=ObservationRole.SEARCH,
+            arm=ObservationArm.CANDIDATE,
+            read_only=True,
+        )
+
+    assert not store.path.parent.exists()
 
 
 def test_attempt_counts_distinguish_valid_and_operational_outcomes(tmp_path: Path) -> None:

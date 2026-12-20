@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shlex
@@ -462,14 +463,31 @@ def command_boundary(
                 function(*args, **kwargs)
             except typer.Exit:
                 raise
-            except typer.Abort:
-                fail(
-                    "Selection cancelled.",
-                    ExitCode.CANCELLED,
+            except (KeyboardInterrupt, asyncio.CancelledError, typer.Abort) as error:
+                if command not in {"alternatives", "interaction", "ablate"}:
+                    fail(
+                        "Selection cancelled."
+                        if isinstance(error, typer.Abort)
+                        else "Command cancelled.",
+                        ExitCode.CANCELLED,
+                        output_format,
+                        command,
+                        "cancelled",
+                    )
+                # A second interruption can prevent recovery of a family's durable usage.
+                family = "ablation" if command == "ablate" else command
+                render_family_report(
+                    {
+                        "schema_version": 1,
+                        "kind": f"{family}-error",
+                        "status": "interrupted",
+                        "error_code": f"{family}-interrupted",
+                        "exit_code": int(ExitCode.CANCELLED),
+                        "provider_call_accounting": "unknown",
+                    },
                     output_format,
-                    command,
-                    "cancelled",
                 )
+                raise typer.Exit(ExitCode.CANCELLED) from None
             except OSError as error:
                 fail(
                     f"filesystem operation failed: {error}",
@@ -691,7 +709,7 @@ def fail_sampled(
             ),
             output_format,
         )
-    except (OSError, KeyboardInterrupt):
+    except (OSError, KeyboardInterrupt, asyncio.CancelledError):
         # A closed output stream must not reach the deterministic command boundary,
         # which would incorrectly assert that no provider calls were made.
         raise typer.Exit(code) from None
@@ -701,6 +719,10 @@ def fail_sampled(
 def _sampled_error_next_action(error_code: str) -> str:
     """Give stable guidance without echoing private diagnostics."""
 
+    if error_code in {"native-selection-interrupted", "sampled-preflight-interrupted"}:
+        return "Model execution did not start. Retry the same command when ready."
+    if error_code in {"sampled-run-interrupted", "sampled-run-incomplete"}:
+        return "Inspect the saved run and observation store before continuing."
     if error_code == "sampled-reduction-plan-required":
         return "Supply --experiment with a complete sampled reduction TOML plan, then inspect --dry-run."
     if error_code in {"sampling-budget-required", "sampling-budget-too-small"}:

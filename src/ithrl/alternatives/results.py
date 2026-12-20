@@ -6,12 +6,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import field_validator, model_validator
 
 from ithrl.alternatives.contracts import (
     MAX_ALTERNATIVES_BYTES,
     AlternativesState,
-    Contract,
     FamilyChild,
 )
 from ithrl.alternatives.inference import AlternativePreservation, confirm_preservation
@@ -28,16 +27,17 @@ from ithrl.alternatives.storage import read_private_json
 from ithrl.case import CaseEvidence
 from ithrl.case.filesystem import rename_noreplace
 from ithrl.context import content_digest
-from ithrl.execution import ExecutionPlanMetadata
 from ithrl.execution.budget import sampling_attempt_cost
 from ithrl.families.collection import make_confirmation_plan
 from ithrl.families.results import (
+    FamilyEvidence,
     block_matches_model,
     family_block_eligible,
     family_usage,
     validate_collection_order,
     validate_family_extension,
     validate_family_observations,
+    validate_initialized_runs,
     write_family_snapshot,
 )
 from ithrl.observations import ObservationIdentity, SamplingBlockEvidence
@@ -47,16 +47,10 @@ from ithrl.statistics import BinomialSample
 from ithrl.text_sections import TextSectionRemoval
 
 
-class AlternativesEvidence(Contract):
+class AlternativesEvidence(FamilyEvidence[AlternativesState, Literal["alternatives-evidence"]]):
     """Resolved child observations; stored state never supplies a statistical verdict."""
 
-    schema_version: Literal[1] = 1
     kind: Literal["alternatives-evidence"] = "alternatives-evidence"
-    state: AlternativesState = Field(repr=False)
-    runs: tuple[SampledRunState, ...] = Field(repr=False)
-    blocks: tuple[SamplingBlockEvidence, ...] = Field(repr=False)
-    execution_metadata: ExecutionPlanMetadata
-    recorded_at: datetime
 
     @field_validator("recorded_at")
     @classmethod
@@ -133,6 +127,7 @@ class AlternativesEvidence(Contract):
             raise ValueError("alternative calibration review differs from its recorded evidence")
         validate_discovery(self)
         _validate_member_order(self)
+        validate_initialized_runs(state.initialized_children, self.runs)
         return self
 
     def _validate_child_intent(self, child: FamilyChild) -> None:
@@ -228,6 +223,7 @@ class AlternativesEvidence(Contract):
     def validate_for_case(self, evidence: CaseEvidence) -> None:
         """Re-derive partitions and frozen edits without loading a runner or database."""
 
+        validate_initialized_runs(self.state.initialized_children, self.runs)
         profile = self.state.profile
         if evidence.digest != profile.execution_plan.case_digest:
             raise ValueError("alternative evidence belongs to different case evidence")
@@ -682,6 +678,7 @@ def _validate_extension(previous: AlternativesEvidence, result: AlternativesEvid
         or old.observation_store != new.observation_store
         or old.observation_store_identity != new.observation_store_identity
         or old.implementation_digest != new.implementation_digest
+        or new.initialized_children[: len(old.initialized_children)] != old.initialized_children
         or old.discovery != new.discovery
         or result.recorded_at < previous.recorded_at
         or new.trials[: len(old.trials)] != old.trials

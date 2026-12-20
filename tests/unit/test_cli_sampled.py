@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import shlex
@@ -17,6 +18,7 @@ import typer
 from typer._click import termui
 
 import ithrl.cli.sampled as sampled
+from ithrl.calibration import SampledCalibrationResult
 from ithrl.case import CaseEvidence, CaseWorkspace
 from ithrl.cli.output import ExitCode, OutputFormat, SampledOutput, render_sampled
 from ithrl.execution import CapabilityProfile, ResourceLimits, SafetyPolicy
@@ -27,6 +29,7 @@ from ithrl.experiment import (
     SampledExperimentDefinition,
 )
 from ithrl.observations import ObservationOutcome
+from ithrl.results import CalibrationOutcome, CalibrationStopReason
 from ithrl.synthetic import extract_inference
 from ithrl.workflow import PreparedExperiment
 
@@ -310,6 +313,7 @@ def test_acknowledgement_required_or_declined_before_store_writes(
     [
         (RuntimeError("PRIVATE_EXCEPTION"), "incomplete", ExitCode.PROVIDER),
         (KeyboardInterrupt(), "interrupted", ExitCode.CANCELLED),
+        (asyncio.CancelledError(), "interrupted", ExitCode.CANCELLED),
     ],
 )
 def test_post_dispatch_failures_never_claim_zero_or_expose_exception_text(
@@ -352,16 +356,16 @@ def test_outcomes_have_truthful_accounting_and_only_safe_continuations(
     prepared_case: _PreparedCase,
     services: tuple[Mock, Mock, Mock],
     capsys: pytest.CaptureFixture[str],
-    outcome: str,
-    stop_reason: str,
+    outcome: CalibrationOutcome,
+    stop_reason: CalibrationStopReason,
     retry_safe: bool,
     remaining: bool,
     expected_exit: ExitCode | None,
     continuation: bool,
 ) -> None:
     observations = (
-        SimpleNamespace(valid=True, allows_fresh_attempt=Mock(return_value=True)),
-        SimpleNamespace(
+        Mock(valid=True, allows_fresh_attempt=Mock(return_value=True)),
+        Mock(
             valid=False,
             allows_fresh_attempt=Mock(return_value=retry_safe),
             outcome=ObservationOutcome.RUNNER_ERROR,
@@ -370,7 +374,7 @@ def test_outcomes_have_truthful_accounting_and_only_safe_continuations(
             attempt_evidence=SimpleNamespace(reason_code="child-timeout"),
         ),
     )
-    result = SimpleNamespace(observations=observations)
+    result = SampledCalibrationResult(outcome, stop_reason, observations)
     summary = SimpleNamespace(
         provider_calls_started=2,
         provider_calls_may_have_started=2,
@@ -516,19 +520,21 @@ def test_store_lifecycle_hardlinks_refused_before_ack_or_write(
 
 
 @pytest.mark.parametrize("stage", ["preflight", "render", "store"])
-def test_ctrl_c_before_dispatch_is_sampled_and_explicitly_unstarted(
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, asyncio.CancelledError])
+def test_interruption_before_dispatch_is_sampled_and_explicitly_unstarted(
     prepared_case: _PreparedCase,
     services: tuple[Mock, Mock, Mock],
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     stage: str,
+    interrupt: type[BaseException],
 ) -> None:
     if stage == "preflight":
-        monkeypatch.setattr(sampled, "_preflight_report", Mock(side_effect=KeyboardInterrupt()))
+        monkeypatch.setattr(sampled, "_preflight_report", Mock(side_effect=interrupt))
     elif stage == "render":
-        monkeypatch.setattr(sampled, "render_sampled", Mock(side_effect=KeyboardInterrupt()))
+        monkeypatch.setattr(sampled, "render_sampled", Mock(side_effect=interrupt))
     else:
-        services[0].side_effect = KeyboardInterrupt()
+        services[0].side_effect = interrupt
     with pytest.raises(typer.Exit) as raised:
         _invoke(prepared_case, acknowledge_model_execution=True)
     assert raised.value.exit_code == ExitCode.CANCELLED
@@ -600,7 +606,7 @@ def test_ambiguous_or_overbound_summary_cannot_be_rendered_as_known_calls(
     possible: int,
 ) -> None:
     services[1].side_effect = None
-    services[1].return_value = SimpleNamespace(observations=())
+    services[1].return_value = SampledCalibrationResult("incomplete", "unsafe-retry", ())
     services[2].side_effect = None
     services[2].return_value = SimpleNamespace(
         root=prepared_case.workspace.root / "results/fixture",

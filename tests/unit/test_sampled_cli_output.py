@@ -360,6 +360,10 @@ def test_output_has_no_native_content_channels_or_unsafe_terminal_metadata(
         ({"status": "incomplete", "stop_reason": "unsafe-prior-attempt"}, ExitCode.INCONCLUSIVE),
         ({"status": "refused", "confirmation_result": "refused"}, ExitCode.UNSUPPORTED),
         ({"status": "interrupted", "stop_reason": "user-interrupt"}, ExitCode.CANCELLED),
+        (
+            {"status": "interrupted", "runner_error_category": "provider-call-limit"},
+            ExitCode.CANCELLED,
+        ),
     ],
 )
 def test_exit_codes_separate_statistical_and_operational_outcomes(

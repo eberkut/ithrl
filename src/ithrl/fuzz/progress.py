@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Generator
-from functools import lru_cache
-from pathlib import Path
 from typing import Annotated, Literal, cast
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -15,18 +12,6 @@ from ithrl.fuzz.contracts import MAX_FUZZ_CANDIDATES, FuzzCampaignConfig, FuzzOu
 from ithrl.fuzz.simplify import MutationDecision, SimplificationResult, simplification_steps
 from ithrl.mutation import MAX_MUTATION_TEXT_BYTES, TextMutation
 from ithrl.observations import SamplingBlockPlan
-
-
-@lru_cache(maxsize=1)
-def campaign_implementation_digest() -> str:
-    """Bind recovery to the actual generator, traversal and orchestration implementation."""
-
-    return content_digest(
-        {
-            name: hashlib.sha256(Path(__file__).with_name(name).read_bytes()).hexdigest()
-            for name in ("generation.py", "simplify.py", "progress.py", "campaign.py")
-        }
-    )
 
 
 class _Progress(BaseModel):

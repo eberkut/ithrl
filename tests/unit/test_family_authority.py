@@ -55,7 +55,7 @@ def _pending(tmp_path: Path) -> tuple[_Campaign, tuple[FamilyRun[InteractionChil
                     runner_seconds=owned.cost.runner_seconds,
                 ),
             )
-        runs = owned.authority._runs(owned.state)
+        _, runs = owned.authority._state_and_runs()
     assert fixture.runner.attempts == []
     assert _protected_source(tmp_path / "case") == before
     return owned, runs
@@ -118,12 +118,17 @@ def test_pending_work_cannot_renew_the_common_confirmation_deadline(tmp_path: Pa
 
 def test_previous_member_must_have_a_block_for_the_current_phase(tmp_path: Path) -> None:
     owned, runs = _pending(tmp_path)
-    assert (
-        previous_members_refusal(
-            owned.state.members, runs, member_index=1, role="confirmation", prefix="interaction"
+    for available in ((), runs):
+        assert (
+            previous_members_refusal(
+                owned.state.members,
+                available,
+                member_index=1,
+                role="confirmation",
+                prefix="interaction",
+            )
+            == "interaction-earlier-member-incomplete"
         )
-        == "interaction-earlier-member-incomplete"
-    )
 
 
 def test_global_pacing_refuses_a_clock_before_recorded_progress(tmp_path: Path) -> None:
@@ -137,7 +142,7 @@ def test_global_pacing_refuses_a_clock_before_recorded_progress(tmp_path: Path) 
         owned = _Campaign(
             fixture.evidence, fixture.prepared, parent, fixture.store, lambda: datetime.now(UTC)
         )
-        runs = owned.authority._runs(owned.state)
+        _, runs = owned.authority._state_and_runs()
         latest = max(
             item.observation.recorded_at for block in review.blocks for item in block.attempts
         )

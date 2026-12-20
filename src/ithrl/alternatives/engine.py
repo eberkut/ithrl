@@ -204,7 +204,12 @@ class _Campaign:
         self.state = updated
 
     def child(self, child: FamilyChild) -> SampledRunStateFile:
-        return self.file.ensure_child(self.state, child, self.store, cost=self.cost)
+        instance = self.file.ensure_child(self.state, child, self.store, cost=self.cost)
+        if child.slot not in self.state.initialized_children:
+            self.state = self.file.load(self.store)
+        elif not instance.path.exists():
+            raise AlternativesError("alternative-initialized-child-missing")
+        return instance
 
     def snapshot(self) -> AlternativesEvidence:
         # A write may fail before or after rename. Only the durable parent authorizes
@@ -284,6 +289,7 @@ class _Campaign:
             family_files=tuple(
                 self.file.child_file(self.state, intent)
                 for intent in (self.state.discovery, *self.state.members)
+                if intent.slot in self.state.initialized_children
             ),
             store=self.store,
             authority=self.authority,
@@ -311,7 +317,6 @@ class _Campaign:
             child.slot != "discovery" and block.candidate_counts.matches < 2
         ):
             self.update(phase="stopped", refusal="alternatives-calibration-failed")
-            self.snapshot()
             return False
         return True
 
@@ -344,7 +349,6 @@ class _Campaign:
                 if not await self.calibration(member):
                     return
             self.update(phase="review", refusal=None)
-            self.snapshot()
 
     async def examine(self) -> DiscoveryTrial | None:
         proposal = self.state.active_proposal
@@ -433,7 +437,6 @@ class _Campaign:
         )
         if not selected:
             self.update(phase="stopped", refusal="alternatives-no-selection")
-            self.snapshot()
             return
         members: list[FamilyChild] = []
         for index, selection in enumerate(selected, 1):
@@ -550,7 +553,6 @@ class _Campaign:
             if not result.complete:
                 return
         self.update(phase="complete", refusal=None)
-        self.snapshot()
 
 
 async def run_alternatives(
@@ -573,10 +575,22 @@ async def run_alternatives(
             result = _snapshot_owned(state_file, store, clock)
             result.validate_for_case(evidence)
             return result
+        if state.phase != "review" or action == "confirm":
+            state_file.sync_initialized(
+                store,
+                (
+                    state_file.child_file(state, child)
+                    for child in (state.discovery, *state.members)
+                    if child.slot in state.initialized_children
+                ),
+            )
         campaign = _Campaign(evidence, prepared, state_file, store, clock)
         # Revalidate the complete durable history before an invocation can authorize
         # another dispatch. The same model validates published offline evidence.
-        campaign.snapshot().validate_for_case(evidence)
+        initial = campaign.snapshot()
+        initial.validate_for_case(evidence)
+        if state.phase == "review" and action != "confirm":
+            return initial
         try:
             if action == "confirm" and campaign.state.phase == "review":
                 campaign.open_confirmation()
@@ -584,13 +598,13 @@ async def run_alternatives(
                 await campaign.discover()
             elif campaign.state.phase == "confirmation":
                 await campaign.confirm()
+            return campaign.snapshot()
         except BaseException as execution_error:
             try:
                 campaign.snapshot()
             except Exception as snapshot_error:
                 raise execution_error from snapshot_error
             raise
-        return campaign.snapshot()
 
 
 def snapshot_alternatives(
@@ -608,27 +622,17 @@ def snapshot_alternatives(
 def _snapshot_owned(
     state_file: AlternativesStateFile, store: ObservationStore, clock: Callable[[], datetime]
 ) -> AlternativesEvidence:
-    state = state_file.load(store)
-    path = state.profile.case_path / "results" / (state.run_id + ".json")
-    if state.phase in {"complete", "stopped"} and path.exists():
-        published = load_alternatives_result(path)
-        if published.state == state:
-            return published
-    runs: list[SampledRunState] = []
-    blocks: list[SamplingBlockEvidence] = []
-    for child in (state.discovery, *state.members):
-        file = state_file.child_file(state, child)
-        if file.path.exists():
-            with file.acquire_lock(store, recover_store=False):
-                current, _, resolved = file._read_validated(store)
-                runs.append(current)
-                blocks.extend(resolved)
-    result = AlternativesEvidence(
-        state=state,
-        runs=tuple(runs),
-        blocks=tuple(blocks),
-        execution_metadata=state.profile.execution_plan.inspection_metadata,
-        recorded_at=clock(),
+    resolved: list[SamplingBlockEvidence] = []
+    state, children = state_file.load_with_children(store, snapshot_blocks=resolved)
+    return AlternativesEvidence.snapshot(
+        state_file,
+        state,
+        children,
+        resolved,
+        path=state.profile.case_path / "results" / (state.run_id + ".json"),
+        terminal=state.phase in {"complete", "stopped"},
+        load=load_alternatives_result,
+        write=write_alternatives_result,
+        metadata=state.profile.execution_plan.inspection_metadata,
+        clock=clock,
     )
-    write_alternatives_result(path, result)
-    return result

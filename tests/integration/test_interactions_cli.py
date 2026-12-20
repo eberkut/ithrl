@@ -22,6 +22,8 @@ from ithrl.experiment import parse_experiment_toml
 from ithrl.interactions.preparation import load_interaction_profile
 from ithrl.mutation import ContextSelection
 from ithrl.synthetic import extract_inference
+from native_support.preparation import ReceiptInputs
+from native_support.preparation import native_receipt as native_receipt
 
 type Inputs = tuple[CaseWorkspace, Path, tuple[str, str]]
 
@@ -298,86 +300,25 @@ def test_plan_publication_never_overwrites(inputs: Inputs, tmp_path: Path) -> No
     assert (output / "profile.json").read_bytes() == before
 
 
-@pytest.fixture(params=["codex", "copilot"])
-def native_receipt(tmp_path: Path, request: pytest.FixtureRequest) -> tuple[Inputs, Path]:
-    from ithrl.execution import ResourceLimits, SafetyPolicy, resolve_execution_plan
-    from ithrl.experiment import (
-        NativeRunnerConfig,
-        SampledCalibrationPhase,
-        SampledExperimentDefinition,
-    )
-    from ithrl.preparation import NativePreparationReceipt
-    from native_support import codex, copilot
-
-    root = tmp_path / "recorded"
-    root.mkdir(mode=0o700)
-    if request.param == "codex":
-        workspace, evidence = codex._case(root, context_sensitive=True)
-        capability = copilot._capability("final-response").model_copy(
-            update={
-                "runner_type": "codex",
-                "harness": "codex",
-                "source_schema": "codex-rollout-jsonl",
-                "reconstruction_method": "codex-app-server-inject-checkpoint-v1",
-                "provider_calls_per_attempt": 4,
-            }
-        )
-    else:
-        _, workspace, evidence = copilot._case(root, "final-response", context_sensitive=True)
-        capability = copilot._capability("final-response")
-    original = root / "original"
-    original.mkdir(mode=0o700)
-    default = parse_experiment_toml(evidence.default_experiment)
-    experiment = SampledExperimentDefinition(
-        target=default.target,
-        oracle=default.oracle,
-        runner=NativeRunnerConfig(type=request.param, required_capability_digest=capability.digest),
-        calibration=SampledCalibrationPhase(required_valid=1, minimum_matches=1, max_attempts=1),
-    )
-    report = resolve_execution_plan(
-        capability,
-        experiment,
-        evidence=evidence,
-        runner_fingerprint="recorded-native-facts",
-        safety_policy=SafetyPolicy(
-            provider_transport="allowed",
-            allowed_provider=capability.provider,
-            allowed_endpoint=capability.endpoint,
-        ),
-        resource_limits=ResourceLimits(
-            max_provider_calls=capability.provider_calls_per_attempt,
-            max_wall_time_seconds=120,
-            max_disposable_state_bytes=1024 * 1024,
-        ),
-    )
-    assert report.ready
-    assert report.plan is not None
-    receipt = root / "receipt.json"
-    atomic_write(
-        receipt,
-        NativePreparationReceipt.create(report.plan, experiment, original).model_dump_json(),
-    )
-    exact = root / "experiment.toml"
-    atomic_write(exact, experiment.to_toml())
+def receipt_arguments(native_receipt: ReceiptInputs, output: Path) -> list[str]:
     editable = tuple(
-        node.id for node in evidence.context.nodes if node.mutable and not node.protected
+        node.id
+        for node in native_receipt.evidence.context.nodes
+        if node.mutable and not node.protected
     )
-    return (workspace, receipt, (editable[0], editable[1])), exact
-
-
-def receipt_arguments(native_receipt: tuple[Inputs, Path], output: Path) -> list[str]:
-    inputs, exact = native_receipt
-    values = arguments(inputs, output)
+    values = arguments(
+        (native_receipt.workspace, native_receipt.receipt, (editable[0], editable[1])), output
+    )
     values[values.index("--profile")] = "--preflight"
     values[values.index("--max-provider-calls") + 1] = "1000"
     values[values.index("--max-wall-time") + 1] = "50000"
     values[values.index("--freshness") + 1] = "86400"
-    return [*values, "--experiment", str(exact)]
+    return [*values, "--experiment", str(native_receipt.experiment)]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
 def test_receipt_preparation_and_native_ack_gate(
-    native_receipt: tuple[Inputs, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    native_receipt: ReceiptInputs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from ithrl.cli import native
 
@@ -397,15 +338,15 @@ def test_receipt_preparation_and_native_ack_gate(
         json.loads(executing.output)["error_code"]
         == "interaction-execution-acknowledgment-required"
     )
-    assert not (native_receipt[0][0].root / ".runs").exists()
+    assert not (native_receipt.workspace.root / ".runs").exists()
     detect.assert_not_called()
 
 
 @pytest.mark.parametrize("corruption", ["duplicate", "nonfinite", "depth"])
 def test_receipt_json_is_strict_before_typed_parsing(
-    native_receipt: tuple[Inputs, Path], tmp_path: Path, corruption: str
+    native_receipt: ReceiptInputs, tmp_path: Path, corruption: str
 ) -> None:
-    receipt = native_receipt[0][1]
+    receipt = native_receipt.receipt
     text = receipt.read_text()
     if corruption == "duplicate":
         text = text.replace("{", '{"schema_version":2,', 1)
@@ -709,7 +650,7 @@ def test_hot_store_requires_active_bound_authority(
 
 @pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
 def test_native_hot_store_requires_ack_before_recovery_or_preflight(
-    native_receipt: tuple[Inputs, Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    native_receipt: ReceiptInputs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from typing import NoReturn
 
@@ -741,7 +682,7 @@ def test_native_hot_store_requires_ack_before_recovery_or_preflight(
     assert result.exit_code == 0, result.output
     profile = load_interaction_profile(output)
     plan = profile.execution_plan
-    evidence = native_receipt[0][0].load()
+    evidence = native_receipt.workspace.load()
     prepared = PreparedExperiment(
         experiment=profile.experiment,
         runner=RecordedNativeRunner(profile),
@@ -880,6 +821,7 @@ def test_terminal_snapshot_refuses_journal_created_after_initial_read_only_check
         child_file = state_file.ensure_child(
             state, state.members[0], store, cost=recorded_interaction_cost(state.profile).cost
         )
+        state = state_file.load(store)
         state_file.write(replace_state(state, phase="stopped", refusal="ineligible-block"))
     result_path = state.profile.case_path / "results" / (state.run_id + ".json")
     assert not result_path.exists()
@@ -887,12 +829,12 @@ def test_terminal_snapshot_refuses_journal_created_after_initial_read_only_check
     child_before = child_file.path.read_bytes()
     validated = interactions._validated_store
     captured: dict[Path, tuple[int, bytes]] = {}
-    validate_existing = ObservationStore.validate_existing
+    read_layout = ObservationStore._rollback_read_layout
     validation_stages: list[bool] = []
 
-    def track_validation(self: ObservationStore, *, strict_layout: bool = True) -> None:
+    def track_validation(self: ObservationStore) -> dict[Path, tuple[int, ...]]:
         validation_stages.append(bool(captured))
-        validate_existing(self, strict_layout=strict_layout)
+        return read_layout(self)
 
     def dirty_after_validation(path: Path, *, require_existing: bool) -> ObservationStore:
         existing = validated(path, require_existing=require_existing)
@@ -910,7 +852,7 @@ def test_terminal_snapshot_refuses_journal_created_after_initial_read_only_check
     recovery = Mock(side_effect=AssertionError("terminal snapshot must not recover"))
     monkeypatch.setattr(interactions, "_validated_store", dirty_after_validation)
     monkeypatch.setattr(interactions, "_prepare_runtime", runtime)
-    monkeypatch.setattr(ObservationStore, "validate_existing", track_validation)
+    monkeypatch.setattr(ObservationStore, "_rollback_read_layout", track_validation)
     monkeypatch.setattr(ObservationStore, "recover_existing", recovery)
     result = CliRunner().invoke(
         app, ["interaction", "resume", str(state_file.path.parent), "--format", "json"]
@@ -1028,9 +970,9 @@ def test_operator_preparation_refuses_mismatched_execution_inputs(
 
 
 def test_operator_receipt_refuses_a_different_oracle(
-    native_receipt: tuple[Inputs, Path], tmp_path: Path
+    native_receipt: ReceiptInputs, tmp_path: Path
 ) -> None:
-    receipt = native_receipt[0][1]
+    receipt = native_receipt.receipt
     payload = json.loads(receipt.read_text())
     payload["oracle_digest"] = "0" * 64
     receipt.write_text(json.dumps(payload))

@@ -7,11 +7,7 @@ from typing import cast
 
 from ithrl.alternatives.contracts import AlternativesError, AlternativesState, FamilyChild
 from ithrl.alternatives.search import DiscoveryProposal
-from ithrl.alternatives.storage import (
-    AlternativesStateFile,
-    initial_child_state,
-    read_private_json,
-)
+from ithrl.alternatives.storage import AlternativesStateFile
 from ithrl.case import CaseWorkspace
 from ithrl.context import content_digest
 from ithrl.execution.budget import SamplingAttemptCost, sampling_attempt_cost
@@ -21,14 +17,11 @@ from ithrl.families.authority import (
     family_pacing_delay,
     final_selections_refusal,
     previous_members_refusal,
-    read_family_runs,
     remaining_attempts,
+    resolve_family_runs,
 )
 from ithrl.families.collection import make_confirmation_plan
-from ithrl.observations import (
-    ObservationStore,
-    SamplingBlockPlan,
-)
+from ithrl.observations import ObservationStore, SamplingBlockPlan
 from ithrl.run_state import FamilyAdmission, SampledRunStateFile
 from ithrl.runner import prepare_candidate
 
@@ -72,24 +65,20 @@ class FamilyAuthority:
             raise AlternativesError("alternative-plan-binding-mismatch")
         return removed
 
-    def _state(self, store: ObservationStore) -> AlternativesState:
-        self.state_file.require_lock()
-        if store.path.absolute() != self.store.path.absolute():
-            raise AlternativesError("alternative-observation-store-mismatch")
-        return self.state_file.load(store)
-
-    def _runs(self, state: AlternativesState) -> tuple[_ChildEvidence, ...]:
-        config = state.profile.configuration
-        runs = read_family_runs(
-            (state.discovery, *state.members),
-            child_file=lambda child: self.state_file.child_file(state, child),
-            expected_state=lambda child: initial_child_state(state, child, cost=self.cost),
+    def _state_and_runs(self) -> tuple[AlternativesState, tuple[_ChildEvidence, ...]]:
+        state, children = self.state_file.load_with_children(self.store)
+        if self.cost != sampling_attempt_cost(
+            state.profile.execution_plan.capability, state.profile.execution_plan.resource_limits
+        ):
+            raise AlternativesError("alternative-attempt-cost-mismatch")
+        runs = resolve_family_runs(
+            children,
             store=self.store,
-            read_json=read_private_json,
             error=AlternativesError,
             runner_seconds=self.cost.runner_seconds,
             prefix="alternative",
         )
+        config = state.profile.configuration
         for current in runs:
             child = current.child
             removed = child.candidate.removed_context_ids
@@ -108,7 +97,7 @@ class FamilyAuthority:
                 )
             ):
                 raise AlternativesError("alternative-child-intent-mismatch")
-        return runs
+        return state, runs
 
     def validate(
         self,
@@ -128,8 +117,11 @@ class FamilyAuthority:
         plan: SamplingBlockPlan,
         now: datetime,
     ) -> tuple[AlternativesState, tuple[_ChildEvidence, ...]]:
-        state = self._state(store)
+        self.state_file.require_lock()
+        if store.path.absolute() != self.store.path.absolute():
+            raise AlternativesError("alternative-observation-store-mismatch")
         state_file._require_lock(store)
+        state, runs = self._state_and_runs()
         children = (state.discovery, *state.members)
         child = next(
             (
@@ -141,12 +133,8 @@ class FamilyAuthority:
         )
         if child is None:
             raise AlternativesError("alternative-foreign-child")
-        runs = self._runs(state)
         current = next((run for run in runs if run.child == child), None)
-        # _runs just resolved this canonical child's exact state and observations
-        # under the held parent/current-child/store locks. Reuse that one fresh
-        # read throughout this synchronous admission; no callback or wait intervenes.
-        if current is None:
+        if current is None or child.slot not in state.initialized_children:
             raise AlternativesError("alternative-child-intent-mismatch")
         if now.tzinfo is None or now.utcoffset() is None or now < state.started_at:
             raise AlternativesError("alternative-clock-invalid")

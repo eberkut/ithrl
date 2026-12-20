@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from enum import StrEnum
-from typing import Annotated, Literal
+from functools import lru_cache
+from pathlib import Path
+from typing import Annotated, Literal, override
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ithrl.context import content_digest
+from ithrl.execution.implementation import implementation_digest
 from ithrl.experiment import (
     MAX_SAMPLING_FRESHNESS_SECONDS,
     SampledCalibrationPhase,
@@ -40,6 +43,10 @@ class FuzzScreening(_Contract):
     mutant: SamplingArmTarget
     minimum_decrease: Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 
+    @property
+    def max_attempts(self) -> int:
+        return self.original.max_attempts + self.mutant.max_attempts
+
 
 class FuzzConfirmation(_Contract):
     """Fresh fixed samples, with alpha split equally between one-sided exact bounds."""
@@ -48,6 +55,10 @@ class FuzzConfirmation(_Contract):
     mutant: SamplingArmTarget
     method: Literal["clopper-pearson-union-bound"] = "clopper-pearson-union-bound"
     alpha: Annotated[float, Field(gt=0, lt=1, allow_inf_nan=False)]
+
+    @property
+    def max_attempts(self) -> int:
+        return self.original.max_attempts + self.mutant.max_attempts
 
 
 class FuzzCampaignSettings(_Contract):
@@ -92,10 +103,26 @@ class FuzzCampaignSettings(_Contract):
         return content_digest(self.model_dump(mode="json"))
 
 
+@lru_cache(maxsize=1)
+def campaign_implementation_digest() -> str:
+    return implementation_digest(Path(__file__).parent)
+
+
 class FuzzCampaignConfig(FuzzCampaignSettings):
     """Operator settings bound to the exact unchanged original execution candidate."""
 
     original: Candidate = Field(repr=False)
+
+    @property
+    @override
+    def digest(self) -> str:
+        # Calibration uses the bound identity before campaign progress exists.
+        return content_digest(
+            {
+                **self.model_dump(mode="json"),
+                "implementation_digest": campaign_implementation_digest(),
+            }
+        )
 
     @model_validator(mode="after")
     def validate_original(self) -> FuzzCampaignConfig:

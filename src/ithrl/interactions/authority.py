@@ -13,14 +13,13 @@ from ithrl.families.authority import (
     family_pacing_delay,
     final_selections_refusal,
     previous_members_refusal,
-    read_family_runs,
     remaining_attempts,
+    resolve_family_runs,
 )
 from ithrl.families.collection import make_confirmation_plan
-from ithrl.families.storage import read_private_json
 from ithrl.interactions.contracts import InteractionChild, InteractionError, InteractionState
 from ithrl.interactions.preparation import validate_interaction_profile
-from ithrl.interactions.storage import InteractionStateFile, initial_child_state
+from ithrl.interactions.storage import InteractionStateFile
 from ithrl.observations import ObservationStore, SamplingBlockPlan
 from ithrl.run_state import FamilyAdmission, SampledRunStateFile
 
@@ -45,25 +44,20 @@ class InteractionAuthority:
         self.evidence = CaseWorkspace.open(state.profile.case_path).load()
         validate_interaction_profile(self.evidence, state.profile)
 
-    def _state(self, store: ObservationStore) -> InteractionState:
-        self.state_file.require_lock()
-        if store.path.absolute() != self.store.path.absolute():
-            raise InteractionError("interaction-observation-store-mismatch")
-        return self.state_file.load(store)
-
-    def _runs(self, state: InteractionState) -> tuple[FamilyRun[InteractionChild], ...]:
-        return read_family_runs(
-            state.members,
-            child_file=lambda child: self.state_file.child_file(state, child),
-            expected_state=lambda child: initial_child_state(state, child, cost=self.cost),
+    def _state_and_runs(self) -> tuple[InteractionState, tuple[FamilyRun[InteractionChild], ...]]:
+        state, children = self.state_file.load_with_children(self.store)
+        if self.cost != sampling_attempt_cost(
+            state.profile.execution_plan.capability, state.profile.execution_plan.resource_limits
+        ):
+            raise InteractionError("interaction-attempt-cost-mismatch")
+        runs = resolve_family_runs(
+            children,
             store=self.store,
-            read_json=lambda path: read_private_json(
-                path, error=InteractionError, prefix="interaction"
-            ),
             error=InteractionError,
             runner_seconds=self.cost.runner_seconds,
             prefix="interaction",
         )
+        return state, runs
 
     def _bound(
         self,
@@ -73,8 +67,11 @@ class InteractionAuthority:
         plan: SamplingBlockPlan,
         now: datetime,
     ) -> tuple[InteractionState, tuple[FamilyRun[InteractionChild], ...], InteractionChild]:
-        state = self._state(store)
+        self.state_file.require_lock()
+        if store.path.absolute() != self.store.path.absolute():
+            raise InteractionError("interaction-observation-store-mismatch")
         state_file._require_lock(store)
+        state, runs = self._state_and_runs()
         child = next(
             (
                 child
@@ -85,9 +82,8 @@ class InteractionAuthority:
         )
         if child is None:
             raise InteractionError("interaction-foreign-child")
-        runs = self._runs(state)
         current = next((run for run in runs if run.child == child), None)
-        if current is None:
+        if current is None or child.slot not in state.initialized_children:
             raise InteractionError("interaction-child-intent-mismatch")
         if now.tzinfo is None or now.utcoffset() is None or now < state.started_at:
             raise InteractionError("interaction-clock-invalid")

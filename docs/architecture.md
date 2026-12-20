@@ -73,8 +73,10 @@ Digests identify the inputs and configuration used for each measurement:
   and reconstruction boundary to the case and experiment.
 - The candidate digest binds the retained/removed partition and any supported text mutation to
   that plan and source identities.
-- The runner fingerprint identifies behavior-relevant runtime configuration. Observation identity
-  additionally includes target and algorithm digests; each attempt has its own binding.
+- The runner fingerprint identifies behavior-relevant runtime configuration. Native runners
+  also fingerprint their worker, materialization and isolation code and recheck it before each
+  attempt. Observation identity additionally includes target and algorithm digests; each attempt
+  has its own binding.
 
 `execution/contracts.py` defines the full `ResolvedExecutionPlan` and its bounded,
 content-safe `ExecutionPlanMetadata`. Their identities use canonical JSON:
@@ -235,12 +237,12 @@ holdout to select another candidate.
 [ADR 0002](decisions/0002-fixed-samples-and-durable-dispatch.md) explains fixed samples, eligibility
 and recovery; [results](results.md#sampled-results) describes the resulting claims and assumptions.
 
-Fuzz campaigns record a fixed mutation order, exact bounded payloads, counts of examined proposals
-and the identity of the generator and traversal code in the collector's private sampled state.
-Calibration completes and is charged before campaign initialization. On resume, the campaign
-reconstructs traversal from the saved mutation order and validated exploratory observations without
-executing runner attempts or making provider requests. Pure candidate-admission checks may still
-run. Candidate-local admission refusals consume work without allocating a sampling block. An
+Fuzzing binds the implementation to the observation identity before calibration. Once calibration
+completes and its cost is charged, the campaign records the fixed mutation order, exact bounded
+payloads and counts of examined proposals in the collector's private sampled state. On resume, the
+campaign reconstructs traversal from the saved mutation order and validated exploratory observations
+without executing runner attempts or making provider requests. Pure candidate-admission checks may
+still run. Candidate-local admission refusals consume work without allocating a sampling block. An
 unavailable comparison ends the campaign as incomplete.
 
 Before confirmation, run state freezes the mutation and comparison policy. Resume derives completed
@@ -328,9 +330,12 @@ pacing use the same fresh read of family state. After waiting and preparing the 
 parent checks admission again before reserving the dispatch.
 
 Locks follow the order parent, child, observation store. The parent records each child creation
-intent before creating the child. Recovery matches reservations to recorded observations without
-replaying the request. Directory entries are synced before dispatch so the state files remain
-reachable after a crash.
+intent before creating the child. It records initialization only after syncing the empty child
+state and checking its observation inventory. The parent directory must then be synced before
+a snapshot can include the child or collection can dispatch an attempt. If that sync fails,
+failure reporting retries it and preserves the previous snapshot if the retry fails. Recovery can
+finish interrupted initialization, but it refuses missing initialized children and unreferenced
+observations. It matches reservations to recorded observations without replaying the request.
 
 For an interrupted SQLite transaction, active continuation checks the recorded store identity
 and private layout under the parent and store locks before permitting rollback journal recovery.
@@ -340,10 +345,11 @@ observation. See [recovery guidance](troubleshooting.md#alternatives-interaction
 Each completed comparison retains a calibration block and a final block. Offline validation checks
 observation ownership, collection order and snapshot history. A snapshot can explain a result
 without the observation store. Continuation requires the parent and child state and the original
-store.
+store. Before returning a completed or stopped family result, continuation checks that the saved
+child states and resolved observations still match the snapshot.
 
-Active runs also bind the implementation through `family_implementation_digest`. It covers the
-workflow, shared collection and evidence code, and reconstruction code for both harnesses.
+The implementation digest in `execution/implementation.py` covers the workflow, shared collection
+and validation code, and evidence, reconstruction and normalization code for both harnesses.
 Changing a covered file can prevent continuation even if the run used another harness. Keep the
 build that produced the evidence. [Ablation inspection](results.md#inspect-single-removal-ablations)
 also rebuilds the removal domain from the source case.
@@ -548,11 +554,10 @@ native turn completion.
 
 Copilot's Python SDK drives the CLI over stdio, resuming the copied prefix at the selected model
 turn, including after tool outputs, without a new user message or resume bookkeeping event.
-Selected environment tokens are passed explicitly to the SDK session; managed login uses the
-isolated configuration. When present, captured system
-guidance is restored and verified before inference; current custom-instruction and skill retrieval
-are disabled. A managed-request gate allows one inference request, verifies policy and denies shell
-execution before continuation.
+The SDK session receives selected environment tokens explicitly. Managed login uses a read-only
+configuration backed by memory. Discovery tests the same mount with a synthetic marker and checks
+that its contents do not persist. The runner restores and verifies captured system guidance before
+inference and disables current custom-instruction and skill retrieval.
 
 Copilot can restore one persistent runtime `sandbox-guidance` update between the initial session
 context and a single user task followed by its captured system message. Before forwarding, the
@@ -566,10 +571,20 @@ such as `0.00001` and `1e-05` can therefore fail verification.
 Only direct function calls with plain-text results can follow the task. A result with
 binary data, additional content blocks, citable sources or deferred tool references cannot
 be reconstructed from its text alone. The runner also rejects custom calls, task
-attachments, embedded host instructions, skill context and subagent records.
-For subagents, it checks `agentId` on the event and the older `data.agentId` and
-`data.parentToolCallId` fields.
+attachments, embedded host instructions and skill context.
 
+When enumerating primary decisions, the adapter ignores subagent messages and turn boundaries
+even when a subagent reuses the primary turn ID. Before applying edits, the runner rejects
+histories containing subagent records. Both checks recognize `agentId` on the event and the
+older `data.agentId` and `data.parentToolCallId` fields.
+
+The worker requires the native model event to match the selected model. If the outgoing JSON
+includes a model, it must also match before the worker reserves its single inference request.
+The worker accepts recognized Responses and Chat Completions fields. A final-response request
+may offer no tools.
+A shell-action request must offer only `bash`, with a string `command` argument and automatic
+tool selection. The worker accepts historical function calls and results but rejects input
+items that load new tools.
 Replay and live shell observations require direct calls from the selected assistant.
 The runner checks the message, request, start and completion for evidence of hosted
 programs, server-side tools, MCP or user-initiated calls. A matching shell name and
@@ -622,8 +637,9 @@ following it; ordinary tree inspection covers the target data.
 Attempt evidence preserves termination and cleanup state, protected-path effects, action counts,
 provider acceptance, available token usage and native-output references. Actual, additional
 possible and pending provider calls remain distinct and conservatively charged. Missing usage
-is unknown, not zero. Synchronous local filesystem work and observed disposable-state limits do
-not imply a hard filesystem quota or a hard completion deadline.
+is unknown, not zero. Both runners set `TMPDIR` inside measured attempt state and mount the
+surrounding `/tmp` read-only. Synchronous local filesystem work and observed disposable-state
+limits do not imply a hard filesystem quota or a hard completion deadline.
 
 Post-run cost reporting reads a bounded, read-only observation snapshot and applies explicitly
 selected reference prices through `costs.py`. `cost_reporting.py` keeps recorded usage separate

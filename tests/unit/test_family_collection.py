@@ -641,3 +641,32 @@ def test_delayed_family_completion_does_not_promote_late_or_unsafe_observations(
     assert len(fixture.runner.attempts) == 8
     with reopened.acquire_lock(fixture.store):
         assert reopened.load(fixture.store).pending is None
+
+
+@pytest.mark.parametrize(
+    "dependency", ["runner/codex/transcript.py", "runner/validation.py", "reduce/search.py"]
+)
+def test_resumption_identity_covers_native_result_interpretation(
+    monkeypatch: pytest.MonkeyPatch, dependency: str
+) -> None:
+    from ithrl.execution import implementation
+
+    root = Path(implementation.__file__).parent.parent
+    workflows = (root / "comparison", root / "fuzz", root / "families")
+    baseline = [implementation.implementation_digest(workflow) for workflow in workflows]
+    read = Path.read_bytes
+
+    def changed(path: Path) -> bytes:
+        data = read(path)
+        return data + b"# changed" if path == root / dependency else data
+
+    monkeypatch.setattr(Path, "read_bytes", changed)
+    for workflow, original in zip(workflows, baseline, strict=True):
+        assert implementation.implementation_digest(workflow) != original
+
+
+def test_resumption_identity_refuses_missing_package(tmp_path: Path) -> None:
+    from ithrl.execution.implementation import implementation_digest
+
+    with pytest.raises(FileNotFoundError):
+        implementation_digest(tmp_path / "missing")

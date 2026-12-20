@@ -33,7 +33,7 @@ def _plan(plan: SamplingBlockPlan, **changes: Any) -> SamplingBlockPlan:
     return SamplingBlockPlan.model_validate_json(plan.model_copy(update=changes).model_dump_json())
 
 
-@pytest.mark.parametrize("boundary", ["construct", "admit"])
+@pytest.mark.parametrize("boundary", ["construct", "refresh", "admit"])
 def test_authority_requires_the_recorded_attempt_cost(tmp_path: Path, boundary: str) -> None:
     fixture, _, parent = campaign(tmp_path)
     before = _source(fixture)
@@ -45,6 +45,12 @@ def test_authority_requires_the_recorded_attempt_cost(tmp_path: Path, boundary: 
         if boundary == "construct":
             with pytest.raises(InteractionError, match="interaction-attempt-cost-mismatch"):
                 InteractionAuthority(parent, fixture.store, cost=wrong)
+        elif boundary == "refresh":
+            owned.authority.cost = wrong
+            with pytest.raises(InteractionError, match="interaction-attempt-cost-mismatch"):
+                owned.authority._state_and_runs()
+            with pytest.raises(InteractionError, match="interaction-child-intent-mismatch"):
+                parent.ensure_child(owned.state, owned.state.members[0], fixture.store, cost=wrong)
         else:
             child = owned.state.members[0]
             plan = owned.calibration_plan(child)
@@ -66,7 +72,7 @@ def test_authority_requires_the_recorded_attempt_cost(tmp_path: Path, boundary: 
 
 
 @pytest.mark.parametrize(
-    "refusal", ["foreign-store", "foreign-child", "missing-child", "invalid-child"]
+    "refusal", ["foreign-store", "foreign-child", "uninitialized", "missing-child", "invalid-child"]
 )
 def test_authority_resolves_only_the_bound_private_child_and_store(
     tmp_path: Path, refusal: str
@@ -83,14 +89,18 @@ def test_authority_resolves_only_the_bound_private_child_and_store(
         code = {
             "foreign-store": "interaction-observation-store-mismatch",
             "foreign-child": "interaction-foreign-child",
-            "missing-child": "interaction-child-intent-mismatch",
-            "invalid-child": "interaction-child-evidence-invalid",
+            "missing-child": "interaction-initialized-child-missing",
+            "uninitialized": "interaction-child-intent-mismatch",
+            "invalid-child": "interaction-child-progress-invalid",
         }[refusal]
         if refusal == "foreign-store":
             store = ObservationStore(tmp_path / "other.sqlite")
             store.initialize()
         elif refusal == "foreign-child":
             file = fixture.state
+        elif refusal == "uninitialized":
+            file = parent.child_file(owned.state, owned.state.members[1])
+            file.path.parent.mkdir(mode=0o700)
         with file.acquire_lock(store):
             if refusal == "missing-child":
                 file.path.unlink()
@@ -139,6 +149,8 @@ def test_calibration_dispatch_preserves_the_exact_parent_plan(tmp_path: Path, ch
         )
         child = owned.state.members[0]
         plan, file = owned.calibration_plan(child), owned.child(child)
+        if changed == "phase":
+            owned.child(owned.state.members[1])
         code = "interaction-calibration-plan-mismatch"
         with file.acquire_lock(fixture.store):
             if changed == "binding":
@@ -267,6 +279,7 @@ def test_later_child_does_not_dispatch_before_earlier_calibration(tmp_path: Path
         owned = _Campaign(
             fixture.evidence, fixture.prepared, parent, fixture.store, lambda: datetime.now(UTC)
         )
+        owned.child(owned.state.members[0])
         child = owned.state.members[1]
         plan, file = owned.calibration_plan(child), owned.child(child)
         with file.acquire_lock(fixture.store):

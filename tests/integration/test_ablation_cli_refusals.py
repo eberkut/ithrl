@@ -313,7 +313,7 @@ def test_result_interpretation_failure_keeps_usage_without_statistical_claims(
     _assert_private(output, complete.state.profile.case_path)
 
 
-@pytest.mark.parametrize("fault", ["case-path", "timeout", "fixed-input"])
+@pytest.mark.parametrize("fault", ["case-path", "timeout", "fixed-input", "missing-workspace"])
 def test_preparation_refuses_mismatched_or_unsupported_inputs_without_publication(
     inputs: Inputs, tmp_path: Path, fault: str
 ) -> None:
@@ -324,6 +324,11 @@ def test_preparation_refuses_mismatched_or_unsupported_inputs_without_publicatio
         payload["case_path"] = str(tmp_path / "PRIVATE_OTHER_CASE")
         inputs.profile.write_text(json.dumps(payload))
         expected = "ablation-profile-case-mismatch"
+    elif fault == "missing-workspace":
+        payload = json.loads(inputs.profile.read_text())
+        payload["original_workspace"] = str(tmp_path / "PRIVATE_MISSING_WORKSPACE")
+        inputs.profile.write_text(json.dumps(payload))
+        expected = "ablation-input-invalid"
     elif fault == "timeout":
         settings = tmp_path / "settings.toml"
         atomic_write(settings, "[limits]\nattempt_timeout_seconds=2\n")
@@ -347,8 +352,9 @@ def test_preparation_refuses_mismatched_or_unsupported_inputs_without_publicatio
     _assert_private(result.output, tmp_path)
 
 
-def test_preparation_detects_selection_changed_after_materialization(
-    inputs: Inputs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("changed", ["selection", "case"])
+def test_preparation_detects_changes_after_materialization(
+    inputs: Inputs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str
 ) -> None:
     bind = ablation_cli.bind_ablation_profile
     profile_before = inputs.profile.read_bytes()
@@ -357,15 +363,20 @@ def test_preparation_detects_selection_changed_after_materialization(
 
     def concurrent_writer(*args: Any, **kwargs: Any) -> Any:
         profile = bind(*args, **kwargs)
-        # A concurrent editor changes only whitespace after the original capture.
-        inputs.selection.write_text(inputs.selection.read_text() + "\n")
+        if changed == "selection":
+            inputs.selection.write_text(inputs.selection.read_text() + "\n")
+        else:
+            manifest = inputs.workspace.root / "case.toml"
+            captured = inputs.workspace.load().manifest.captured_at
+            manifest.write_text(manifest.read_text().replace(captured, "2026-01-01T00:00:00Z"))
         return profile
 
     monkeypatch.setattr(ablation_cli, "bind_ablation_profile", concurrent_writer)
     output = tmp_path / "plan"
     result = CliRunner().invoke(app, arguments(inputs, output))
     assert result.exit_code == 2, result.output
-    assert json.loads(result.output)["error_code"] == "ablation-input-changed"
+    expected = "ablation-input-changed" if changed == "selection" else "ablation-source-changed"
+    assert json.loads(result.output)["error_code"] == expected
     assert inputs.profile.read_bytes() == profile_before
     assert request_path.read_bytes() == request_before
     assert not output.exists()
@@ -474,10 +485,32 @@ def test_new_calibration_preserves_an_unbound_hot_store_for_operator_recovery(
 
 
 @linux_publication
+def test_native_recovery_requires_acknowledgment_before_touching_the_journal(
+    tmp_path: Path,
+) -> None:
+    from storage_support import leave_hot_journal
+
+    fixture, _, parent = campaign(tmp_path, runner=CountedFixtureRunner())
+    leave_hot_journal(fixture.store.path)
+    journal = fixture.store.path.with_name(fixture.store.path.name + "-journal")
+    before = {path: path.read_bytes() for path in (fixture.store.path, journal, parent.path)}
+    result = CliRunner().invoke(
+        app, ["ablate", "resume", str(parent.path.parent), "--format", "json"]
+    )
+    assert result.exit_code == 2, result.output
+    report = json.loads(result.output)
+    assert report["error_code"] == "ablation-execution-acknowledgment-required"
+    assert report["provider_call_accounting"] == "unknown"
+    assert all(path.read_bytes() == data for path, data in before.items())
+    assert not fixture.runner.attempts
+
+
+@linux_publication
 @pytest.mark.parametrize("command", ["confirm", "resume"])
-@pytest.mark.parametrize("fault", ["unbound-private-name", "missing-profile", "relocated"])
+@pytest.mark.parametrize(
+    "fault", ["unbound-private-name", "missing-profile", "relocated", "noncanonical-store"]
+)
 def test_continuation_rejects_unbound_or_relocated_metadata_before_database_access(
-    completed_family: CompletedFamily,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     command: str,
@@ -485,18 +518,24 @@ def test_continuation_rejects_unbound_or_relocated_metadata_before_database_acce
 ) -> None:
     from ithrl.observations import ObservationStore
 
-    _, parent, _ = completed_family
+    _, _, parent = campaign(tmp_path)
     payload = json.loads(parent.path.read_text())
     if fault == "unbound-private-name":
         del payload["observation_store_identity"]
         directory = tmp_path / "PRIVATE_RUN_NAME"
+    elif fault == "noncanonical-store":
+        payload["observation_store"] = "//" + payload["observation_store"].lstrip("/")
+        directory = parent.path.parent
     else:
         if fault == "missing-profile":
             del payload["profile"]
         directory = tmp_path / parent.path.parent.name
-    directory.mkdir(mode=0o700)
+    directory.mkdir(mode=0o700, exist_ok=True)
     destination = directory / parent.path.name
-    atomic_write(destination, json.dumps(payload))
+    if destination.exists():
+        destination.write_text(json.dumps(payload))
+    else:
+        atomic_write(destination, json.dumps(payload))
     before = destination.read_bytes()
     database = Mock(side_effect=AssertionError("invalid metadata must not open a database"))
     monkeypatch.setattr(ObservationStore, "__init__", database)
@@ -509,6 +548,7 @@ def test_continuation_rejects_unbound_or_relocated_metadata_before_database_acce
             "unbound-private-name": "ablation-observation-store-unbound",
             "missing-profile": "ablation-input-invalid",
             "relocated": "ablation-canonical-run-required",
+            "noncanonical-store": "ablation-observation-store-mismatch",
         }[fault]
     )
     if fault == "unbound-private-name":
