@@ -62,6 +62,7 @@ def test_pytest_reports_separate_test_outcomes_from_operational_errors(
 ) -> None:
     report = SimpleNamespace(
         when=phase,
+        outcome=outcome,
         passed=outcome in ("passed", "xpass"),
         failed=outcome == "failed",
         skipped=outcome in ("skipped", "xfail"),
@@ -70,6 +71,7 @@ def test_pytest_reports_separate_test_outcomes_from_operational_errors(
         report.wasxfail = "expected failure"
     counts = driver._PytestCounts()
     counts.pytest_runtest_logreport(report)
+    counts.pytest_runtest_logfinish()
     assert (counts.passed, counts.failed, counts.errors) == expected
 
 
@@ -252,3 +254,153 @@ def test_patch_driver_verifies_tree_and_python_syntax_after_application(
     monkeypatch.setattr(patch_driver.subprocess, "run", git)
     assert patch_driver.apply_patch(tmp_path, tmp_path / "repair.patch", [editable]) == expected
     assert source.read_text() == replacement
+
+
+def test_unittest_expected_failures_and_unexpected_successes_are_operational(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class Case(unittest.TestCase):
+        @unittest.expectedFailure
+        def test_xfail(self) -> None:
+            self.fail()
+
+        @unittest.expectedFailure
+        def test_xpass(self) -> None:
+            pass
+
+    module = ModuleType("grading_expected_failures")
+    module.__dict__["Case"] = Case
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    assert driver._unittest({"selector": "grading_expected_failures.Case"}, False) == {
+        "collected": 2,
+        "passed": 0,
+        "failed": 0,
+        "errors": 2,
+    }
+
+
+def test_pytest_expected_failures_and_unexpected_successes_are_operational(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    suite = tmp_path / "test_expected_failures.py"
+    suite.write_text("""import pytest
+
+@pytest.mark.xfail(strict=True)
+def test_strict_xpass():
+    pass
+
+@pytest.mark.xfail(strict=False)
+def test_xpass():
+    pass
+
+@pytest.mark.xfail()
+def test_xfail():
+    assert False
+""")
+    assert driver._pytest({"selector": str(suite)}) == {
+        "collected": 3,
+        "passed": 0,
+        "failed": 0,
+        "errors": 3,
+    }
+
+
+def test_pytest_collected_unittest_preserves_failure_phases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    suite = tmp_path / "test_unittest_phases.py"
+    suite.write_text("""import unittest
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        if self._testMethodName == "test_setup":
+            raise ValueError
+
+    def tearDown(self):
+        if self._testMethodName == "test_teardown":
+            self.fail()
+
+    def test_setup(self):
+        pass
+
+    def test_teardown(self):
+        pass
+
+    def test_cleanup(self):
+        self.addCleanup(self.fail)
+
+    @unittest.expectedFailure
+    def test_unexpected_success(self):
+        pass
+
+    def test_assertion(self):
+        self.fail()
+
+    def test_exception(self):
+        raise ValueError
+
+    def test_pass(self):
+        pass
+""")
+    assert driver._pytest({"selector": str(suite)}) == {
+        "collected": 7,
+        "passed": 1,
+        "failed": 2,
+        "errors": 4,
+    }
+
+
+def test_pytest_counts_one_outcome_per_unittest_parent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("PYTEST_DISABLE_PLUGIN_AUTOLOAD", "1")
+    suite = tmp_path / "test_unittest_subtests.py"
+    suite.write_text("""import unittest
+
+class Case(unittest.TestCase):
+    def test_pass(self):
+        for value in (1, 2):
+            with self.subTest(value=value):
+                self.assertGreater(value, 0)
+
+    def test_mixed(self):
+        for value in (1, 2, 3):
+            with self.subTest(value=value):
+                self.assertEqual(value, 1)
+
+    def test_skip(self):
+        with self.subTest():
+            self.skipTest("excluded")
+
+    def failing_subtest(self):
+        with self.subTest():
+            self.fail()
+
+    def tearDown(self):
+        if self._testMethodName in {"test_teardown", "test_body_and_teardown"}:
+            self.failing_subtest()
+        elif self._testMethodName == "test_body":
+            with self.subTest():
+                pass
+
+    def test_teardown(self):
+        pass
+
+    def test_body(self):
+        self.fail()
+
+    def test_body_and_teardown(self):
+        self.fail()
+
+    def test_body_and_cleanup(self):
+        self.addCleanup(self.failing_subtest)
+        self.fail()
+""")
+    assert driver._pytest({"selector": str(suite)}) == {
+        "collected": 7,
+        "passed": 1,
+        "failed": 2,
+        "errors": 4,
+    }
