@@ -602,12 +602,20 @@ def test_cancelled_attempt_is_saved_and_calibration_remains_incomplete(tmp_path:
     assert runner.calls == 1
 
 
+@pytest.mark.parametrize(
+    ("matched", "outcome", "can_continue"),
+    [(True, "measurable", True), (False, "not-measurable", False)],
+)
 def test_interruption_after_final_observation_keeps_completed_classification(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    matched: bool,
+    outcome: str,
+    can_continue: bool,
 ) -> None:
-    case, prepared, _runner = _prepared(
+    case, prepared, runner = _prepared(
         tmp_path,
-        outcomes=(True,),
+        outcomes=(matched,),
         required_valid=1,
         minimum_matches=1,
         max_attempts=1,
@@ -622,8 +630,10 @@ def test_interruption_after_final_observation_keeps_completed_classification(
     monkeypatch.setattr(calibration_module, "observe_once", interrupted_after_record)
     result = run_sampled_calibration(evidence=case, prepared=prepared, store=store)
 
-    assert result.outcome == "measurable"
+    assert result.outcome == outcome
     assert result.stop_reason == "valid-sample-limit"
+    assert result.command_stop_reason == "user-interrupt"
+    assert result.can_continue is can_continue
     assert len(result.observations) == 1
     snapshot = save_sampled_calibration_result(
         workspace=CaseWorkspace(tmp_path / "case"),
@@ -632,8 +642,9 @@ def test_interruption_after_final_observation_keeps_completed_classification(
         store=store,
         result=result,
     )
-    assert snapshot.summary.outcome == "measurable"
+    assert snapshot.summary.outcome == outcome
     assert snapshot.summary.stop_reason == "valid-sample-limit"
+    assert runner.calls == 1
 
 
 def test_concurrent_calibration_cannot_start_an_extra_attempt(

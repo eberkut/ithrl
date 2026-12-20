@@ -15,7 +15,8 @@ import pytest
 from fuzz_support import FuzzRunner, setup
 from ithrl.calibration import run_sampled_calibration
 from ithrl.case import CaseEvidence
-from ithrl.fuzz.campaign import initialize_fuzz_campaign, run_fuzz_campaign
+from ithrl.execution.budget import sampling_attempt_cost
+from ithrl.fuzz.campaign import fuzz_resume_refusal, initialize_fuzz_campaign, run_fuzz_campaign
 from ithrl.fuzz.contracts import FuzzCampaignConfig, FuzzOutcome
 from ithrl.observations import ObservationStore, SamplingBlockPlan, sampling_schedule
 from ithrl.run_state import (
@@ -84,6 +85,25 @@ def run(parts: CampaignParts, *, clock: Callable[[], datetime] | None = None):
             clock=clock or (lambda: datetime.now(UTC)),
         )
     )
+
+
+@pytest.mark.parametrize(("limit", "refusal"), [(84, "provider-call-budget"), (85, None)])
+def test_resume_preview_reserves_calibration_screen_and_holdout_at_call_boundary(
+    tmp_path: Path, limit: int, refusal: str | None
+) -> None:
+    # Seven calibration, six screening, and 72 confirmation slots at one call each.
+    _, prepared, config, runner, file, store, _ = setup(
+        tmp_path, limit=limit, screen_valid=2, screen_attempts=3
+    )
+    cost = sampling_attempt_cost(runner.capability_profile, prepared.resource_limits)
+    before = file.path.read_bytes()
+    with file.acquire_lock(store, recover_store=False):
+        now = file.load(store).started_at
+        snapshot = file.snapshot(store, now=now)
+        assert fuzz_resume_refusal(snapshot, store, config, cost, now, calibrated=False) == refusal
+
+    assert file.path.read_bytes() == before
+    assert not runner.calls
 
 
 def test_completed_campaign_is_private_fresh_and_never_reexecuted(tmp_path: Path) -> None:

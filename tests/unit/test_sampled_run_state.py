@@ -32,6 +32,7 @@ from ithrl.observations import (
     ObservationStore,
     ObservationStoreBusyError,
     SamplingAttempt,
+    SamplingBlockEvidence,
     SamplingBlockPlan,
     SamplingBudgetAllowance,
     sampling_schedule,
@@ -453,10 +454,44 @@ def test_interrupt_after_append_reconciles_pinned_attempt_without_reexecution(
         monkeypatch.setattr(file, "_write", original_write)
     reopened = SampledRunStateFile.open(file.path)
     with reopened.acquire_lock(store):
-        state = reopened.reconcile(store)
+        resolved: list[tuple[SampledRunState, tuple[SamplingBlockEvidence, ...]]] = []
+        progress: list[SamplingBlockEvidence] = []
+
+        def publish(state: SampledRunState, blocks: tuple[SamplingBlockEvidence, ...]) -> None:
+            assert reopened.load(store) == state
+            assert reopened.evidence(store) == blocks
+            resolved.append((state, blocks))
+
+        state = reopened.reconcile(store, on_resolved=publish, on_progress=progress.append)
         assert state.pending is None
-        assert reopened.reconcile(store) == state
-        assert len(reopened.evidence(store)[0].attempts) == 1
+        assert reopened.reconcile(store, on_resolved=publish, on_progress=progress.append) == state
+        blocks = reopened.evidence(store)
+        assert blocks[0].observation_ids == (observation.observation_id,)
+        assert resolved == [(state, blocks)]
+        assert progress == [blocks[0]]
+
+
+def test_reconciled_dispatch_survives_progress_callback_failure(tmp_path: Path) -> None:
+    file, store, plan = _create(tmp_path)
+    reservation = _reservation(plan)
+    observation = _observation(plan, reservation)
+
+    def stop_publication(_block: SamplingBlockEvidence) -> None:
+        raise OSError("parent publication failed")
+
+    with file.acquire_lock(store):
+        file.reserve_dispatch(store, reservation)
+        store.append(observation)
+        with pytest.raises(OSError, match="parent publication failed"):
+            file.reconcile(store, on_progress=stop_publication)
+
+    reopened = SampledRunStateFile.open(file.path)
+    with reopened.acquire_lock(store):
+        assert reopened.reconcile(store, on_progress=stop_publication).pending is None
+        snapshot = reopened.snapshot(store, now=_TIME + timedelta(seconds=2))
+        assert snapshot.blocks[0].observation_ids == (observation.observation_id,)
+        assert snapshot.usage.pending_provider_calls == 0
+        assert snapshot.usage.charged_provider_calls == 1
 
 
 def test_interrupt_before_append_keeps_reservation_and_refuses_replay(

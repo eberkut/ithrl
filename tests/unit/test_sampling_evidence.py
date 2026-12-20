@@ -225,6 +225,18 @@ def test_partial_block_is_eligible_but_has_no_point_difference() -> None:
     assert evidence.point_difference is None
 
 
+def test_remaining_attempts_charge_failed_dispatches_and_release_finished_arms() -> None:
+    plan = _plan()
+    attempts = _attempts(plan, failure=True)
+    # The failed dispatch spends a slot. Each arm's spare slots stop counting
+    # as soon as that arm reaches its valid-sample target.
+    remaining = [
+        SamplingBlockEvidence(plan=plan, attempts=attempts[:count]).remaining_attempts
+        for count in range(len(attempts) + 1)
+    ]
+    assert remaining == [6, 5, 4, 3, 1, 0]
+
+
 @pytest.mark.parametrize(
     ("changes", "message"),
     [

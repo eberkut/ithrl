@@ -42,6 +42,24 @@ def test_snapshot_item_limit_preserves_last_readable_evidence(
     assert destination.read_text() == '{"items":[1,2]}'
 
 
+def test_snapshot_byte_limit_counts_utf8_and_preserves_previous_evidence(tmp_path: Path) -> None:
+    destination = tmp_path / "private" / "snapshot.json"
+    original = '{"label":"é"}'
+    # The second string has the same character count but spends an extra UTF-8 byte.
+    max_bytes = len(original.encode("utf-8"))
+    write_family_snapshot(
+        destination, original, max_bytes=max_bytes, validate_previous=lambda _: None
+    )
+
+    with pytest.raises(ValueError, match="size limit"):
+        write_family_snapshot(
+            destination, '{"label":"界"}', max_bytes=max_bytes, validate_previous=lambda _: None
+        )
+
+    assert destination.read_bytes() == original.encode("utf-8")
+    assert not list(destination.parent.glob(".*.tmp"))
+
+
 @pytest.mark.parametrize("archive_in_callback", [False, True])
 def test_parent_owned_collection_archives_and_reuses_evidence(
     tmp_path: Path,
