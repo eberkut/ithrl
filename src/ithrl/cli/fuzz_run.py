@@ -28,7 +28,6 @@ from ithrl.fuzz.campaign import (
     _initialize_fuzz_campaign_owned,
     _run_fuzz_campaign_owned,
     fuzz_resume_refusal,
-    validate_generation,
     validate_materializations,
 )
 from ithrl.fuzz.contracts import require_fuzz_mutation
@@ -268,23 +267,6 @@ def _report(
             next_action="Inspect the saved run and observation store. The preview cannot reconcile calibration.",
         )
     terminal = progress.terminal if progress else None
-    interrupted_after_save = terminal is not None and stop_reason == "user-interrupt"
-    if progress is not None and (dry_run or interrupted_after_save):
-        if prepared is None and any(trial.plan is None for trial in progress.trials):
-            return FuzzOutput(
-                status="refused",
-                error_code="candidate-admission-unverified",
-                provider_call_accounting="started-unknown",
-                provider_calls=None,
-                actions_executed=None,
-                next_action="The preview cannot verify saved candidate refusals without the original runner.",
-            )
-        validate_materializations(evidence, state, profile.execution_plan, prepared=prepared)
-        stop_reason = None
-    elif progress is not None and recovering:
-        if terminal is not None:
-            raise ValueError("cannot publish an unverified terminal fuzz result")
-        validate_generation(evidence, progress)
     if progress is None and calibration is None:
         calibration = classify_calibration(
             snapshot.calibration,
@@ -294,8 +276,6 @@ def _report(
         )
         if dry_run and calibration is not None:
             stop_reason = _calibration_stop(calibration)
-    holdout = next((b for b in blocks if b.plan.role == "confirmation"), None)
-    confirmation = confirm_fuzz_evidence(holdout) if holdout else None
     observations = (*snapshot.calibration, *(a.observation for b in blocks for a in b.attempts))
     runner_error_category, runner_error_reason_code = last_runner_error(observations)
     unknown = bool(
@@ -323,6 +303,56 @@ def _report(
                 + profile.execution_plan.resource_limits.max_wall_time_seconds,
             }
         )
+    accounting = {
+        "run_state_path": str(session.run_directory),
+        "usage": usage,
+        "provider_call_accounting": "started-unknown"
+        if unknown
+        else "accounted"
+        if observations
+        else "not-started",
+        "provider_calls": None if unknown else usage.actual_provider_calls,
+        "unknown_acceptance_attempts": sum(
+            o.attempt_evidence.acceptance_unknown for o in observations
+        )
+        + int(state.pending is not None)
+        + int(owns_calibration),
+        "actions_executed": None
+        if state.pending is not None
+        or owns_calibration
+        or any(o.attempt_evidence.accounting is None for o in observations)
+        else sum(
+            o.attempt_evidence.accounting.actions_executed
+            for o in observations
+            if o.attempt_evidence.accounting is not None
+        ),
+    }
+    if progress is not None and (dry_run or recovering):
+        if prepared is None and any(trial.plan is None for trial in progress.trials):
+            return FuzzOutput.model_validate(
+                {
+                    **accounting,
+                    "status": "refused",
+                    "error_code": "candidate-admission-unverified",
+                    "next_action": "The preview cannot verify saved candidate refusals without the original runner.",
+                }
+            )
+        try:
+            validate_materializations(evidence, state, profile.execution_plan, prepared=prepared)
+        except (Exception, KeyboardInterrupt, asyncio.CancelledError):
+            return FuzzOutput.model_validate(
+                {
+                    **accounting,
+                    "status": "refused",
+                    "error_code": "campaign-evidence-unverified",
+                    "harness_started": report.harness_started,
+                    "next_action": "Inspect the saved campaign evidence before continuing.",
+                }
+            )
+        if terminal is not None:
+            stop_reason = None
+    holdout = next((b for b in blocks if b.plan.role == "confirmation"), None)
+    confirmation = confirm_fuzz_evidence(holdout) if holdout else None
     can_continue = (
         terminal is None
         and (calibration is None or calibration.can_continue)
@@ -374,8 +404,7 @@ def _report(
             "capability_source": "saved-detection"
             if dry_run and profile.experiment.runner.type != "fake"
             else report.capability_source,
-            "run_state_path": str(session.run_directory),
-            "usage": usage,
+            **accounting,
             "calibration": FuzzCounts.observations(snapshot.calibration),
             "confirmation_original": FuzzCounts.observations(
                 tuple(a.observation for a in holdout.attempts if a.observation.arm == "baseline")
@@ -390,26 +419,6 @@ def _report(
             "execution_reliability": FuzzCounts.observations(observations),
             "runner_error_category": runner_error_category,
             "runner_error_reason_code": runner_error_reason_code,
-            "provider_call_accounting": "started-unknown"
-            if unknown
-            else "accounted"
-            if observations
-            else "not-started",
-            "provider_calls": None if unknown else usage.actual_provider_calls,
-            "unknown_acceptance_attempts": sum(
-                o.attempt_evidence.acceptance_unknown for o in observations
-            )
-            + int(state.pending is not None)
-            + int(owns_calibration),
-            "actions_executed": None
-            if state.pending is not None
-            or owns_calibration
-            or any(o.attempt_evidence.accounting is None for o in observations)
-            else sum(
-                o.attempt_evidence.accounting.actions_executed
-                for o in observations
-                if o.attempt_evidence.accounting is not None
-            ),
             "confirmation_result": confirmation.outcome.value if confirmation else "not-run",
             "difference": confirmation.difference if confirmation else None,
             "lower_bound": confirmation.lower_bound if confirmation else None,
@@ -503,8 +512,8 @@ def execute_fuzz(
             target=error_console,
         )
         stop = None
-        with progress_display() as progress:
-            try:
+        try:
+            with progress_display() as progress:
                 if state.fuzz_progress is None:
                     stop = _calibrate(
                         session.profile, evidence, prepared, state_file, store, progress
@@ -534,18 +543,32 @@ def execute_fuzz(
                         )
                     )
                     stop = result.stop_reason
-            except (KeyboardInterrupt, asyncio.CancelledError):
-                stop = "user-interrupt"
-            except CalibrationInFlightError:
-                stop = "unresolved-calibration-dispatch"
-            except Exception:
-                stop = "execution-refused"
-        report = _report(
-            session, state_file, store, stop_reason=stop, dry_run=False, prepared=prepared
-        )
+        except (KeyboardInterrupt, asyncio.CancelledError):
+            stop = "user-interrupt"
+        except CalibrationInFlightError:
+            stop = "unresolved-calibration-dispatch"
+        except Exception:
+            stop = "execution-refused"
+        try:
+            report = _report(
+                session, state_file, store, stop_reason=stop, dry_run=False, prepared=prepared
+            )
+        except (Exception, KeyboardInterrupt, asyncio.CancelledError):
+            return FuzzOutput(
+                status="refused",
+                error_code="fuzz-report-unavailable",
+                run_state_path=str(session.run_directory),
+                harness_started=prepared.experiment.runner.type != "fake",
+                provider_call_accounting="started-unknown",
+                provider_calls=None,
+                actions_executed=None,
+                next_action="Inspect the canonical run and observation store before continuing.",
+            )
+        if report.status == "refused":
+            return report
         try:
             result_path = publish_fuzz_result(session, state_file, store, report)
-        except Exception:
+        except (Exception, KeyboardInterrupt, asyncio.CancelledError):
             # Sampling evidence is already durable. Retain its accounting and run
             # identity even when the separate immutable receipt cannot be saved.
             command, shell = report.next_command, report.next_command_shell

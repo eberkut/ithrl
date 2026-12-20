@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -691,8 +692,9 @@ def test_interruption_resumes_exact_campaign_without_repeating_observations(
     assert protected == _protected_inputs(tmp_path)
 
 
-def test_interrupt_after_terminal_save_revalidates_and_reports_the_verdict(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("failure", [KeyboardInterrupt, asyncio.CancelledError, OSError])
+def test_failure_after_terminal_save_revalidates_and_reports_the_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: type[BaseException]
 ) -> None:
     from ithrl.run_state import SampledRunState
 
@@ -704,11 +706,12 @@ def test_interrupt_after_terminal_save_revalidates_and_reports_the_verdict(
         write(self, state)
         if state.fuzz_progress is not None and state.fuzz_progress.terminal is not None:
             monkeypatch.setattr(runner, "validate_candidate", admission, raising=False)
-            raise KeyboardInterrupt
+            raise failure("PRIVATE-EXECUTION-FAILURE")
 
     monkeypatch.setattr(SampledRunStateFile, "_write", interrupt)
     result = CliRunner().invoke(app, args)
     report = json.loads(result.stdout)
+    assert "PRIVATE-EXECUTION-FAILURE" not in result.output
     assert result.exit_code == ExitCode.SUCCESS, report
     assert {call.args[0].arm for call in admission.call_args_list} == {"baseline", "candidate"}
     assert report["status"] == report["confirmation_result"] == "confirmed-change"
@@ -719,6 +722,45 @@ def test_interrupt_after_terminal_save_revalidates_and_reports_the_verdict(
     preview = _preview_resume(report, ExitCode.SUCCESS)
     assert preview["status"] == report["status"]
     assert preview["next_command"] is None
+
+
+@pytest.mark.parametrize("failure", ["admission", "snapshot"])
+def test_failed_terminal_recovery_only_reports_verified_accounting(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    from ithrl.run_state import RunStateError
+
+    args, runner = _detected_mock_command(tmp_path, monkeypatch)
+    completed = CliRunner().invoke(app, args)
+    assert completed.exit_code == ExitCode.SUCCESS, completed.output
+    run = json.loads(completed.stdout)["run_state_path"]
+    calls = len(runner.calls)
+    error = RunStateError("PRIVATE-RECOVERY-FAILURE")
+    if failure == "admission":
+
+        def refuse_mutation(attempt: PreparedAttempt) -> None:
+            if not attempt.candidate.mutation.is_empty:
+                raise error
+
+        monkeypatch.setattr(runner, "validate_candidate", refuse_mutation, raising=False)
+    else:
+        monkeypatch.setattr(SampledRunStateFile, "snapshot", Mock(side_effect=error))
+    result = CliRunner().invoke(
+        app, ["fuzz", run, "--resume", "--acknowledge-model-execution", "--format", "json"]
+    )
+    report = json.loads(result.stdout)
+    assert result.exit_code == ExitCode.UNSUPPORTED
+    assert "PRIVATE-RECOVERY-FAILURE" not in result.output
+    assert report["status"] == "refused"
+    assert report["run_state_path"] == run
+    assert report["result_path"] is report["next_command"] is None
+    assert report["selected_mutation_digest"] is report["lower_bound"] is None
+    assert len(runner.calls) == calls
+    if failure == "admission":
+        assert report["provider_calls"] == report["usage"]["charged_provider_calls"] == calls
+    else:
+        assert report["provider_call_accounting"] == "started-unknown"
+        assert report["provider_calls"] is report["usage"] is None
 
 
 def test_missing_trial_observation_blocks_resume_and_keeps_its_charge(
@@ -1189,7 +1231,11 @@ def test_resume_refuses_inconsistent_campaign_before_dispatch(
     preview = _preview_resume(report, ExitCode.UNSUPPORTED)
     if change == "interrupted-verification":
         assert preview["error_code"] == "candidate-admission-unverified"
-    for output in (preview, json.loads(resumed.stdout)):
+    recovery = json.loads(resumed.stdout)
+    if change in {"empty-generation", "interrupted-verification", "generation-digest"}:
+        assert recovery["run_state_path"] == report["run_state_path"]
+        assert recovery["provider_calls"] == recovery["usage"]["charged_provider_calls"] == calls
+    for output in (preview, recovery):
         assert output["status"] == "refused"
         assert output["next_command"] is None
         assert output["result_path"] is None
@@ -1615,9 +1661,11 @@ def test_interrupted_campaign_refuses_busy_resume_and_expired_block_without_disp
     assert len(runner.calls) == before
 
 
-@pytest.mark.parametrize("failure", [OSError, FuzzSessionError])
+@pytest.mark.parametrize(
+    "failure", [OSError, FuzzSessionError, KeyboardInterrupt, asyncio.CancelledError]
+)
 def test_failed_result_publication_retains_accounting_and_resumes_without_dispatch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: type[Exception]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: type[BaseException]
 ) -> None:
     from pydantic import BaseModel
 
