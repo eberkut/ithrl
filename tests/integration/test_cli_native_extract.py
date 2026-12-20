@@ -4,7 +4,7 @@ import json
 import shutil
 import socket
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import import_module
 from pathlib import Path
 
@@ -559,6 +559,52 @@ def test_explicit_source_refuses_a_harness_mismatch(tmp_path: Path) -> None:
         assert marker not in result.output
 
 
+@pytest.mark.parametrize(
+    ("contents", "code", "exit_code"),
+    [
+        ("{", "invalid-jsonl", ExitCode.USAGE),
+        ("{}", "unsupported-format", ExitCode.UNSUPPORTED),
+    ],
+)
+def test_unrecognized_source_preserves_format_errors(
+    tmp_path: Path, contents: str, code: str, exit_code: ExitCode
+) -> None:
+    source = tmp_path / "session.jsonl"
+    source.write_text(contents)
+    result = CliRunner().invoke(app, ["extract", str(source), "--format", "json"])
+    assert result.exit_code == exit_code, result.output
+    assert json.loads(result.stdout)["error_code"] == code
+
+
+def test_native_session_requires_a_completed_decision(tmp_path: Path) -> None:
+    source = tmp_path / "rollout.jsonl"
+    source.write_text(_fixture_selection("codex").source.read_text().splitlines()[0] + "\n")
+    result = CliRunner().invoke(app, ["extract", str(source), "--format", "json"])
+    assert result.exit_code == ExitCode.USAGE, result.output
+    assert "no supported completed decisions" in json.loads(result.stdout)["message"]
+
+
+@pytest.mark.parametrize(
+    ("option", "code"),
+    [
+        ("--decision", "decision-not-found"),
+        ("--target", "target-not-found"),
+    ],
+)
+def test_missing_native_selection_lists_available_ids(
+    tmp_path: Path, option: str, code: str
+) -> None:
+    args = _native_arguments(_fixture_selection("codex"), tmp_path / "case")
+    index = args.index(option) + 1
+    expected, args[index] = args[index], "unknown"
+    result = CliRunner().invoke(app, [*args, "--format", "json"])
+    assert result.exit_code == ExitCode.USAGE, result.output
+    report = json.loads(result.stdout)
+    assert report["error_code"] == code
+    assert expected in report["message"]
+    assert not (tmp_path / "case").exists()
+
+
 def test_explicit_source_preserves_a_recognized_native_error(tmp_path: Path) -> None:
     source = tmp_path / "rollout.jsonl"
     records = [
@@ -609,7 +655,16 @@ def test_missing_default_store_reports_no_sessions(
     }
 
 
-def test_synthetic_and_native_options_cannot_be_combined(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("option", "value", "message"),
+    [
+        ("--harness", "codex", "--inference cannot be combined with native session options"),
+        ("--text-contains", "fixture", "behavior predicates require a native session"),
+    ],
+)
+def test_synthetic_and_native_options_cannot_be_combined(
+    tmp_path: Path, option: str, value: str, message: str
+) -> None:
     result = CliRunner().invoke(
         app,
         [
@@ -617,8 +672,8 @@ def test_synthetic_and_native_options_cannot_be_combined(tmp_path: Path) -> None
             str(FIXTURES / "synthetic-trace.json"),
             "--inference",
             "synthetic-ac-001",
-            "--harness",
-            "codex",
+            option,
+            value,
             "--output",
             str(tmp_path / "case"),
             "--format",
@@ -630,7 +685,7 @@ def test_synthetic_and_native_options_cannot_be_combined(tmp_path: Path) -> None
     assert result.exit_code == ExitCode.USAGE
     report = json.loads(result.stdout)
     assert report["error_code"] == "conflicting-options"
-    assert report["message"] == "--inference cannot be combined with native session options"
+    assert report["message"] == message
     assert not (tmp_path / "case").exists()
 
 
@@ -739,6 +794,20 @@ def test_guided_selection_uses_content_free_session_and_decision_lists(
     for marker in PRIVATE_MARKERS:
         assert marker not in result.output
     assert CaseWorkspace.open(case).load().manifest.harness == "codex"
+
+
+def test_guided_selection_rejects_choices_outside_the_displayed_sessions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_default_store(tmp_path, monkeypatch, _fixture_selection("codex"))
+    extract = import_module("ithrl.cli.extract")
+    monkeypatch.setattr(extract, "_is_interactive", _always_interactive)
+    sessions = replace(extract.discover_native_sessions(harness="codex"), truncated=True)
+    monkeypatch.setattr(extract, "discover_native_sessions", lambda **_: sessions)
+    result = CliRunner().invoke(app, ["extract", "--harness", "codex"], input="2\n", color=False)
+    assert result.exit_code == ExitCode.USAGE, result.output
+    assert "Showing the 1 most recent supported sessions" in result.stdout
+    assert "session selection must be between 1 and 1" in result.output
 
 
 def test_guided_selection_cancellation_is_not_an_internal_error(

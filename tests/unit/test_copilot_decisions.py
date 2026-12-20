@@ -26,6 +26,15 @@ def _fixture_records() -> list[dict[str, Any]]:
     return copy.deepcopy(list(document.records))
 
 
+def _shell_records(command: str = "pwd") -> list[dict[str, Any]]:
+    records = _fixture_records()
+    records[11]["data"]["toolRequests"][0].update(
+        {"name": "bash", "arguments": {"command": command}}
+    )
+    records[12]["data"].update({"toolName": "bash", "arguments": {"command": command}})
+    return records
+
+
 def _session(records: list[dict[str, Any]] | None = None):
     if records is None:
         return PARSER.parse(read_jsonl(FIXTURE, limits=ParsingLimits()))
@@ -229,6 +238,26 @@ def test_nested_repeated_turn_intervals_keep_their_own_boundaries() -> None:
     assert [draft.selector.context_before_line for draft in drafts] == [25, 19]
 
 
+@pytest.mark.parametrize(
+    ("envelope", "marker"), [(True, "agentId"), (False, "agentId"), (False, "parentToolCallId")]
+)
+def test_subagent_turn_cannot_complete_or_rebind_primary_message(
+    envelope: bool, marker: str
+) -> None:
+    records = _fixture_records()
+    start, end = copy.deepcopy(records[18]), copy.deepcopy(records[25])
+    for event in (start, end):
+        event["id"] = "child-" + event["id"]
+        owner = event if envelope else event["data"]
+        owner[marker] = "child"
+    records.insert(24, start)
+    records.insert(26, end)
+
+    assert enumerate_decisions(_session(records[:27])) == ()
+    (decision,) = enumerate_decisions(_session(records))
+    assert decision.selector.context_before_line == 19
+
+
 @pytest.mark.parametrize("content", ["", {"opaque": True}])
 def test_only_supported_assistant_messages_are_final_responses(content: object) -> None:
     records = _fixture_records()
@@ -258,9 +287,7 @@ def test_maximum_escaped_response_fits_case_metadata_limit() -> None:
 
 
 def test_shell_shaped_assistant_request_exposes_an_exact_shell_target() -> None:
-    records = _fixture_records()
-    records[11]["data"]["toolRequests"][0].update({"name": "bash", "arguments": {"command": "pwd"}})
-    records[12]["data"].update({"toolName": "bash", "arguments": {"command": "pwd"}})
+    records = _shell_records()
 
     drafts = enumerate_decisions(_session(records))
 
@@ -409,3 +436,33 @@ def test_prior_message_without_tool_requests_is_retained_as_context() -> None:
     assert node.mutable
     assert node.digest == content_digest(prior)
     assert session.native_bytes == before
+
+
+@pytest.mark.parametrize(
+    ("envelope", "marker"), [(True, "agentId"), (False, "agentId"), (False, "parentToolCallId")]
+)
+def test_subagent_messages_cannot_supply_primary_targets(envelope: bool, marker: str) -> None:
+    records = _shell_records()
+    for record in (records[11], records[24]):
+        owner = record if envelope else record["data"]
+        owner[marker] = "child"
+    assert enumerate_decisions(_session(records)) == ()
+
+
+def test_native_payloads_serialize_but_are_absent_from_nested_representations() -> None:
+    assert "Fixture complete." not in repr(read_jsonl(FIXTURE, limits=ParsingLimits()))
+    session = _session(_shell_records("fixture-command"))
+    for draft, sentinel in zip(
+        enumerate_decisions(session), ("fixture-command", "Fixture complete."), strict=True
+    ):
+        selected = draft.select(
+            draft.targets[0].target_id, context=compile_context(session, draft.selector)
+        )
+        assert sentinel in selected.evidence.model_dump_json()
+        for value in (
+            selected,
+            selected.evidence,
+            selected.evidence.selected_target,
+            selected.evidence.observation,
+        ):
+            assert sentinel not in repr(value)

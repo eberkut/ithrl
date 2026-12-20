@@ -129,10 +129,6 @@ def _resolve_recorded(
     experiment: AnyExperimentDefinition,
     source: ResolvedExecutionPlan,
 ) -> ResolvedExecutionPlan:
-    if source.grading is not None or (
-        isinstance(experiment, SampledExperimentDefinition) and experiment.grading is not None
-    ):
-        raise PreparationError("graded-comparison-preparation-unsupported")
     report = resolve_execution_plan(
         source.capability,
         experiment,

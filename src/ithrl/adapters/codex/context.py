@@ -270,7 +270,7 @@ def _is_mutable(record_type: str, payload: JsonObject) -> bool:
 def _is_protected(record_type: str, payload: JsonObject) -> bool:
     if record_type in _STRUCTURAL_RECORD_TYPES:
         return True
-    return record_type == "event_msg" and payload.get("type") in {
+    return record_type == "event_msg" and _string(payload.get("type")) in {
         "task_started",
         "task_complete",
     }

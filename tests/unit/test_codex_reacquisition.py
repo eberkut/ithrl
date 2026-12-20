@@ -144,6 +144,15 @@ def test_native_completion_and_failures_are_explicit(
     assert projection.operations[0].status == expected
 
 
+def test_completion_without_output_cannot_supply_a_result() -> None:
+    completion = _record(
+        "response_item", {"type": "function_call_output", "call_id": "one", "id": "result"}
+    )
+    (operation,) = _project(_call("one"), completion).operations
+    assert operation.status == "incomplete"
+    assert operation.results == ()
+
+
 def test_missing_result_stays_incomplete_and_explicit_truncation_is_retained() -> None:
     projection = _project(
         _call("pending"),
@@ -200,9 +209,26 @@ def test_unknown_records_are_opaque_and_cannot_inject_retrievals() -> None:
     projection = _project(
         _record("fixture.unknown", {"nested": _call("copied")}),
         _record("event_msg", {"type": "fixture_unknown_event"}),
+        _record("event_msg", {}),
+        _record("response_item", {"id": "thought", "type": "reasoning"}),
+        _record(
+            "response_item", {"id": "future", "type": "future_tool", "nested": _call("copied")}
+        ),
     )
-    assert projection.unknown_records == 2
+    assert projection.unknown_records == 4
     assert not projection.operations
+
+
+def test_projection_requires_a_codex_rollout() -> None:
+    with pytest.raises(AdapterError, match="not a Codex rollout"):
+        project_reacquisition(read_jsonl_bytes(b'{"type":"session.start"}', limits=ParsingLimits()))
+
+
+def test_restarted_compaction_without_replacement_history_leaves_barriers() -> None:
+    start = _record("event_msg", {"type": "compaction_start"})
+    projection = _project(start, start, _record("event_msg", {"type": "compaction_complete"}))
+    assert not projection.boundaries
+    assert [anchor.line for anchor in projection.barriers] == [2, 3, 4]
 
 
 def test_lifecycle_brackets_fold_into_successful_compaction_interval() -> None:
@@ -362,10 +388,17 @@ def test_native_truncation_warning_excludes_positive_matches(container: str, pre
     )
 
 
-def test_ordinary_warning_prose_is_not_a_native_truncation_warning() -> None:
+@pytest.mark.parametrize(
+    "text",
+    [
+        "The guide mentions Warning: truncated output (original token count: 9).",
+        "Warning: truncated output (original token count: unknown)",
+    ],
+)
+def test_ordinary_warning_prose_is_not_a_native_truncation_warning(text: str) -> None:
     projection = _project(
         _call("one"),
-        _output("one", "The guide mentions Warning: truncated output (original token count: 9)."),
+        _output("one", text),
     )
     assert projection.operations[0].results[0].completeness == "captured"
 
@@ -374,11 +407,13 @@ def test_ordinary_warning_prose_is_not_a_native_truncation_warning() -> None:
     "value",
     [
         "unrecognized future exec format",
+        [],
+        "Process exited with code 0\nOutput:\ntext",
         "Wall time: 0.1 seconds\nProcess running with session ID 42\nOutput:\npending",
         "Wall time: 0.1 seconds\nProcess exited with code invalid\nOutput:\ntext",
     ],
 )
-def test_unrecognized_running_or_malformed_exec_output_is_unresolved(value: str) -> None:
+def test_unrecognized_running_or_malformed_exec_output_is_unresolved(value: JsonValue) -> None:
     projection = _project(_call("one", name="exec_command"), _output("one", value))
     assert projection.operations[0].status == "incomplete"
 

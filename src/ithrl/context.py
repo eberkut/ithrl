@@ -352,6 +352,11 @@ class ContextGraph(BaseModel):
 
         closure = self.dependency_closure(remove_ids)
         self.validate_request(request)
+        return self._materialize_validated(request, closure)
+
+    def _materialize_validated(self, request: JsonObject, closure: frozenset[str]) -> JsonObject:
+        """Copy a validated request using this graph's checked dependency closure."""
+
         if not closure:
             return copy.deepcopy(request)
 

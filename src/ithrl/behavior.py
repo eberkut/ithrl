@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from ithrl.context import content_digest
 
@@ -16,7 +24,7 @@ MAX_TOOL_NAME_LENGTH = 256
 
 
 class _ImmutableContract(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True, hide_input_in_errors=True)
 
 
 class FinalResponseTarget(_ImmutableContract):
@@ -24,11 +32,11 @@ class FinalResponseTarget(_ImmutableContract):
 
     schema_version: Literal[1] = 1
     type: Literal["final-response"] = "final-response"
-    text_equals: Annotated[str | None, Field(min_length=1, max_length=MAX_BEHAVIOR_TEXT_LENGTH)] = (
-        None
-    )
+    text_equals: Annotated[
+        str | None, Field(min_length=1, max_length=MAX_BEHAVIOR_TEXT_LENGTH, repr=False)
+    ] = None
     text_contains: Annotated[
-        str | None, Field(min_length=1, max_length=MAX_BEHAVIOR_TEXT_LENGTH)
+        str | None, Field(min_length=1, max_length=MAX_BEHAVIOR_TEXT_LENGTH, repr=False)
     ] = None
     text_contains_any: (
         Annotated[
@@ -36,7 +44,7 @@ class FinalResponseTarget(_ImmutableContract):
             Field(min_length=1, max_length=32),
         ]
         | None
-    ) = Field(default=None, exclude_if=lambda value: value is None)
+    ) = Field(default=None, repr=False, exclude_if=lambda value: value is None)
 
     @field_validator("text_contains_any", mode="before")
     @classmethod
@@ -73,13 +81,13 @@ class ShellActionTarget(_ImmutableContract):
     schema_version: Literal[1] = 1
     type: Literal["shell-action"] = "shell-action"
     tool_name_equals: Annotated[
-        str | None, Field(min_length=1, max_length=MAX_TOOL_NAME_LENGTH)
+        str | None, Field(min_length=1, max_length=MAX_TOOL_NAME_LENGTH, repr=False)
     ] = None
     command_equals: Annotated[
-        str | None, Field(min_length=1, max_length=MAX_BEHAVIOR_TEXT_LENGTH)
+        str | None, Field(min_length=1, max_length=MAX_BEHAVIOR_TEXT_LENGTH, repr=False)
     ] = None
     command_contains: Annotated[
-        str | None, Field(min_length=1, max_length=MAX_BEHAVIOR_TEXT_LENGTH)
+        str | None, Field(min_length=1, max_length=MAX_BEHAVIOR_TEXT_LENGTH, repr=False)
     ] = None
     count: Annotated[int | None, Field(ge=1)] = None
 
@@ -101,29 +109,50 @@ type BehaviorTarget = Annotated[
     Field(discriminator="type"),
 ]
 
-_TARGET_ADAPTER = TypeAdapter(BehaviorTarget, config=ConfigDict(strict=True))
+_TARGET_ADAPTER = TypeAdapter(
+    BehaviorTarget, config=ConfigDict(strict=True, hide_input_in_errors=True)
+)
 
 
 class ShellAction(_ImmutableContract):
     """One normalized shell action retained alongside its native evidence."""
 
     schema_version: Literal[1] = 1
-    tool_name: Annotated[str, Field(min_length=1, max_length=MAX_TOOL_NAME_LENGTH)]
-    command: Annotated[str, Field(max_length=MAX_BEHAVIOR_TEXT_LENGTH)]
+    tool_name: Annotated[str, Field(min_length=1, max_length=MAX_TOOL_NAME_LENGTH, repr=False)]
+    command: Annotated[str, Field(max_length=MAX_BEHAVIOR_TEXT_LENGTH, repr=False)]
 
 
 class BehaviorObservation(_ImmutableContract):
     """The normalized fields used by the built-in v0.1 targets."""
 
     schema_version: Literal[1] = 1
-    final_response: Annotated[str | None, Field(max_length=MAX_BEHAVIOR_TEXT_LENGTH)] = None
+    final_response: Annotated[
+        str | None, Field(max_length=MAX_BEHAVIOR_TEXT_LENGTH, repr=False)
+    ] = None
     shell_actions: Annotated[tuple[ShellAction, ...], Field(max_length=MAX_SHELL_ACTIONS)] = ()
 
 
 def parse_behavior_target(value: object) -> BehaviorTarget:
     """Validate an untrusted target object against the discriminated contract."""
 
-    return _TARGET_ADAPTER.validate_python(value)
+    try:
+        return _TARGET_ADAPTER.validate_python(value)
+    except ValidationError as error:
+        # Pydantic embeds unknown tags in messages and extra field names in locations
+        # even when input rendering is disabled.
+        for issue in error.errors(include_input=False, include_url=False):
+            kind = issue["type"]
+            if kind in {"union_tag_invalid", "extra_forbidden", "invalid_key"}:
+                context = (
+                    {**issue["ctx"], "tag": "<redacted>"} if kind == "union_tag_invalid" else {}
+                )
+                location = () if kind == "union_tag_invalid" else ("<field>",)
+                raise ValidationError.from_exception_data(
+                    error.title,
+                    [{"type": kind, "loc": location, "ctx": context, "input": None}],
+                    hide_input=True,
+                ) from None
+        raise
 
 
 def target_digest(target: BehaviorTarget) -> str:

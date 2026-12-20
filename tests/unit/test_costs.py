@@ -233,6 +233,19 @@ def test_explicit_cache_write_durations_use_their_own_rates() -> None:
     assert ambiguous.subtotal_usd == Decimal("0.00181")
 
 
+@pytest.mark.parametrize("second", [99, 100])
+def test_price_thresholds_must_increase(second: int) -> None:
+    with pytest.raises(ValidationError, match="unique and increasing"):
+        TieredRate.model_validate(
+            {"base": "2", "tiers": ({"start": 100, "price": "4"}, {"start": second, "price": "6"})}
+        )
+
+
+def test_pricing_time_requires_an_explicit_offset() -> None:
+    with pytest.raises(ValidationError, match="UTC offset"):
+        spec(as_of=NOW.replace(tzinfo=None))
+
+
 def test_context_threshold_changes_all_tokens_and_output_rate() -> None:
     price = TieredRate.model_validate_json('{"base":"2","tiers":[{"start":100,"price":"4"}]}')
     book = PriceBook(
@@ -270,6 +283,39 @@ def test_context_threshold_changes_all_tokens_and_output_rate() -> None:
 def test_bundled_selection_refuses_fallbacks(updates: dict[str, object]) -> None:
     with pytest.raises(ValueError, match=r"unavailable|unsupported|variant"):
         PriceBook(spec(custom_rates=None, **updates))
+
+
+def test_catalog_does_not_fall_back_to_future_or_unsupported_rates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from genai_prices import data
+    from genai_prices.types import (
+        ClauseEquals,
+        ConditionalPrice,
+        ModelInfo,
+        ModelPrice,
+        Provider,
+        StartDateConstraint,
+    )
+
+    model = ModelInfo(id="example", match=ClauseEquals("example"))
+    provider = Provider(id="test", name="Test", api_pattern="", models=[model])
+    monkeypatch.setattr(data, "providers", [provider])
+    pricing = spec(provider=provider.id, model=model.id, custom_rates=None)
+    model.prices = [
+        ConditionalPrice(
+            constraint=StartDateConstraint(NOW.date().replace(year=NOW.year + 1)),
+            prices=ModelPrice(input_mtok=Decimal(1)),
+        )
+    ]
+    with pytest.raises(ValueError, match="reference date is unsupported"):
+        PriceBook(pricing)
+    model.prices = ModelPrice(input_mtok=Decimal(1), input_audio_mtok=Decimal(2))
+    with pytest.raises(ValueError, match="unsupported token-price dimensions"):
+        PriceBook(pricing)
+    model.prices = ModelPrice()
+    with pytest.raises(ValueError, match="no supported token prices"):
+        PriceBook(pricing)
 
 
 def test_bundled_model_service_tiers_and_data_identity_are_explicit() -> None:
@@ -374,19 +420,40 @@ def test_extreme_rates_refuse_before_decimal_arithmetic(rate: str) -> None:
         spec(custom_rates={"input_mtok": Decimal(rate)})
 
 
-def test_rehashed_report_cannot_change_component_counts_independently(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("remove", "complete unique count projection"),
+        ("count", "count differs from usage"),
+        ("missing-reason", "unpriced component requires a reason"),
+        ("usage-unknown", "known usage cannot be marked unknown"),
+        ("request-context-unknown", "requires an unknown prompt size"),
+        ("rate-unavailable", "missing usage requires an unknown component"),
+    ],
+)
+def test_rehashed_report_must_explain_each_usage_count(
+    tmp_path: Path, change: str, message: str
+) -> None:
     path = tmp_path / "cost.json"
-    report = hypothetical_report(
-        CostUsage(input_tokens=100, output_tokens=10, cached_input_tokens=0, cache_write_tokens=0),
-        PriceBook(spec()),
-    )
+    # Missing cache counts leave the billable input unknown, while output is priced.
+    report = hypothetical_report(CostUsage(input_tokens=100, output_tokens=10), PriceBook(spec()))
     write_cost_report(path, report)
     envelope = json.loads(path.read_text())
-    component = envelope["report"]["scenario"]["components"][0]
-    component.update(tokens=0, amount_usd="0")
+    components = envelope["report"]["scenario"]["components"]
+    by_dimension = {c["dimension"]: c for c in components}
+    if change == "remove":
+        components.pop()
+    elif change == "count":
+        by_dimension["output_tokens"].update(tokens=0, amount_usd="0")
+    elif change == "rate-unavailable":
+        by_dimension["input_tokens"]["reason"] = change
+    else:
+        by_dimension["output_tokens"].update(
+            amount_usd=None, reason=None if change == "missing-reason" else change
+        )
     envelope["sha256"] = content_digest(envelope["report"])
     path.write_text(json.dumps(envelope))
-    with pytest.raises(ValueError, match="count differs from usage"):
+    with pytest.raises(ValueError, match=message):
         load_cost_report(path)
 
 

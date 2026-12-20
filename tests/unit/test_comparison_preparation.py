@@ -358,6 +358,57 @@ def test_retained_behavior_compatibility_is_reconstructed_from_recorded_facts(
     assert preparation._historical_report(retained, False)["new_sample_credit"] == 0
 
 
+def test_retained_input_requires_the_same_case_and_an_ungraded_experiment(
+    unfinished_retained: tuple[RetainedResult, PreparedExperiment], tmp_path: Path
+) -> None:
+    retained, prepared = unfinished_retained
+    other = extract_inference(
+        Path(__file__).parents[1] / "fixtures/synthetic-trace.json",
+        inference_call_id="synthetic-ac-001",
+        case_path=tmp_path / "other",
+    ).load()
+    with pytest.raises(PreparationError, match="retained-case-mismatch"):
+        preparation._compatible_retained(
+            other, retained, prepared.experiment, prepared.execution_plan
+        )
+    graded = retained.experiment.model_copy(update={"grading": object()})
+    with pytest.raises(PreparationError, match="graded-retained-input-unsupported"):
+        preparation._compatible_retained(
+            retained.evidence,
+            replace(retained, experiment=graded),
+            prepared.experiment,
+            prepared.execution_plan,
+        )
+
+
+def test_deterministic_history_supplies_no_sampled_evidence(
+    recorded: tuple[CaseEvidence, PreparedExperiment, dict[str | None, str]], tmp_path: Path
+) -> None:
+    from typer.testing import CliRunner
+
+    from ithrl.cli import app
+    from ithrl.results.inspection import load_retained_result
+
+    evidence, prepared, _ = recorded
+    case = tmp_path / "case"
+    result = CliRunner().invoke(app, ["shrink", str(case), "--format", "json"])
+    assert result.exit_code == 0, result.output
+    retained = load_retained_result(case, Path(json.loads(result.stdout)["result_path"]))
+    old = retained.experiment.model_copy(
+        update={"runner": UnavailableRunnerConfig(harness="unsupported-harness")}
+    )
+    retained = replace(retained, experiment=old)
+    compatible = preparation._compatible_retained(
+        evidence, retained, prepared.experiment, prepared.execution_plan
+    )
+    assert not compatible
+    report = preparation._historical_report(retained, compatible)
+    assert report["kind"] == "reduction"
+    assert report["new_sample_credit"] == 0
+    assert "search_evidence" not in report
+    assert "preservation_policy" not in report
+
+
 def test_retained_result_and_explicit_baseline_are_mutually_exclusive(
     unfinished_retained: tuple[RetainedResult, PreparedExperiment],
 ) -> None:
@@ -467,47 +518,55 @@ def test_retained_paragraph_survives_new_group_and_same_field_union(
 
 @pytest.mark.parametrize(
     "failure",
-    ["no-op", "fixed", "foreign", "repeat-record", "repeat-section", "delete-edited", "append"],
+    [
+        "no-op",
+        "fixed",
+        "foreign",
+        "repeat-record",
+        "repeat-section",
+        "delete-edited",
+        "append",
+        "retained-append",
+        "different-fields",
+    ],
 )
 def test_invalid_interventions_refuse_with_content_safe_codes(
     recorded: tuple[CaseEvidence, PreparedExperiment, dict[str | None, str]], failure: str
 ) -> None:
     evidence, prepared, nodes = recorded
-    catalog = next(c for c in evidence.text_sections() if c.context_id == nodes["/input/0"])
+    catalogs = {c.context_id: c for c in evidence.text_sections()}
+    catalog = catalogs[nodes["/input/0"]]
     baseline = None
-    mode = "recorded-preserving"
     removal = ContextSelection()
     if failure in {"fixed", "foreign"}:
         removal = ContextSelection(
             removed_context_ids=(nodes["/input/4"] if failure == "fixed" else "PRIVATE-FOREIGN-ID",)
         )
-    if failure == "repeat-record":
-        baseline = ContextSelection(removed_context_ids=(nodes["/input/1"],))
-        removal = baseline
-        mode = "proposal"
-    if failure in {"repeat-section", "delete-edited"}:
+    elif failure == "repeat-record":
+        baseline = removal = ContextSelection(removed_context_ids=(nodes["/input/1"],))
+    elif failure in {"repeat-section", "delete-edited", "different-fields"}:
         baseline = ContextSelection(
             mutation=TextMutation(edits=(catalog.removal((catalog.sections[1].id,)),))
         )
-        removal = (
-            baseline
-            if failure == "repeat-section"
-            else ContextSelection(removed_context_ids=(nodes["/input/0"],))
-        )
-        mode = "proposal"
-    if failure == "append":
-        removal = ContextSelection(
-            mutation=TextMutation(
-                edits=(
-                    TextAppend(
-                        context_id=nodes["/input/0"],
-                        content_index=0,
-                        original_text_digest=catalog.original_text_digest,
-                        text="PRIVATE-APPENDED-TEXT",
-                    ),
-                )
+        if failure == "repeat-section":
+            removal = baseline
+        elif failure == "delete-edited":
+            removal = ContextSelection(removed_context_ids=(nodes["/input/0"],))
+        else:
+            other = catalogs[nodes["/input/1"]]
+            removal = ContextSelection(
+                mutation=TextMutation(edits=(other.removal((other.sections[0].id,)),))
             )
+    elif failure in {"append", "retained-append"}:
+        append = TextAppend(
+            context_id=nodes["/input/0"],
+            content_index=0,
+            original_text_digest=catalog.original_text_digest,
+            text="PRIVATE-APPENDED-TEXT",
         )
+        removal = ContextSelection(mutation=TextMutation(edits=(append,)))
+        if failure == "retained-append":
+            baseline, removal = removal, ContextSelection(removed_context_ids=(nodes["/input/1"],))
     with pytest.raises(PreparationError) as error:
         prepare_ablation(
             evidence,
@@ -516,7 +575,7 @@ def test_invalid_interventions_refuse_with_content_safe_codes(
             settings(),
             baseline=baseline,
             removal=removal,
-            mode=mode,
+            mode="proposal" if baseline else "recorded-preserving",
         )
     assert "PRIVATE" not in str(error.value)
     assert "PRIVATE" not in repr(error.value)
@@ -548,7 +607,9 @@ def test_explicit_selection_requires_proposal_and_nonfull_reference(
         )
 
 
+@pytest.mark.parametrize("source", ["experiment", "plan"])
 def test_grading_is_refused_before_resolving_or_probing(
+    source: str,
     recorded: tuple[CaseEvidence, PreparedExperiment, dict[str | None, str]],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -558,12 +619,16 @@ def test_grading_is_refused_before_resolving_or_probing(
         raise AssertionError("graded input reached execution resolution")
 
     monkeypatch.setattr(preparation, "resolve_execution_plan", forbidden)
-    graded = prepared.experiment.model_copy(update={"grading": object()})
+    experiment, plan = prepared.experiment, prepared.execution_plan
+    if source == "experiment":
+        experiment = experiment.model_copy(update={"grading": object()})
+    else:
+        plan = plan.model_copy(update={"grading": object()})
     with pytest.raises(PreparationError, match="graded-comparison-preparation-unsupported"):
         prepare_ablation(
             evidence,
-            graded,
-            prepared.execution_plan,
+            experiment,
+            plan,
             settings(),
             removal=ContextSelection(removed_context_ids=(nodes["/input/2"],)),
         )

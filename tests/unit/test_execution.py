@@ -92,6 +92,12 @@ def test_provider_destination_and_transport_permission_must_agree(
     [
         ({"action_execution": "possible", "action_denial": "enforced"}, "enforced action denial"),
         ({"runtime_harness_version": "1"}, "requires harness"),
+        ({"provider_transport": "required"}, "at least one provider call"),
+        (
+            {"provider_transport": "required", "provider_calls_per_attempt": 1},
+            "known provider and endpoint",
+        ),
+        ({"supported_targets": ("shell-action", "shell-action")}, "must not contain duplicates"),
     ],
 )
 def test_capability_cannot_advertise_contradictory_native_safety_guarantees(
@@ -633,6 +639,29 @@ def test_preflight_accounts_for_allowed_provider_transport_separately(
     assert report.plan.capability.disposable_state_effect == "writes"
     assert report.plan.capability.deviations == ("controlled test surface",)
 
+    # Revalidate copies independently of preflight, including unchecked nested updates.
+    plan = report.plan
+    for changes, message in (
+        (
+            {"safety_policy": plan.safety_policy.model_copy(update={"allowed_provider": "other"})},
+            "destination differs",
+        ),
+        (
+            {"resource_limits": ResourceLimits(max_provider_calls=0)},
+            "planned provider calls exceed",
+        ),
+        (
+            {"capability": capability.model_copy(update={"provider_calls_per_attempt": 0})},
+            "at least one planned call",
+        ),
+        (
+            {"capability": capability.model_copy(update={"provider_transport": "forbidden"})},
+            "cannot plan provider calls",
+        ),
+    ):
+        with pytest.raises(ValidationError, match=message):
+            type(plan).model_validate(plan.model_copy(update=changes))
+
 
 def test_transport_permission_does_not_require_transport_use(tmp_path: Path) -> None:
     policy = SafetyPolicy(
@@ -835,6 +864,17 @@ def test_capability_contract_is_strict_and_immutable() -> None:
         ({}, {"action_visibility": "unknown"}, "keep the action visible"),
         ({}, {"original_workspace_effect": "may-change"}, "original workspace"),
         ({}, {"protected_state_enforcement": "postcondition"}, "cannot prevent"),
+        (
+            {},
+            {"process_containment": "process-group", "cancellation_grace_seconds": 1},
+            "preventive",
+        ),
+        ({"resource_limits": ResourceLimits(max_input_tokens=1)}, {}, "before provider dispatch"),
+        (
+            {"capture_type": "reconstructed", "candidate_materialization": "source-backed"},
+            {"supported_capture_types": ("reconstructed",)},
+            "materialization is not supported",
+        ),
     ],
 )
 def test_resolved_plan_rejects_contradictory_execution_facts(

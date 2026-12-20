@@ -367,11 +367,7 @@ def _render_manifest(manifest: CaseManifest) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _toml_scalar(value: Any) -> str:
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, int):
-        return str(value)
-    if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
-    raise CaseFormatError(f"unsupported case manifest value: {type(value).__name__}")
+def _toml_scalar(value: object) -> str:
+    if not isinstance(value, (str, int)):
+        raise CaseFormatError(f"unsupported case manifest value: {type(value).__name__}")
+    return json.dumps(value, ensure_ascii=False)

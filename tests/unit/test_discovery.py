@@ -354,3 +354,18 @@ def test_explicit_path_parsing_does_not_require_store_discovery(tmp_path: Path) 
 
     assert session.metadata.session_id == CODEX_SESSION_ID
     assert discovery.sessions == ()
+
+
+def test_malformed_codex_message_does_not_hide_healthy_sessions(tmp_path: Path) -> None:
+    valid = _codex_session(tmp_path)
+    malformed = _codex_session(tmp_path, "rollout-malformed.jsonl")
+    records = [json.loads(line) for line in malformed.read_bytes().splitlines()]
+    records[3]["payload"]["role"] = []
+    malformed.write_text("".join(json.dumps(record) + "\n" for record in records))
+
+    result = discover_sessions(harness="codex", roots={"codex": tmp_path})
+    assert [entry.source.path for entry in result.sessions] == [valid]
+    assert result.rejection_codes == (AdapterErrorCode.INVALID_SESSION,)
+    with pytest.raises(AdapterError, match="message role") as caught:
+        parse_session(malformed)
+    assert caught.value.line == 4

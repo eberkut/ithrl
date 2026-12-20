@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import tomllib
+import traceback
 from unittest.mock import Mock
 
 import pytest
@@ -758,6 +759,7 @@ def test_deterministic_kind_cannot_accept_native_runner_or_skip_reduction_phases
         'kind = "private-secret-kind"',
         '[runner]\ntype = "private-secret-runner"',
         '[target]\ntype = "private-secret-target"',
+        '[target]\ntype = "shell-action"\ncommand_equals = "private-secret"\ncommand_contains = "x"',
         '[private-secret-field]\nvalue = "private-secret-content"',
     ],
 )
@@ -771,4 +773,4 @@ def test_experiment_parser_errors_do_not_expose_untrusted_names_or_values(
     with pytest.raises(ExperimentFormatError) as caught:
         parse_experiment_toml(source + private_source)
 
-    assert "private-secret" not in str(caught.value)
+    assert "private-secret" not in "".join(traceback.format_exception(caught.value))
