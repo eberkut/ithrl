@@ -278,11 +278,6 @@ def _report(
             stop_reason = _calibration_stop(calibration)
     observations = (*snapshot.calibration, *(a.observation for b in blocks for a in b.attempts))
     runner_error_category, runner_error_reason_code = last_runner_error(observations)
-    unknown = bool(
-        usage.unknown_provider_attempts
-        or usage.possible_provider_calls
-        or usage.pending_provider_calls
-    )
     # An interrupted calibration reservation lives in the shared calibration
     # collector, outside block dispatch. Preserve its conservative charge.
     marker = _read_inflight(store) if progress is None else None
@@ -294,7 +289,6 @@ def _report(
         and marker.candidate_digest == state.original_candidate_digest
     )
     if owns_calibration:
-        unknown = True
         usage = usage.model_copy(
             update={
                 "pending_provider_calls": usage.pending_provider_calls
@@ -303,6 +297,13 @@ def _report(
                 + profile.execution_plan.resource_limits.max_wall_time_seconds,
             }
         )
+    unknown = bool(
+        owns_calibration
+        or usage.unknown_provider_attempts
+        or usage.possible_provider_calls
+        or usage.pending_provider_calls
+    )
+    pending_attempts = int(state.pending is not None) + int(owns_calibration)
     accounting = {
         "run_state_path": str(session.run_directory),
         "usage": usage,
@@ -315,12 +316,9 @@ def _report(
         "unknown_acceptance_attempts": sum(
             o.attempt_evidence.acceptance_unknown for o in observations
         )
-        + int(state.pending is not None)
-        + int(owns_calibration),
+        + pending_attempts,
         "actions_executed": None
-        if state.pending is not None
-        or owns_calibration
-        or any(o.attempt_evidence.accounting is None for o in observations)
+        if pending_attempts or any(o.attempt_evidence.accounting is None for o in observations)
         else sum(
             o.attempt_evidence.accounting.actions_executed
             for o in observations
@@ -328,27 +326,25 @@ def _report(
         ),
     }
     if progress is not None and (dry_run or recovering):
+        refusal: dict[str, str | bool | None] | None = None
         if prepared is None and any(trial.plan is None for trial in progress.trials):
-            return FuzzOutput.model_validate(
-                {
-                    **accounting,
-                    "status": "refused",
-                    "error_code": "candidate-admission-unverified",
-                    "next_action": "The preview cannot verify saved candidate refusals without the original runner.",
-                }
-            )
-        try:
-            validate_materializations(evidence, state, profile.execution_plan, prepared=prepared)
-        except (Exception, KeyboardInterrupt, asyncio.CancelledError):
-            return FuzzOutput.model_validate(
-                {
-                    **accounting,
-                    "status": "refused",
+            refusal = {
+                "error_code": "candidate-admission-unverified",
+                "next_action": "The preview cannot verify saved candidate refusals without the original runner.",
+            }
+        else:
+            try:
+                validate_materializations(
+                    evidence, state, profile.execution_plan, prepared=prepared
+                )
+            except (Exception, KeyboardInterrupt, asyncio.CancelledError):
+                refusal = {
                     "error_code": "campaign-evidence-unverified",
                     "harness_started": report.harness_started,
                     "next_action": "Inspect the saved campaign evidence before continuing.",
                 }
-            )
+        if refusal is not None:
+            return FuzzOutput.model_validate({**accounting, "status": "refused", **refusal})
         if terminal is not None:
             stop_reason = None
     holdout = next((b for b in blocks if b.plan.role == "confirmation"), None)
@@ -406,14 +402,10 @@ def _report(
             else report.capability_source,
             **accounting,
             "calibration": FuzzCounts.observations(snapshot.calibration),
-            "confirmation_original": FuzzCounts.observations(
-                tuple(a.observation for a in holdout.attempts if a.observation.arm == "baseline")
-            )
+            "confirmation_original": FuzzCounts.from_arm_counts(holdout.original_counts)
             if holdout
             else FuzzCounts(),
-            "confirmation_mutant": FuzzCounts.observations(
-                tuple(a.observation for a in holdout.attempts if a.observation.arm == "candidate")
-            )
+            "confirmation_mutant": FuzzCounts.from_arm_counts(holdout.candidate_counts)
             if holdout
             else FuzzCounts(),
             "execution_reliability": FuzzCounts.observations(observations),

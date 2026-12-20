@@ -54,7 +54,10 @@ class FuzzCounts(BaseModel):
 
     @classmethod
     def observations(cls, observations: tuple[Observation, ...]) -> FuzzCounts:
-        counts = SamplingArmCounts.from_observations(observations)
+        return cls.from_arm_counts(SamplingArmCounts.from_observations(observations))
+
+    @classmethod
+    def from_arm_counts(cls, counts: SamplingArmCounts) -> FuzzCounts:
         return cls(**counts.model_dump(exclude={"valid"}))
 
 
