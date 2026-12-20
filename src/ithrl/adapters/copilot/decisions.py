@@ -88,6 +88,17 @@ def _completed_decision_records(
     return tuple(decisions)
 
 
+def _primary_turn_id(record: JsonObject, data: JsonObject) -> str | None:
+    # Subagents can reuse a primary turn ID. Older events carry ownership in data.
+    if (
+        record.get("agentId") is not None
+        or data.get("agentId") is not None
+        or data.get("parentToolCallId") is not None
+    ):
+        return None
+    return _bounded_string(data.get("turnId"), 1024)
+
+
 def _decision_from_record(
     index: int,
     record: JsonObject,
@@ -96,22 +107,11 @@ def _decision_from_record(
     if record.get("type") != "assistant.message":
         return None
     data = _object(record.get("data"))
-    turn_id = _bounded_string(data.get("turnId"), 1024)
-    turns = active_turns.get(turn_id) if turn_id is not None else None
-    turn = turns[-1] if turns else None
-    if turn is None:
+    turn_id = _primary_turn_id(record, data)
+    if turn_id is None or not (turns := active_turns.get(turn_id)):
         return None
-    return _assistant_message_decision(index, turn.start + 1, data)
-
-
-def _assistant_message_decision(
-    index: int,
-    context_before_line: int,
-    data: JsonObject,
-) -> _DecisionRecord | None:
-    turn_id = _bounded_string(data.get("turnId"), 1024)
     native_id = _bounded_string(data.get("messageId"), 1024)
-    if turn_id is None or native_id is None:
+    if native_id is None:
         return None
 
     actions = _shell_actions(data.get("toolRequests"))
@@ -125,7 +125,7 @@ def _assistant_message_decision(
     )
     return _DecisionRecord(
         index=index,
-        context_before_line=context_before_line,
+        context_before_line=turns[-1].start + 1,
         turn_id=turn_id,
         kind="copilot-assistant-message",
         native_id=native_id,
@@ -140,12 +140,7 @@ def _assistant_message_decision(
 
 def _final_response(data: JsonObject) -> str | None:
     tool_requests = data.get("toolRequests")
-    if (
-        data.get("phase") != "final_answer"
-        or data.get("parentToolCallId") is not None
-        or not isinstance(tool_requests, list)
-        or tool_requests
-    ):
+    if data.get("phase") != "final_answer" or not isinstance(tool_requests, list) or tool_requests:
         return None
     return _behavior_text(data.get("content"))
 
@@ -186,7 +181,7 @@ def _completed_turns(records: tuple[JsonObject, ...]) -> tuple[_TurnInterval, ..
         record_type = record.get("type")
         if record_type not in {"assistant.turn_start", "assistant.turn_end"}:
             continue
-        turn_id = _bounded_string(_object(record.get("data")).get("turnId"), 1024)
+        turn_id = _primary_turn_id(record, _object(record.get("data")))
         if turn_id is None:
             continue
         if record_type == "assistant.turn_start":

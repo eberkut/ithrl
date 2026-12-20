@@ -153,11 +153,68 @@ def test_rejects_unknown_turn_item_before_provider_dispatch(tmp_path: Path) -> N
         verify_schema_bundle(schema)
 
 
-def test_rejects_changed_action_denial_shape(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("response", "field"),
+    [
+        ("CommandExecutionRequestApprovalResponse", "decision"),
+        ("FileChangeRequestApprovalResponse", "decision"),
+        ("McpServerElicitationRequestResponse", "action"),
+    ],
+)
+def test_rejects_changed_action_denial_shape(tmp_path: Path, response: str, field: str) -> None:
     schema = _bundle(tmp_path)
-    _write(schema / "CommandExecutionRequestApprovalResponse.json", {"enum": ["accept"]})
-
+    path = schema / f"{response}.json"
+    document = _load(path)
+    document["properties"][field] = {"type": "string", "enum": ["accept"]}
+    _write(path, document)
     with pytest.raises(CodexSchemaError, match="cannot be declined"):
+        verify_schema_bundle(schema)
+
+
+@pytest.mark.parametrize(
+    ("tag", "message"), [([], "invalid enum"), (["readWrite"], "turn sandbox policy")]
+)
+def test_sandbox_requires_a_read_only_variant(tmp_path: Path, tag: list[str], message: str) -> None:
+    schema = _bundle(tmp_path)
+    path = schema / "ClientRequest.json"
+    document = _load(path)
+    variant = document["definitions"]["SandboxPolicy"]["oneOf"][0]
+    variant["properties"]["type"]["enum"] = tag
+    _write(path, document)
+    with pytest.raises(CodexSchemaError, match=message):
+        verify_schema_bundle(schema)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        ("method", "invalid variant"),
+        ("item", "invalid variant"),
+        ("phase", "final-answer"),
+        ("phase-reference", "phase reference"),
+        ("invalid-phase", "MessagePhase is invalid"),
+    ],
+)
+def test_rejects_ambiguous_protocol_tags_and_message_phases(
+    tmp_path: Path, change: str, message: str
+) -> None:
+    schema = _bundle(tmp_path)
+    path = schema / "ServerNotification.json"
+    document = _load(path)
+    definitions = document["definitions"]
+    agent = definitions["ThreadItem"]["oneOf"][0]["properties"]
+    if change == "method":
+        document["oneOf"][0]["properties"]["method"]["enum"] = ["first", "second"]
+    elif change == "item":
+        agent["type"]["enum"] = ["agentMessage", "commandExecution"]
+    elif change == "invalid-phase":
+        definitions["MessagePhase"] = None
+    elif change == "phase":
+        definitions["MessagePhase"]["enum"] = ["commentary"]
+    else:
+        agent["phase"]["anyOf"].append({"$ref": "#/definitions/ThreadItem"})
+    _write(path, document)
+    with pytest.raises(CodexSchemaError, match=message):
         verify_schema_bundle(schema)
 
 
@@ -320,15 +377,17 @@ def test_schema_references_are_local_resolvable_and_acyclic(
         ("TurnStartParams", "sandboxPolicy"),
     ],
 )
+@pytest.mark.parametrize("shape", [{"type": "number"}, {"anyOf": [{"type": "null"}]}])
 def test_rejects_changed_policy_parameter_shape(
     tmp_path: Path,
     definition: str,
     property_name: str,
+    shape: dict[str, Any],
 ) -> None:
     schema = _bundle(tmp_path)
     client_path = schema / "ClientRequest.json"
     client = _load(client_path)
-    client["definitions"][definition]["properties"][property_name] = {"type": "number"}
+    client["definitions"][definition]["properties"][property_name] = shape
     _write(client_path, client)
 
     with pytest.raises(CodexSchemaError, match=property_name):
@@ -445,3 +504,27 @@ def test_rejects_missing_or_linked_schema_file(tmp_path: Path) -> None:
     target.symlink_to(linked / "ServerRequest.json")
     with pytest.raises(CodexSchemaError, match="incomplete"):
         verify_schema_bundle(linked)
+
+
+@pytest.mark.parametrize("replace_file", [True, False])
+def test_rejects_replaced_or_truncated_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replace_file: bool
+) -> None:
+    schema = _bundle(tmp_path)
+    target = schema / "ClientRequest.json"
+    replacement = tmp_path / "replacement.json"
+    if replace_file:
+        replacement.write_bytes(target.read_bytes())
+    original_open = Path.open
+
+    def racing_open(path: Path, *args: Any, **kwargs: Any) -> Any:
+        if path == target and args == ("rb",):
+            if replace_file:
+                replacement.replace(path)
+            else:
+                path.write_bytes(b"{}")
+        return original_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", racing_open)
+    with pytest.raises(CodexSchemaError, match="incomplete"):
+        verify_schema_bundle(schema)

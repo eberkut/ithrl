@@ -60,6 +60,7 @@ from ithrl.runner.runtime import (
 from ithrl.runner.runtime.protection import (
     DEFAULT_MAX_PROTECTED_BYTES,
     DEFAULT_MAX_PROTECTED_ENTRIES,
+    validate_runner_storage,
 )
 from ithrl.runner.validation import validate_run_result
 
@@ -84,24 +85,17 @@ class CopilotRunner:
         workspaces = tuple(workspace_paths)
         if not sources or not workspaces:
             raise ValueError("Copilot runner requires protected source and workspace paths")
-        state_root = state_parent.resolve(strict=False)
+        state_root = state_parent.absolute()
         absolute_output_root = output_root.absolute()
-        resolved_output_root = absolute_output_root.resolve(strict=False)
-        protected_roots = tuple(
-            entry.path.resolve(strict=False) for entry in (*sources, *workspaces)
-        )
-        if _paths_overlap(state_root, resolved_output_root) or any(
-            _paths_overlap(owned, protected)
-            for owned in (state_root, resolved_output_root)
-            for protected in protected_roots
-        ):
-            raise ValueError("Copilot runner storage overlaps protected state")
+        validate_runner_storage(state_root, absolute_output_root, (*sources, *workspaces))
         self._capability = capability_profile
         self._runtime = runtime
         self._configuration = configuration
         self._target = target
         self._worker_source = Path(__file__).with_name("worker.py")
         self._worker_digest = program_digest(self._worker_source)
+        self._isolation_source = Path(__file__).with_name("isolation.py")
+        self._isolation_digest = program_digest(self._isolation_source)
         self._materializer_source = Path(__file__).with_name("materialize.py")
         self._materializer_digest = program_digest(self._materializer_source)
         self._state_parent = state_root
@@ -121,6 +115,7 @@ class CopilotRunner:
             "capability": self._capability.digest,
             "configuration": self._configuration.public_digest,
             "materialization": self._capability.reconstruction_method,
+            "isolation": self._isolation_digest,
             "materializer": self._materializer_digest,
             "policy": POLICY_VERSION,
             "runtime": self._runtime.identity,
@@ -218,8 +213,6 @@ class CopilotRunner:
                 native_session=materialized.native_session,
                 system_message=materialized.system_message,
             ) from error
-        except CopilotIsolationError as error:
-            raise _preparation_error(attempt, str(error), self._capability) from error
 
         if execution.native_output is None:
             raise _runtime_error(
@@ -268,6 +261,7 @@ class CopilotRunner:
             self._runtime.assert_unchanged()
             implementation_unchanged = (
                 program_digest(self._worker_source) == self._worker_digest
+                and program_digest(self._isolation_source) == self._isolation_digest
                 and program_digest(self._materializer_source) == self._materializer_digest
             )
         except CopilotIsolationError as error:
@@ -291,10 +285,6 @@ class CopilotRunner:
                 RunnerErrorCode.CONTRACT,
                 "Copilot runner target differs from the resolved execution plan",
             )
-
-
-def _paths_overlap(left: Path, right: Path) -> bool:
-    return left.is_relative_to(right) or right.is_relative_to(left)
 
 
 def _validate_capability(capability: CapabilityProfile) -> CopilotTarget:

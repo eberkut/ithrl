@@ -47,11 +47,9 @@ from ithrl.cli.comparison_session import (
 from ithrl.cli.output import ExitCode
 from ithrl.comparison.contracts import ComparisonConfiguration, load_comparison_configuration
 from ithrl.comparison.preparation import PreparedAblation, prepare_ablation
-from ithrl.execution import ResourceLimits, SafetyPolicy, resolve_execution_plan
 from ithrl.experiment import (
     AnyExperimentDefinition,
     FakeRunnerConfig,
-    NativeRunnerConfig,
     SampledCalibrationPhase,
     SampledExperimentDefinition,
     parse_experiment_toml,
@@ -61,7 +59,7 @@ from ithrl.mutation import ContextSelection
 from ithrl.observations import ObservationIdentity
 from ithrl.preparation import NativePreparationReceipt, PreparationError
 from ithrl.synthetic import extract_inference
-from native_support import codex, copilot
+from native_support.preparation import ReceiptInputs, recorded_receipt
 from native_support.smoke import protected_tree
 
 linux_publication = pytest.mark.skipif(
@@ -136,73 +134,9 @@ def inputs(
     return Inputs(workspace, source_profile, original, nodes["/input/0"], nodes["/input/1"])
 
 
-@dataclass(frozen=True)
-class ReceiptInputs:
-    workspace: CaseWorkspace
-    original: Path
-    receipt: Path
-    experiment: Path
-    remove: str
-
-
-def recorded_receipt(root: Path, harness: str) -> ReceiptInputs:
-    """Record constructed native facts using pure resolution, without runtime discovery."""
-
-    root.mkdir(mode=0o700)
-    if harness == "codex":
-        workspace, evidence = codex._case(root, context_sensitive=True)
-        capability = copilot._capability("final-response").model_copy(
-            update={
-                "runner_type": "codex",
-                "harness": "codex",
-                "source_schema": "codex-rollout-jsonl",
-                "reconstruction_method": "codex-app-server-inject-checkpoint-v1",
-                "provider_calls_per_attempt": 4,
-            }
-        )
-    else:
-        _, workspace, evidence = copilot._case(root, "final-response", context_sensitive=True)
-        capability = copilot._capability("final-response")
-    original = root / "original"
-    original.mkdir(mode=0o700)
-    default = parse_experiment_toml(evidence.default_experiment)
-    experiment = SampledExperimentDefinition(
-        target=default.target,
-        oracle=default.oracle,
-        runner=NativeRunnerConfig(
-            type="codex" if harness == "codex" else "copilot",
-            required_capability_digest=capability.digest,
-        ),
-        calibration=SampledCalibrationPhase(required_valid=3, minimum_matches=2, max_attempts=3),
-    )
-    report = resolve_execution_plan(
-        capability,
-        experiment,
-        evidence=evidence,
-        runner_fingerprint="constructed-receipt-facts",
-        safety_policy=SafetyPolicy(
-            provider_transport="allowed",
-            allowed_provider=capability.provider,
-            allowed_endpoint=capability.endpoint,
-        ),
-        resource_limits=ResourceLimits(
-            max_provider_calls=capability.provider_calls_per_attempt,
-            max_wall_time_seconds=120,
-            max_disposable_state_bytes=1024 * 1024,
-        ),
-    )
-    assert report.ready
-    assert report.plan is not None
-    receipt = root / "preflight.json"
-    receipt.write_text(
-        NativePreparationReceipt.create(report.plan, experiment, original).model_dump_json()
-    )
-    receipt.chmod(0o600)
-    exact = root / "exact-experiment.toml"
-    exact.write_text(experiment.to_toml())
-    exact.chmod(0o600)
-    return ReceiptInputs(
-        workspace, original, receipt, exact, evidence.editable_text()[0].context_id
+def _comparison_receipt(root: Path, harness: str) -> ReceiptInputs:
+    return recorded_receipt(
+        root, harness, SampledCalibrationPhase(required_valid=3, minimum_matches=2, max_attempts=3)
     )
 
 
@@ -261,7 +195,7 @@ def native_handoff(
 ) -> tuple[ReceiptInputs, Path, list[str], ComparisonProfile]:
     """Prepare constructed native facts and a matching profile without discovery."""
 
-    source = recorded_receipt(tmp_path / "recorded", "copilot")
+    source = _comparison_receipt(tmp_path / "recorded", "copilot")
     output = tmp_path / "ablation"
     drafts: list[PreparedAblation] = []
 
@@ -1705,7 +1639,7 @@ def test_private_json_policy_runs_before_typed_parsing(
         parser = ContextSelection
         duplicate_key = "removed_context_ids"
     elif sink == "preflight":
-        receipt = recorded_receipt(tmp_path / "recorded", "copilot")
+        receipt = _comparison_receipt(tmp_path / "recorded", "copilot")
         path = receipt.receipt
         index = command.index("--profile")
         del command[index : index + 2]
@@ -1811,7 +1745,7 @@ def test_canonical_receipt_and_exact_experiment_prepare_without_runtime_access(
     monkeypatch.setattr(socket, "socket", forbidden)
     monkeypatch.setattr("ithrl.cli.native.native_selection", forbidden)
     monkeypatch.setattr("ithrl.observations.ObservationStore.__init__", forbidden)
-    source = recorded_receipt(tmp_path / "recorded", harness)
+    source = _comparison_receipt(tmp_path / "recorded", harness)
     receipt = NativePreparationReceipt.from_json(source.receipt.read_text())
     output = tmp_path / "ablation"
     command = [

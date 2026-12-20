@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Never
 
@@ -25,7 +25,7 @@ class _Record:
     line: int
     timestamp: datetime
     type: str
-    payload: JsonObject
+    payload: JsonObject = field(repr=False)
 
 
 class _CodexSessionParser:
@@ -127,6 +127,8 @@ def _validate_response_items(records: tuple[_Record, ...]) -> None:
         if record.type != "response_item":
             continue
         item_type = _required_string(record.payload, "type", record.line, "response item type")
+        if item_type == "message":
+            _required_string(record.payload, "role", record.line, "message role")
         item_id = _required_string(record.payload, "id", record.line, "response item identifier")
         if item_id in item_ids:
             _invalid("Codex response item identifiers must be unique", record.line)

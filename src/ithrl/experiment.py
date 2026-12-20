@@ -547,7 +547,7 @@ def parse_experiment_toml(source: str) -> AnyExperimentDefinition:
     except (tomllib.TOMLDecodeError, ValidationError, TypeError, ValueError) as error:
         if isinstance(error, ExperimentFormatError):
             raise
-        raise ExperimentFormatError(_format_error(error)) from error
+        raise ExperimentFormatError(_format_error(error)) from None
 
 
 def _normalize_toml(raw: dict[str, Any]) -> dict[str, Any]:

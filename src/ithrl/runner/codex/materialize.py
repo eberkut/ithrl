@@ -216,13 +216,6 @@ def _materialize_session(
         )
 
     edit = next(iter(attempt.candidate.mutation.edits), None)
-    if edit is not None and not isinstance(
-        edit, (TextAppend, TextSectionRemoval, ToolOutputTextSpanRemoval)
-    ):
-        raise CodexMaterializationError(
-            CodexMaterializationErrorCode.UNSUPPORTED_CONTEXT,
-            "Codex reconstruction requires a supported text intervention",
-        )
     if edit is not None and edit.context_id == trigger_id:
         raise CodexMaterializationError(
             CodexMaterializationErrorCode.MISSING_TRIGGER,

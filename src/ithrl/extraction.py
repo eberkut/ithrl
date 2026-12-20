@@ -64,6 +64,18 @@ def extract_decision(
         decision_id=decision_id,
         target_id=target_id,
     )
+    return _extract_selected_decision(
+        session, selected, case_path=case_path, experiment_target=experiment_target
+    )
+
+
+def _extract_selected_decision(
+    session: NativeSession,
+    selected: SelectedDecision,
+    *,
+    case_path: str | os.PathLike[str],
+    experiment_target: BehaviorTarget | None,
+) -> CaseWorkspace:
     selector = selected.evidence.selector
     target = (
         experiment_target if experiment_target is not None else selected.evidence.selected_target

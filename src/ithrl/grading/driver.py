@@ -8,8 +8,10 @@ import io
 import json
 import resource
 import sys
+import traceback
 import unittest
-from collections.abc import Callable
+from collections.abc import Callable, Generator
+from itertools import chain
 from pathlib import Path
 from typing import Any, cast, override
 
@@ -29,11 +31,11 @@ class _UnittestCounts(unittest.TextTestResult):
 
     def _events(self) -> tuple[int, int]:
         return (
-            len(self.failures)
-            + len(self.errors)
+            len(self.failures) + len(self.errors) - self.fixture_events,
+            len(self.skipped)
+            + len(self.expectedFailures)
             + len(self.unexpectedSuccesses)
-            - self.fixture_events,
-            len(self.skipped) + len(self.expectedFailures) + self.fixture_events,
+            + self.fixture_events,
         )
 
     @override
@@ -132,6 +134,7 @@ class _PytestCounts:
         self.passed = 0
         self.failed = 0
         self.errors = 0
+        self.outcomes: set[str] = set()
 
     def pytest_collection_finish(self, session: Any) -> None:
         self.collected = len(session.items)
@@ -139,20 +142,55 @@ class _PytestCounts:
     def pytest_collectreport(self, report: Any) -> None:
         self.errors += int(report.failed)
 
+    def pytest_runtest_makereport(self, item: Any, call: Any) -> Generator[None]:
+        # Pytest can replace a live subtest error with a queued TestCase failure.
+        # Classify both before the parent outcomes are merged.
+        original = call.excinfo
+        self._check_phase(item, call)
+        yield
+        if call.excinfo is not original:
+            self._check_phase(item, call)
+
+    def _check_phase(self, item: Any, call: Any) -> None:
+        # pytest reports the whole TestCase lifecycle as a call. Body failures
+        # retain _callTestMethod in the traceback or, for subtests reported
+        # before the method returns, on the live stack.
+        if call.when == "call" and call.excinfo is not None:
+            case = getattr(item, "instance", None)
+            if isinstance(case, unittest.TestCase):
+                body = cast(Any, case)._callTestMethod.__code__
+                frames = chain(traceback.walk_tb(call.excinfo.tb), traceback.walk_stack(None))
+                if all(frame.f_code is not body for frame, _ in frames):
+                    self.outcomes.add("error")
+
     def pytest_runtest_logreport(self, report: Any) -> None:
         if report.when == "call":
-            if hasattr(report, "wasxfail"):
-                self.errors += 1
+            # pytest reports strict XPASS as a failure without wasxfail.
+            detail = getattr(report, "longrepr", None)
+            strict_xpass = (
+                report.failed and isinstance(detail, str) and detail.startswith("[XPASS(strict)]")
+            )
+            if report.skipped or hasattr(report, "wasxfail") or strict_xpass:
+                self.outcomes.add("error")
             else:
-                self.passed += int(report.passed)
-                self.failed += int(report.failed)
-                self.errors += int(report.skipped)
+                self.outcomes.add(report.outcome)
         elif report.failed or report.skipped:
+            self.outcomes.add("error")
+
+    def pytest_runtest_logfinish(self) -> None:
+        # Subtests emit extra call reports for the same collected item.
+        if "error" in self.outcomes:
             self.errors += 1
+        elif "failed" in self.outcomes:
+            self.failed += 1
+        elif "passed" in self.outcomes:
+            self.passed += 1
+        self.outcomes.clear()
 
 
 def _pytest(spec: dict[str, Any]) -> dict[str, int]:
     pytest = importlib.import_module("pytest")
+    pytest.hookimpl(hookwrapper=True)(_PytestCounts.pytest_runtest_makereport)
     counts = _PytestCounts()
     code = pytest.main(
         ["-o", "addopts=", "-p", "no:cacheprovider", "-q", spec["selector"]], plugins=[counts]

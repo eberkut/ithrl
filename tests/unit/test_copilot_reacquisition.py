@@ -114,8 +114,11 @@ def test_missing_turn_ids_are_a_passive_profile_only() -> None:
     assert len(project_reacquisition(document).operations) == 2
 
 
-def test_known_turn_ids_must_agree_even_when_request_turn_is_missing() -> None:
+@pytest.mark.parametrize("with_request_turn", [False, True])
+def test_known_turn_ids_must_agree(with_request_turn: bool) -> None:
     records = _records()
+    if with_request_turn:
+        records[1]["data"]["turnId"] = "turn-1"
     records[2]["data"]["turnId"] = "turn-1"
     records[3]["data"]["turnId"] = "turn-2"
     with pytest.raises(AdapterError, match="different turns"):
@@ -134,6 +137,7 @@ def test_known_turn_ids_must_agree_even_when_request_turn_is_missing() -> None:
         "orphan-completion",
         "malformed-success",
         "missing-arguments",
+        "missing-execution-arguments",
     ],
 )
 def test_invalid_tool_identities_and_relationships_refuse(variant: str) -> None:
@@ -154,9 +158,37 @@ def test_invalid_tool_identities_and_relationships_refuse(variant: str) -> None:
         records[3]["data"]["toolCallId"] = "unknown"
     elif variant == "malformed-success":
         records[3]["data"]["success"] = "true"
+    elif variant == "missing-execution-arguments":
+        del records[2]["data"]["arguments"]
     else:
         del records[1]["data"]["toolRequests"][0]["arguments"]
     with pytest.raises(AdapterError):
+        project_reacquisition(_document(records))
+
+
+@pytest.mark.parametrize("requests", [None, []])
+def test_messages_without_requests_do_not_invent_calls(requests: object) -> None:
+    records = _records()[:2]
+    records[1]["data"]["toolRequests"] = requests
+    assert not project_reacquisition(_document(records)).operations
+
+
+@pytest.mark.parametrize("requests", [{}, ["invalid"]])
+def test_malformed_assistant_requests_are_refused(requests: object) -> None:
+    records = _records()[:2]
+    records[1]["data"]["toolRequests"] = requests
+    with pytest.raises(AdapterError, match="assistant tool request"):
+        project_reacquisition(_document(records))
+
+
+@pytest.mark.parametrize(
+    ("attempt", "reason"), [("compaction-1", "unique"), ("other", "overlapping")]
+)
+def test_duplicate_or_overlapping_compaction_starts_are_refused(attempt: str, reason: str) -> None:
+    records = _records()
+    records[5]["type"] = "session.compaction_start"
+    records[5]["data"] = {"compactionAttemptId": attempt}
+    with pytest.raises(AdapterError, match=reason):
         project_reacquisition(_document(records))
 
 
@@ -200,6 +232,8 @@ def test_failed_truncated_empty_and_missing_results_remain_explicit() -> None:
     assert projection.operations[0].status == "failed"
     assert projection.operations[0].results[0].completeness == "truncated"
     assert projection.operations[1].results[0].value == ""
+    records[8]["data"]["result"] = None
+    assert project_reacquisition(_document(records)).operations[1].results == ()
     records[8]["data"]["result"] = {"status": "completed"}
     assert project_reacquisition(_document(records)).operations[1].results == ()
 
@@ -265,6 +299,10 @@ def test_unknown_compaction_and_duplicate_completions_are_barriers() -> None:
     projection = project_reacquisition(_document(records))
     assert len(projection.boundaries) == 1
     assert [anchor.line for anchor in projection.barriers] == [7]
+    records[5]["type"] = "session.compaction_future"
+    projection = project_reacquisition(_document(records))
+    assert not projection.boundaries
+    assert {anchor.line for anchor in projection.barriers} == {5, 6, 7}
     records[4]["type"] = "session.compaction_future"
     projection = project_reacquisition(_document(records))
     assert not projection.boundaries

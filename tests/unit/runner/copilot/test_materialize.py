@@ -1183,8 +1183,13 @@ def _assert_unsupported_batch(tmp_path: Path, records: list[dict[str, Any]]) -> 
     ],
 )
 @pytest.mark.parametrize("marker", ["agentId", "data.agentId", "data.parentToolCallId"])
-def test_restored_guidance_rejects_subagent_history(tmp_path: Path, kind: str, marker: str) -> None:
+@pytest.mark.parametrize("restored", [False, True])
+def test_guidance_rejects_subagent_history(
+    tmp_path: Path, kind: str, marker: str, restored: bool
+) -> None:
     records = _restored_tool_history()
+    if not restored:
+        records = [record for record in records if record["type"] != "instruction.update"]
     record = next(record for record in records if record["type"] == kind)
     owner = record["data"] if marker.startswith("data.") else record
     owner[marker.removeprefix("data.")] = "other"

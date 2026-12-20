@@ -90,6 +90,10 @@ class ProcessExecution:
     report: RuntimeReport
 
 
+class ProcessPreparationError(RuntimeError):
+    """A harness could not prepare the isolated process before launch."""
+
+
 class ProcessRuntimeError(RuntimeError):
     """A safely classified isolated-runtime failure."""
 

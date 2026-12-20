@@ -53,7 +53,8 @@ uv run ty check
 uv run pytest --ignore=tests/packaging --durations=20
 uv run radon cc src/ithrl --min B --show-complexity --total-average
 uv run radon mi src/ithrl --min B --show
-uv build --sdist --wheel --no-sources
+uv export --locked --only-group build |
+  uv build --sdist --wheel --no-sources --build-constraints - --require-build-hashes
 ITHRL_DIST_DIR=dist uv run pytest -o addopts= tests/packaging
 ```
 
@@ -65,9 +66,11 @@ CI runs tests, dependency audits and installed-package checks on Python 3.12–3
 branch coverage and enforces the configured threshold on Python 3.14. Python 3.12 and 3.13 run the
 full suite with `--no-cov` to avoid slower branch tracing.
 
-CI builds one wheel/sdist pair; every Python version tests that wheel and rebuilds and installs a
-wheel from the sdist outside the checkout. Version output must match artifact metadata. To test a
-local wheel as an isolated tool, pass its path to `uv tool install` or `pipx install`.
+CI builds one wheel/sdist pair. Every Python version tests that wheel and rebuilds and installs a
+wheel from the sdist outside the checkout. Both builds require hashes from the locked `build`
+group. Keep its Hatchling pin aligned with `build-system.requires`. Version output must match
+artifact metadata. To test a local wheel as an isolated tool, pass its path to `uv tool install`
+or `pipx install`.
 
 For local matrix runs, set `UV_PYTHON` on every command. Use separate environments, test caches and
 coverage files for parallel runs; otherwise run versions sequentially. Pass `--no-cov` directly to
@@ -76,6 +79,11 @@ pytest for compatibility runs without coverage.
 Install the local hooks with `uv run pre-commit install`; run them on the whole repository with
 `uv run pre-commit run --all-files`. Ruff and rumdl format files in place. CI checks formatting
 without modifying files.
+
+Pre-commit builds Betterleaks with Go on first use. The hook scans only the staged diff, even
+with `--all-files`. The Workflows job scans all tracked files. Both scans redact findings and
+disable online credential checks. Limit exceptions in `betterleaks.toml` to the specific file
+paths and values that caused a false positive.
 
 Markdown-only PRs skip Python linting, typing, unit tests and dependency audits. They still run
 Markdown, documentation, strict site, workflow, dependency-review and package checks. Mixed changes,

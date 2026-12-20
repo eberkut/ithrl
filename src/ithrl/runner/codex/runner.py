@@ -72,6 +72,7 @@ from ithrl.runner.runtime import (
 from ithrl.runner.runtime.protection import (
     DEFAULT_MAX_PROTECTED_BYTES,
     DEFAULT_MAX_PROTECTED_ENTRIES,
+    validate_runner_storage,
 )
 from ithrl.runner.validation import validate_run_result
 
@@ -101,18 +102,9 @@ class CodexRunner:
         workspaces = tuple(workspace_paths)
         if not sources or not workspaces:
             raise ValueError("Codex runner requires protected source and workspace paths")
-        state_root = state_parent.resolve(strict=False)
+        state_root = state_parent.absolute()
         absolute_output_root = output_root.absolute()
-        resolved_output_root = absolute_output_root.resolve(strict=False)
-        protected_roots = tuple(
-            entry.path.resolve(strict=False) for entry in (*sources, *workspaces)
-        )
-        if _paths_overlap(state_root, resolved_output_root) or any(
-            _paths_overlap(owned, protected)
-            for owned in (state_root, resolved_output_root)
-            for protected in protected_roots
-        ):
-            raise ValueError("Codex runner storage overlaps protected state")
+        validate_runner_storage(state_root, absolute_output_root, (*sources, *workspaces))
         self._capability = capability_profile
         self._runtime = runtime
         self._configuration = configuration
@@ -120,6 +112,8 @@ class CodexRunner:
         self._client_version = distribution_version("ithrl")
         self._worker_source = Path(__file__).with_name("worker.py")
         self._worker_digest = program_digest(self._worker_source)
+        self._isolation_source = Path(__file__).with_name("isolation.py")
+        self._isolation_digest = program_digest(self._isolation_source)
         self._materializer_source = Path(__file__).with_name("materialize.py")
         self._materializer_digest = program_digest(self._materializer_source)
         support_sources = tuple(
@@ -146,6 +140,7 @@ class CodexRunner:
             "client_version": self._client_version,
             "capability": self._capability.digest,
             "materialization": self._capability.reconstruction_method,
+            "isolation": self._isolation_digest,
             "materializer": self._materializer_digest,
             "policy": POLICY_VERSION,
             "continuation_instructions": CONTINUATION_INSTRUCTIONS,
@@ -264,16 +259,6 @@ class CodexRunner:
                 output_store=self._output_store,
                 reason_code=error.reason_code,
             ) from error
-        except CodexIsolationError as error:
-            raise RunnerError(
-                RunnerErrorCode.PREPARATION,
-                str(error),
-                provider_acceptance_state=ProviderAcceptanceState.NOT_STARTED,
-                model_requested=attempt.execution_plan.model_requested,
-                provider=self._capability.provider,
-                endpoint=self._capability.endpoint,
-                effective_policy_digest=attempt.safety_policy.digest,
-            ) from error
 
         if execution.native_output is None:
             raise _runtime_error(
@@ -312,6 +297,7 @@ class CodexRunner:
             self._runtime.assert_unchanged()
             programs_unchanged = (
                 program_digest(self._worker_source) == self._worker_digest
+                and program_digest(self._isolation_source) == self._isolation_digest
                 and program_digest(self._materializer_source) == self._materializer_digest
                 and all(
                     program_digest(source) == digest for source, digest in self._support_programs
@@ -342,10 +328,6 @@ class CodexRunner:
                 RunnerErrorCode.SAFETY,
                 "Codex provider transport is not allowed by the resolved policy",
             )
-
-
-def _paths_overlap(left: Path, right: Path) -> bool:
-    return left.is_relative_to(right) or right.is_relative_to(left)
 
 
 def _validate_capability(capability: CapabilityProfile) -> None:

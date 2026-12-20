@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import stat
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -10,6 +11,7 @@ from pydantic import ValidationError
 
 from ithrl.case import (
     CaptureFacts,
+    CaseError,
     CaseEvidence,
     CaseExistsError,
     CaseFormatError,
@@ -22,7 +24,7 @@ from ithrl.case import (
 )
 from ithrl.case import storage as case_storage
 from ithrl.case.evidence import validate_case_inputs
-from ithrl.context import ContextGraph, ContextNode, content_digest
+from ithrl.context import ContextGraph, ContextNode, MaterializationError, content_digest
 from ithrl.experiment import SampledExperimentDefinition, parse_experiment_toml
 from ithrl.mutation import MutationError, TextAppend, TextMutation
 
@@ -154,6 +156,16 @@ def test_workspace_round_trip_and_defensive_request_copy(tmp_path: Path) -> None
     assert (workspace.root / ".gitignore").read_text() == "*\n!.gitignore\n"
 
 
+def test_materialization_revalidates_replaced_context_nodes(tmp_path: Path) -> None:
+    evidence = _create_case(tmp_path / "case").load()
+    first, *rest = evidence.context.nodes
+    evidence._context = evidence.context.model_copy(
+        update={"nodes": (first.model_copy(update={"digest": "0" * 64}), *rest)}
+    )
+    with pytest.raises(MaterializationError, match="digest does not match"):
+        evidence.materialize({"B"})
+
+
 def test_workspace_writes_expected_schema_versions(tmp_path: Path) -> None:
     workspace = _create_case(tmp_path / "case")
 
@@ -278,6 +290,25 @@ def test_create_refuses_overwrite(tmp_path: Path) -> None:
 
     with pytest.raises(CaseExistsError, match="already exists"):
         _create_case(target)
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"), [(FileExistsError, CaseExistsError), (PermissionError, CaseError)]
+)
+def test_create_handles_directory_failure_after_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[OSError], expected: type[CaseError]
+) -> None:
+    target = tmp_path / "case"
+
+    def fail(path: Path, *, mode: int) -> None:
+        assert path == target
+        raise error
+
+    monkeypatch.setattr(Path, "mkdir", fail)
+    with pytest.raises(expected) as refused:
+        _create_case(target)
+    assert isinstance(refused.value.__cause__, error)
+    assert not target.exists()
 
 
 def test_create_refuses_parent_traversal(tmp_path: Path) -> None:
@@ -406,16 +437,25 @@ def test_workspace_refuses_insecure_existing_permissions(
         workspace.load()
 
 
-def test_workspace_rejects_invalid_experiment_before_writing(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        ("schema_version = 3\n", "schema_version = 1"),
+        ("schema_version = [", "not valid TOML"),
+    ],
+)
+def test_workspace_rejects_invalid_experiment_before_writing(
+    tmp_path: Path, source: str, message: str
+) -> None:
     request = _request()
 
-    with pytest.raises(CaseFormatError, match="schema_version = 1"):
+    with pytest.raises(CaseFormatError, match=message):
         CaseWorkspace.create(
             tmp_path / "case",
             manifest=_manifest(),
             request=request,
             nodes=_nodes(request),
-            default_experiment="schema_version = 3\n",
+            default_experiment=source,
         )
     assert not (tmp_path / "case").exists()
 
@@ -507,6 +547,15 @@ def test_workspace_rejects_missing_kind_and_retired_versions(tmp_path: Path, sou
     [
         ({"model": "fake", "input": ("not", "json")}, "unsupported JSON value type: tuple"),
         ({"model": "fake", 1: "not-json"}, "JSON objects must use string keys"),
+        pytest.param(
+            {"number": 10**sys.int_info.default_max_str_digits},
+            "request is not valid JSON",
+            marks=pytest.mark.skipif(
+                not 0 < sys.get_int_max_str_digits() <= sys.int_info.default_max_str_digits,
+                reason="integer conversion limit raised or disabled",
+            ),
+            id="integer-too-large-to-serialize",
+        ),
     ],
 )
 def test_workspace_rejects_non_json_requests_before_writing(
@@ -537,16 +586,32 @@ def test_workspace_detects_tampered_request(tmp_path: Path) -> None:
         workspace.load()
 
 
-def test_workspace_rejects_duplicate_context_record_keys(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("name", "content", "message"),
+    [
+        ("context.jsonl", '{"schema_version":1,"id":"A","id":"B"}\n', "duplicate object key"),
+        ("context.jsonl", "  \n", "blank record at line 1"),
+        ("context.jsonl", "{}\n", "invalid context.jsonl record at line 1"),
+        ("request.json", "[]", "must contain a JSON object"),
+        ("request.json", "{", "invalid request.json"),
+    ],
+)
+def test_workspace_rejects_malformed_evidence(
+    tmp_path: Path, name: str, content: str, message: str
+) -> None:
     workspace = _create_case(tmp_path / "case")
-    context_path = workspace.root / "context.jsonl"
-    context_path.write_text(
-        '{"schema_version":1,"id":"A","id":"B"}\n',
-        encoding="utf-8",
-    )
-
-    with pytest.raises(CaseFormatError, match="duplicate object key"):
+    (workspace.root / name).write_text(content, encoding="utf-8")
+    with pytest.raises(CaseFormatError, match=message):
         workspace.load()
+
+
+def test_workspace_rejects_oversized_request_before_creating_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setitem(case_storage._CASE_FILE_LIMITS, "request.json", 32)
+    with pytest.raises(CaseFormatError, match=r"request\.json exceeds the 32-byte limit"):
+        _create_case(tmp_path / "case")
+    assert not (tmp_path / "case").exists()
 
 
 def test_workspace_stops_context_loading_at_the_record_limit(
@@ -648,6 +713,13 @@ def test_manifest_accepts_supported_rfc3339_offsets_and_utc() -> None:
             {**_manifest().model_dump(), "captured_at": captured_at}
         )
         assert manifest.captured_at == captured_at
+
+
+def test_manifest_scalars_preserve_toml_types_and_refuse_null() -> None:
+    assert case_storage._toml_scalar(False) == "false"
+    assert case_storage._toml_scalar("false") == '"false"'
+    with pytest.raises(CaseFormatError, match="unsupported case manifest value"):
+        case_storage._toml_scalar(None)
 
 
 def test_manifest_rejects_unsupported_schema_version() -> None:

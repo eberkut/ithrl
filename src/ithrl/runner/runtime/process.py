@@ -23,6 +23,7 @@ from ithrl.runner.contracts import (
 )
 from ithrl.runner.runtime.contracts import (
     ProcessExecution,
+    ProcessPreparationError,
     ProcessRuntimeCancelled,
     ProcessRuntimeError,
     ProcessSpec,
@@ -214,7 +215,13 @@ async def _create_and_run(
         return state, _ChildOutcome(
             None, RunnerErrorCode.TIMEOUT, False, "not-started", False, False
         )
-    except (AttemptStateError, NativeOutputLimitError, OSError, ValueError):
+    except (
+        AttemptStateError,
+        NativeOutputLimitError,
+        ProcessPreparationError,
+        OSError,
+        ValueError,
+    ):
         return state, _ChildOutcome(
             None, RunnerErrorCode.PREPARATION, False, "not-started", False, False
         )
@@ -508,6 +515,38 @@ def _start_process(spec: ProcessSpec) -> subprocess.Popen[bytes]:
         start_new_session=True,
         close_fds=True,
     )
+
+
+def private_memory_file(
+    content: bytes, *, max_bytes: int, harness: str, error_type: type[RuntimeError]
+) -> int:
+    """Stage private input for pass_fds without creating a persistent host file."""
+    if not content or len(content) > max_bytes or not hasattr(os, "memfd_create"):
+        raise error_type(f"cannot prepare private {harness} authentication")
+    descriptor = -1
+    try:
+        descriptor = os.memfd_create("ithrl-auth", os.MFD_CLOEXEC)
+        if descriptor < 3:
+            import fcntl
+
+            replacement = fcntl.fcntl(descriptor, fcntl.F_DUPFD_CLOEXEC, 3)
+            os.close(descriptor)
+            descriptor = replacement
+        remaining = memoryview(content)
+        while remaining:
+            written = os.write(descriptor, remaining)
+            if written <= 0:
+                raise OSError("short write")
+            remaining = remaining[written:]
+        os.lseek(descriptor, 0, os.SEEK_SET)
+        os.fchmod(descriptor, 0o600)
+        return descriptor
+    except BaseException as error:
+        if descriptor >= 0:
+            _close_inherited_fds((descriptor,))
+        if isinstance(error, OSError):
+            raise error_type(f"cannot prepare private {harness} authentication") from error
+        raise
 
 
 def _close_inherited_fds(descriptors: tuple[int, ...]) -> None:

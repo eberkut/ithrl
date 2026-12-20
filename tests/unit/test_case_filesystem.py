@@ -5,11 +5,21 @@ from __future__ import annotations
 import errno
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
 from ithrl.case import CaseError, CaseFormatError, UnsafeCasePathError, filesystem
+
+
+def test_directory_sync_is_a_noop_on_non_posix_platforms(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Replace this module's OS interface, leaving pathlib's platform unchanged.
+    monkeypatch.setattr(filesystem, "os", SimpleNamespace(name="nt"))
+    filesystem.sync_directory(tmp_path)
 
 
 @pytest.mark.parametrize("stage", ["temporary", "fdopen", "fsync", "link"])
@@ -42,6 +52,20 @@ def test_failed_atomic_write_closes_descriptors_and_removes_only_owned_temporary
     for descriptor in descriptors:
         with pytest.raises(OSError, match=os.strerror(errno.EBADF)):
             os.fstat(descriptor)
+
+
+def test_failed_replacement_closes_the_descriptor_and_preserves_prior_state(tmp_path: Path) -> None:
+    path = tmp_path / "state.json"
+    path.write_bytes(b"previous")
+    with (
+        patch.object(os, "fdopen", side_effect=OSError("cannot open stream")) as opened,
+        pytest.raises(OSError, match="cannot open stream"),
+    ):
+        filesystem.atomic_replace_bytes(path, b"next", prefix=".state-")
+    with pytest.raises(OSError, match=os.strerror(errno.EBADF)):
+        os.fstat(opened.call_args.args[0])
+    assert path.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == [path]
 
 
 @pytest.mark.parametrize("change", ["unchanged", "edited", "replaced", "symlink", "missing"])

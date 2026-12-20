@@ -304,7 +304,7 @@ def atomic_write_bytes(path: Path, content: bytes) -> PublishedFile:
     temporary = Path(temporary_name)
     temporary_identity = file_identity(os.fstat(descriptor))
     try:
-        _write_descriptor(descriptor, content)
+        write_descriptor(descriptor, content)
         set_private_mode(temporary, 0o600)
         _link_without_overwrite(temporary, path)
         _unlink_if_identity_matches(temporary, temporary_identity)
@@ -318,7 +318,20 @@ def atomic_write_bytes(path: Path, content: bytes) -> PublishedFile:
         _unlink_if_identity_matches(temporary, temporary_identity)
 
 
-def _write_descriptor(descriptor: int, content: bytes) -> None:
+def atomic_replace_bytes(path: Path, content: bytes, *, prefix: str) -> None:
+    """Replace checked private state. The lock owner syncs the directory after publication."""
+    descriptor, name = tempfile.mkstemp(prefix=prefix, dir=path.parent)
+    temporary = Path(name)
+    try:
+        write_descriptor(descriptor, content)
+        temporary.replace(path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
+def write_descriptor(descriptor: int, content: bytes) -> None:
+    """Write and sync an owned descriptor, closing it even if the stream cannot open."""
     try:
         handle = os.fdopen(descriptor, "wb")
     except OSError:

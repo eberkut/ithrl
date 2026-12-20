@@ -73,7 +73,9 @@ receipt(
         hashlib.sha256(settings["systemMessage"].encode()).hexdigest(),
 )
 request_digest = hashlib.sha256(b"credential-free fixture dispatch").hexdigest()
-receipt("forward", request_sha256=request_digest, provider_calls_started=1)
+inference_failure = MODE in {"transport", "timeout", "headers-timeout", "partial-timeout"}
+if not inference_failure:
+    receipt("forward", request_sha256=request_digest, provider_calls_started=1)
 if MODE == "sleep":
     time.sleep(60)
 if MODE == "malformed":
@@ -93,8 +95,30 @@ emit("session.skills_loaded", {"count": 0})
 emit("session.mcp_servers_loaded", {"count": 0})
 emit("session.tools_updated", {"tools": []})
 emit("session.info", {"configuration": {"tools": "filtered"}})
+if inference_failure:
+    emit("session.managed_settings_resolved", {
+        "clientManaged": True, "bypassPermissionsDisabled": True, "failClosed": False,
+        "permissionsContext": {"permissions": {
+            "disableBypassPermissionsMode": "disable", "disableAssistedPermissionsMode": True,
+            "deny": ["Shell(*)"]}}})
+    if settings["systemMessage"] is not None:
+        emit("system.message", {"content": settings["systemMessage"]})
 emit("assistant.turn_start", {"turnId": turn_id, "interactionId": "interaction-1"})
 emit("model.call_start", {"turnId": turn_id, "model": model})
+if inference_failure:
+    receipt("forward", request_sha256=request_digest, provider_calls_started=1)
+    if MODE == "transport":
+        receipt(
+            "complete", provider_calls_started=1, requests_rejected=0, websockets_rejected=0,
+            permissions_denied=0, request_sha256=request_digest, success=False,
+            failure_stage="inference-request", failure_code="inference-transport-failed",
+        )
+        raise SystemExit(70)
+    if MODE in {"headers-timeout", "partial-timeout"}:
+        receipt("response", request_sha256=request_digest, status_code=200)
+    if MODE == "partial-timeout":
+        emit("assistant.reasoning", {"content": "partial output"})
+    raise SystemExit(0)
 emit(
     "model.call_finished",
     {"turnId": turn_id, "model": model, "outcome": "success", "dispatchDurationMs": 1},

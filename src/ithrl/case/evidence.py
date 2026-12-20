@@ -106,6 +106,7 @@ class CaseEvidence:
         "_digest",
         "_manifest",
         "_request",
+        "_request_nodes",
         "_source_artifacts",
         "_verified_editable_text",
         "_verified_tool_output_text",
@@ -123,6 +124,10 @@ class CaseEvidence:
         decision: DecisionEvidence | None = None,
     ) -> None:
         sources = prepare_source_artifacts(source_artifacts)
+        if request is not None:
+            # Bound the copy first, then validate and hash the exact snapshot we own.
+            validate_json_limits(request)
+            request = copy.deepcopy(request)
         validate_case_inputs(
             manifest=manifest,
             request=request,
@@ -131,7 +136,8 @@ class CaseEvidence:
             decision=decision,
         )
         self._manifest = manifest
-        self._request = copy.deepcopy(request) if request is not None else None
+        self._request = request
+        self._request_nodes = context.nodes
         self._context = context
         self._decision = decision
         self._default_experiment = default_experiment
@@ -214,14 +220,18 @@ class CaseEvidence:
         removed = self._context.dependency_closure(requested)
         if any(isinstance(edit, TextSectionRemoval) for edit in mutation.edits):
             self._protect_section_fixed_input(removed)
-        request = self._context.materialize(self._exact_request(), removed)
+        original_request = self._exact_request()
+        # Only the original frozen nodes are already bound to this private snapshot.
+        if self._context.nodes is not self._request_nodes:
+            self._context.validate_request(original_request)
+        request = self._context._materialize_validated(original_request, removed)
         for edit in mutation.edits:
             node = self._context.by_id.get(edit.context_id)
             if node is None:
                 raise MutationError("mutation addresses an unknown context node")
             if node.id in removed:
                 raise MutationError("section removal overlaps a whole-record dependency closure")
-            index, original = request_text_item(self._exact_request(), node)
+            index, original = request_text_item(original_request, node)
             # request_text_item proves the original input list. Graph pruning preserves
             # container types and forbids paths overlapping this retained message.
             inputs = cast(list[JsonValue], request["input"])
@@ -435,7 +445,6 @@ def validate_case_inputs(
 
     _validate_capture_shape(manifest, request, decision)
     if request is not None:
-        validate_json_limits(request)
         context.validate_request(request)
     elif any(node.path is not None for node in context.nodes):
         raise CaseFormatError("request-backed context requires request.json")

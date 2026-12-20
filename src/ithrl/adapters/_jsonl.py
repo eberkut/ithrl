@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import cast
 
@@ -17,8 +17,8 @@ from ithrl.context import JsonObject, validate_json_limits
 
 @dataclass(frozen=True, slots=True)
 class JsonlDocument:
-    raw: bytes
-    records: tuple[JsonObject, ...]
+    raw: bytes = field(repr=False)
+    records: tuple[JsonObject, ...] = field(repr=False)
     source: SourceFacts
 
 

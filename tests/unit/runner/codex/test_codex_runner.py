@@ -18,6 +18,7 @@ from importlib.metadata import version as distribution_version
 from pathlib import Path
 from types import MappingProxyType, SimpleNamespace
 from typing import Any, override
+from unittest.mock import Mock
 
 import pytest
 
@@ -58,7 +59,7 @@ from ithrl.runner.codex.protocol_contracts import MAX_INFERENCE_REQUESTS
 from ithrl.runner.codex.transcript import physical_request_counts
 from ithrl.runner.contracts import CandidateInvalidError
 from ithrl.runner.evidence import AttemptEvidence
-from ithrl.runner.runtime import ProtectedOutputStore, ProtectedPath
+from ithrl.runner.runtime import ProcessExecution, ProtectedOutputStore, ProtectedPath
 from native_support.codex import (
     _FAKE_APP_SERVER,
     _FAKE_CODEX_WORKER,
@@ -167,7 +168,21 @@ def test_rejects_storage_inside_protected_workspace(tmp_path: Path, storage: str
     assert after == before
 
 
-def test_rejects_overlapping_attempt_and_output_storage(tmp_path: Path) -> None:
+def test_rejects_redirected_attempt_state(tmp_path: Path) -> None:
+    workspace, _ = _case(tmp_path)
+    target = tmp_path / "unrelated"
+    target.mkdir()
+    target.chmod(0o750)
+    link = tmp_path / "attempts"
+    link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink"):
+        _runner(tmp_path, workspace, state_parent=link)
+    assert target.stat().st_mode & 0o777 == 0o750
+    assert not list(target.iterdir())
+
+
+@pytest.mark.parametrize("alias", [False, True])
+def test_rejects_overlapping_attempt_and_output_storage(tmp_path: Path, alias: bool) -> None:
     workspace, _ = _case(tmp_path)
     output_root = tmp_path / "output"
 
@@ -175,7 +190,7 @@ def test_rejects_overlapping_attempt_and_output_storage(tmp_path: Path) -> None:
         _runner(
             tmp_path,
             workspace,
-            state_parent=output_root / "attempts",
+            state_parent=(Path(f"/{output_root}") if alias else output_root) / "attempts",
             output_root=output_root,
         )
 
@@ -210,20 +225,21 @@ def test_runner_fingerprint_binds_workspace_protection_policy(
     assert runner.fingerprint != original
 
 
-def test_runner_fingerprint_binds_materialization_code(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("filename", ["materialize.py", "isolation.py"])
+def test_runner_fingerprint_binds_local_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, filename: str
 ) -> None:
     workspace, evidence = _case(tmp_path)
     first = _runner(tmp_path, workspace)
     identical = _runner(tmp_path, workspace)
     assert first.fingerprint == identical.fingerprint
-    assert all(source.name != "materialize.py" for source, _ in first._support_programs)
+    assert all(source.name != filename for source, _ in first._support_programs)
     original = _attempt(evidence, first)
 
-    def changed_materialization_digest(source: Path) -> str:
-        return "0" * 64 if source.name == "materialize.py" else program_digest(source)
+    def changed_program_digest(source: Path) -> str:
+        return "0" * 64 if source.name == filename else program_digest(source)
 
-    monkeypatch.setattr(codex_runner_module, "program_digest", changed_materialization_digest)
+    monkeypatch.setattr(codex_runner_module, "program_digest", changed_program_digest)
     with pytest.raises(RunnerError) as refused:
         first._validate_attempt(original)
     assert refused.value.code is RunnerErrorCode.PREPARATION
@@ -309,6 +325,54 @@ def _attempt(
         phase="calibration",
         arm="baseline",
     )
+
+
+def test_runner_refuses_transport_revoked_after_preparation(tmp_path: Path) -> None:
+    workspace, evidence = _case(tmp_path)
+    runner = _runner(tmp_path, workspace)
+    attempt = _attempt(evidence, runner)
+    # Exercise the runner's independent check on a tampered prepared attempt.
+    object.__setattr__(attempt, "safety_policy", SafetyPolicy())
+    with pytest.raises(RunnerError) as refused:
+        asyncio.run(runner.run(attempt))
+    assert refused.value.code is RunnerErrorCode.SAFETY
+    assert not (tmp_path / "attempts").exists()
+
+
+def test_replay_selection_must_match_provider_and_prepared_attempt(tmp_path: Path) -> None:
+    workspace, evidence = _case(tmp_path)
+    replay = CodexReplayConfig(provider="other-provider", model="fixture-model")
+    with pytest.raises(ValueError, match="replay provider"):
+        _runner(tmp_path, workspace, codex_replay=replay)
+    attempt = _attempt(evidence, _runner(tmp_path, workspace))
+    runner = _runner(
+        tmp_path, workspace, codex_replay=replay.model_copy(update={"provider": "fixture-provider"})
+    )
+    with pytest.raises(CodexMaterializationError) as mismatch:
+        runner.validate_candidate(attempt)
+    assert mismatch.value.code is CodexMaterializationErrorCode.INCOMPATIBLE_CASE
+    with pytest.raises(RunnerError) as refused:
+        asyncio.run(runner.run(attempt))
+    assert refused.value.code is RunnerErrorCode.CONTRACT
+    assert not (tmp_path / "attempts").exists()
+
+
+def test_isolation_failure_precedes_provider_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, evidence = _case(tmp_path)
+    runner = _runner(tmp_path, workspace)
+    monkeypatch.setattr(
+        codex_runner_module,
+        "prepare_codex_process",
+        Mock(side_effect=CodexIsolationError("isolation unavailable")),
+    )
+    with pytest.raises(RunnerError) as refused:
+        asyncio.run(runner.run(_attempt(evidence, runner)))
+    assert refused.value.code is RunnerErrorCode.PREPARATION
+    assert refused.value.provider_acceptance_state is ProviderAcceptanceState.NOT_STARTED
+    assert refused.value.accounting is not None
+    assert refused.value.accounting.cleanup_outcome == "verified"
 
 
 def test_completed_native_result_requires_every_started_call_to_finish(tmp_path: Path) -> None:
@@ -751,6 +815,15 @@ def test_registered_runner_delivers_exact_append_without_changing_trigger_or_pol
     assert (tmp_path / "original-workspace" / "marker.txt").read_text() == "unchanged\n"
 
 
+def test_runner_rejects_an_unverified_destination(tmp_path: Path) -> None:
+    workspace, _ = _case(tmp_path)
+    capability = _runner(tmp_path, workspace).capability_profile.model_copy(
+        update={"endpoint": None}
+    )
+    with pytest.raises(ValueError, match="verified provider destination"):
+        _runner(tmp_path, workspace, capability=capability)
+
+
 def test_rejects_old_removal_only_capability(tmp_path: Path) -> None:
     workspace, _ = _case(tmp_path)
     runner = _runner(tmp_path, workspace)
@@ -943,6 +1016,41 @@ def test_final_runtime_stat_failure_is_preparation_before_execution(
     assert "private final stat diagnostic" not in str(refused.value)
     assert descriptor_stats == 2
     assert not (tmp_path / "attempts").exists()
+
+
+@pytest.mark.parametrize(
+    ("mode", "code"),
+    [
+        ("missing-usage", RunnerErrorCode.CONTRACT),
+        ("failed-after-summary", RunnerErrorCode.PROTOCOL),
+    ],
+)
+def test_summary_alone_cannot_establish_completion(
+    tmp_path: Path, mode: str, code: RunnerErrorCode
+) -> None:
+    workspace, evidence = _case(tmp_path)
+    runner = _runner(tmp_path, workspace, mode=mode)
+    with pytest.raises(RunnerError) as refused:
+        asyncio.run(runner.run(_attempt(evidence, runner)))
+    assert refused.value.code is code
+    assert "Fixture complete." not in str(refused.value)
+
+
+def test_missing_protected_output_keeps_acceptance_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    workspace, evidence = _case(tmp_path)
+    runner = _runner(tmp_path, workspace)
+    execute = codex_runner_module.run_isolated_process
+
+    async def lose_output(**kwargs: Any) -> ProcessExecution:
+        return replace(await execute(**kwargs), native_output=None)
+
+    monkeypatch.setattr(codex_runner_module, "run_isolated_process", lose_output)
+    with pytest.raises(RunnerError) as refused:
+        asyncio.run(runner.run(_attempt(evidence, runner)))
+    assert refused.value.code is RunnerErrorCode.CONTRACT
+    assert refused.value.provider_acceptance_state is ProviderAcceptanceState.UNKNOWN
 
 
 def test_maps_protocol_failure_without_exposing_native_output(tmp_path: Path) -> None:

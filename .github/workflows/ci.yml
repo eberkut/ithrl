@@ -114,6 +114,21 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Scan tracked files for secrets
+        shell: bash
+        env:
+          VERSION: 2.0.3
+          SHA256: 08300905d9c526a19712779ba05084a734ed9fdcc633da72a8ec4a708a6ba2ac
+        run: |
+          archive="$RUNNER_TEMP/betterleaks.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://github.com/betterleaks/betterleaks/releases/download/v$VERSION/betterleaks_${VERSION}_linux_x64.tar.gz" \
+            --output "$archive"
+          printf '%s  %s\n' "$SHA256" "$archive" | sha256sum --check -
+          tar -xzf "$archive" -C "$RUNNER_TEMP" betterleaks
+          git ls-files -z | xargs -0 "$RUNNER_TEMP/betterleaks" filesystem \
+            --config=betterleaks.toml --silent --redact --validate=false --analyze=false --
+
       - name: Check workflows and Dependabot configuration
         uses: jdx/arbitre@89e2bcc95c89e7d4509061a19636c436f808a726 # v3.0.0
         with:
@@ -286,11 +301,11 @@ jobs:
           enable-cache: true
           save-cache: false
 
-      - name: Synchronize locked environment
-        run: uv sync --locked --all-groups
-
       - name: Build artifacts
-        run: uv build --sdist --wheel --no-sources
+        shell: bash
+        run: |
+          uv export --locked --only-group build |
+            uv build --sdist --wheel --no-sources --build-constraints - --require-build-hashes
 
       - name: Save distributions for installation tests
         if: ${{ !inputs.release }}
@@ -306,7 +321,7 @@ jobs:
       - name: Prepare release notes and checksums
         if: inputs.release
         id: prepare
-        run: uv run python scripts/release.py prepare
+        run: uv run --no-project python scripts/release.py prepare
         env:
           EXPECTED_VERSION: ${{ inputs.expected-version }}
 

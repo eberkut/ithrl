@@ -291,7 +291,7 @@ def _guidance_mode(records: tuple[JsonObject, ...]) -> _GuidanceMode:
     try:
         fresh, restored = _source_guidance(records)
     except WorkerError:
-        _unsupported("restored Copilot instruction updates require unsupported replay semantics")
+        _unsupported("Copilot history requires unsupported replay semantics")
     if restored is not None:
         return "restored"
     return "fresh" if fresh else "captured"

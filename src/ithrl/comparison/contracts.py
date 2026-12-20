@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import stat
@@ -18,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from ithrl.case.filesystem import lstat_regular_file, read_safe_text, reject_symlink_components
 from ithrl.context import content_digest
 from ithrl.execution.contracts import MAX_WALL_TIME_SECONDS
+from ithrl.execution.implementation import implementation_digest
 from ithrl.experiment import (
     MAX_SAMPLING_FRESHNESS_SECONDS,
     AnyExperimentDefinition,
@@ -245,29 +245,7 @@ class ComparisonOutcome(StrEnum):
 
 @lru_cache(maxsize=1)
 def comparison_implementation_digest() -> str:
-    """Bind continuation to comparison orchestration and shared inference code."""
-
-    package = Path(__file__).parent
-    shared = package.parent
-    sources = {
-        **{name: package / name for name in ("contracts.py", "engine.py", "results.py")},
-        **{
-            name: shared / name
-            for name in (
-                "sampling.py",
-                "observations.py",
-                "run_state.py",
-                "statistics.py",
-                "mutation.py",
-                "tool_output_text.py",
-                "runner/model_identity.py",
-                "case/filesystem.py",
-            )
-        },
-    }
-    return content_digest(
-        {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in sources.items()}
-    )
+    return implementation_digest(Path(__file__).parent)
 
 
 class ComparisonProgress(_Contract):

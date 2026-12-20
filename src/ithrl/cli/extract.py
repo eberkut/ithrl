@@ -27,8 +27,8 @@ from ithrl.case import CaseWorkspace
 from ithrl.cli.output import CommandOutput, OutputFormat, console, print_plain, shell_command
 from ithrl.cli.paths import private_data_root
 from ithrl.extraction import (
+    _extract_selected_decision,
     discover_native_sessions,
-    extract_decision,
     list_native_decisions,
     load_extracted_case,
     open_native_session,
@@ -245,11 +245,10 @@ def _create_native_case(
         )
     decision = _select_decision(summaries, decision_id, output_format)
     target_id = _select_target(decision, target, output_format)
+    selected = select_decision(session, decision_id=decision.decision_id, target_id=target_id)
     experiment_target: BehaviorTarget | None = None
     if any(value is not None for value in (text_contains, text_contains_any, command_contains)):
-        native_target = select_decision(
-            session, decision_id=decision.decision_id, target_id=target_id
-        ).evidence.selected_target
+        native_target = selected.evidence.selected_target
         try:
             if text_contains is not None and isinstance(native_target, FinalResponseTarget):
                 experiment_target = FinalResponseTarget(text_contains=text_contains)
@@ -271,10 +270,9 @@ def _create_native_case(
                 "invalid-target", "behavior predicate must be a nonempty, bounded literal"
             ) from None
     destination = _case_destination(output, decision.decision_id)
-    workspace = extract_decision(
+    workspace = _extract_selected_decision(
         session,
-        decision_id=decision.decision_id,
-        target_id=target_id,
+        selected,
         case_path=destination,
         experiment_target=experiment_target,
     )

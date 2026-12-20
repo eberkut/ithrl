@@ -23,7 +23,7 @@ class _Record:
     record_id: str
     parent_id: str | None
     record_type: str
-    data: JsonObject
+    data: JsonObject = field(repr=False)
 
 
 @dataclass(slots=True)

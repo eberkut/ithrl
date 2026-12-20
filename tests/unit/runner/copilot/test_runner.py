@@ -3,9 +3,9 @@ from __future__ import annotations
 import asyncio
 import json
 import stat
-import time
 from dataclasses import replace
 from pathlib import Path
+from typing import Any, Never
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -48,7 +48,12 @@ from ithrl.runner.copilot.policy import (
 )
 from ithrl.runner.copilot.protocol import CopilotProtocolOutcome
 from ithrl.runner.evidence import AttemptEvidence
-from ithrl.runner.runtime import ProtectedPath, RuntimeReport
+from ithrl.runner.runtime import (
+    ProcessRuntimeError,
+    ProtectedPath,
+    RuntimeReport,
+    run_isolated_process,
+)
 from ithrl.runner.runtime.contracts import ProcessExecution
 from native_support.copilot import (
     _FAKE_COPILOT,
@@ -194,22 +199,23 @@ def test_worker_change_is_refused_before_dispatch(tmp_path: Path) -> None:
     assert not marker.exists()
 
 
-def test_fingerprint_binds_materializer_content(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("filename", ["materialize.py", "isolation.py"])
+def test_fingerprint_binds_local_code(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, filename: str
 ) -> None:
     source, workspace, evidence = _case(tmp_path, "final-response")
     implementation = tmp_path / "implementation"
     implementation.mkdir()
     (implementation / "worker.py").write_bytes(b"# Fixture worker source.\n")
-    materializer = implementation / "materialize.py"
-    materializer.write_bytes(b"# Original fixture materializer.\n")
+    for name in ("materialize.py", "isolation.py"):
+        (implementation / name).write_bytes(b"# Original fixture source.\n")
     monkeypatch.setattr(copilot_runner_module, "__file__", str(implementation / "runner.py"))
     original, marker = _runner(tmp_path, source, workspace, target="final-response")
     attempt = _attempt(evidence, original)
     same, _ = _runner(tmp_path, source, workspace, target="final-response")
     assert same.fingerprint == original.fingerprint
 
-    materializer.write_bytes(b"# Changed fixture materializer.\n")
+    (implementation / filename).write_bytes(b"# Changed fixture source.\n")
     changed, _ = _runner(tmp_path, source, workspace, target="final-response")
 
     assert changed.capability_profile == original.capability_profile
@@ -237,7 +243,29 @@ def test_missing_requested_model_is_refused_before_dispatch(tmp_path: Path) -> N
     assert not marker.exists()
 
 
-@pytest.mark.parametrize("failure", ["materialization", "isolation", "missing-output"])
+def test_isolation_failure_precedes_provider_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source, workspace, evidence = _case(tmp_path, "final-response")
+    runner, marker = _runner(tmp_path, source, workspace, target="final-response")
+    monkeypatch.setattr(
+        copilot_runner_module,
+        "prepare_copilot_process",
+        Mock(side_effect=CopilotIsolationError("fixture isolation refusal")),
+    )
+    with pytest.raises(RunnerError) as caught:
+        asyncio.run(runner.run(_attempt(evidence, runner)))
+    error = caught.value
+    assert error.code is RunnerErrorCode.PREPARATION
+    assert error.provider_acceptance_state is ProviderAcceptanceState.NOT_STARTED
+    assert error.accounting is not None
+    assert error.accounting.cleanup_outcome == "verified"
+    assert not marker.exists()
+    assert not list((tmp_path / "attempts").iterdir())
+    assert not list((tmp_path / "output").iterdir())
+
+
+@pytest.mark.parametrize("failure", ["materialization", "missing-output"])
 def test_runner_classifies_preparation_and_missing_output_without_native_dispatch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
@@ -272,8 +300,6 @@ def test_runner_classifies_preparation_and_missing_output_without_native_dispatc
                 )
             ),
         )
-    elif failure == "isolation":
-        execute.side_effect = CopilotIsolationError("fixture isolation refusal")
     with pytest.raises(RunnerError) as caught:
         asyncio.run(runner.run(attempt))
     error = caught.value
@@ -610,7 +636,21 @@ def test_rejects_storage_inside_protected_workspace(tmp_path: Path, storage: str
     assert not rejected_path.exists()
 
 
-def test_rejects_overlapping_attempt_and_output_storage(tmp_path: Path) -> None:
+def test_rejects_redirected_attempt_state(tmp_path: Path) -> None:
+    source, workspace, _ = _case(tmp_path, "final-response")
+    target = tmp_path / "unrelated"
+    target.mkdir()
+    target.chmod(0o750)
+    link = tmp_path / "attempts"
+    link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValueError, match="symlink"):
+        _runner(tmp_path, source, workspace, target="final-response", state_parent=link)
+    assert target.stat().st_mode & 0o777 == 0o750
+    assert not list(target.iterdir())
+
+
+@pytest.mark.parametrize("alias", [False, True])
+def test_rejects_overlapping_attempt_and_output_storage(tmp_path: Path, alias: bool) -> None:
     source, workspace, _ = _case(tmp_path, "final-response")
     output_root = tmp_path / "output"
 
@@ -620,7 +660,7 @@ def test_rejects_overlapping_attempt_and_output_storage(tmp_path: Path) -> None:
             source,
             workspace,
             target="final-response",
-            state_parent=output_root / "attempts",
+            state_parent=(Path(f"/{output_root}") if alias else output_root) / "attempts",
             output_root=output_root,
         )
 
@@ -695,52 +735,27 @@ def test_maps_invalid_native_output_without_exposing_content(
 def test_output_free_failure_retains_safety_and_refuses_post_response_timeout(
     tmp_path: Path,
     failure: str,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source, workspace, evidence = _case(tmp_path, "final-response")
-    runner, _ = _runner(tmp_path, source, workspace, target="final-response")
-    worker_source = runner._worker_source
-    fixture = worker_source.read_text(encoding="utf-8")
-    fixture = fixture.replace(
-        'receipt("forward", request_sha256=request_digest, provider_calls_started=1)', ""
-    )
-    fixture = fixture.replace(
-        'emit("assistant.turn_start",',
-        """emit("session.managed_settings_resolved", {
-    "clientManaged": True, "bypassPermissionsDisabled": True, "failClosed": False,
-    "permissionsContext": {"permissions": {
-        "disableBypassPermissionsMode": "disable", "disableAssistedPermissionsMode": True,
-        "deny": ["Shell(*)"]}}})
-if settings["systemMessage"] is not None:
-    emit("system.message", {"content": settings["systemMessage"]})
-emit("assistant.turn_start",""",
-    )
-    failure_source = """receipt("complete", provider_calls_started=1, requests_rejected=0,
-        websockets_rejected=0, permissions_denied=0, request_sha256=request_digest,
-        success=False, failure_stage="inference-request", failure_code="inference-transport-failed")
-raise SystemExit(70)"""
-    if failure != "transport":
-        failure_source = "time.sleep(60)"
-        if failure in {"headers-timeout", "partial-timeout"}:
-            failure_source = (
-                'receipt("response", request_sha256=request_digest, status_code=200)\n'
-                + (
-                    'emit("assistant.reasoning", {"content": "partial output"})\n'
-                    if failure == "partial-timeout"
-                    else ""
-                )
-                + failure_source
-            )
-    fixture = fixture.replace(
-        'emit(\n    "model.call_finished",',
-        'receipt("forward", request_sha256=request_digest, provider_calls_started=1)\n'
-        + failure_source
-        + '\nemit(\n    "model.call_finished",',
-    )
-    worker_source.write_text(fixture, encoding="utf-8")
-    runner._worker_digest = program_digest(worker_source)
+    runner, _ = _runner(tmp_path, source, workspace, target="final-response", mode=failure)
     attempt = _attempt(evidence, runner)
+
+    # Deliver the timeout at the exact receipt boundary without racing worker startup.
+    async def timeout(**options: Any) -> Never:
+        execution = await run_isolated_process(**options)
+        assert execution.returncode == 0
+        raise ProcessRuntimeError(
+            RunnerErrorCode.TIMEOUT,
+            "fixture timeout",
+            report=replace(execution.report, process_outcome="terminated"),
+            native_output=execution.native_output,
+        )
+
+    if failure != "transport":
+        monkeypatch.setattr(copilot_runner_module, "run_isolated_process", timeout)
     with pytest.raises(RunnerError) as caught:
-        asyncio.run(runner.run(attempt, runtime_deadline=time.monotonic() + 1))
+        asyncio.run(runner.run(attempt))
     error = caught.value
     eligible = failure in {"transport", "timeout"}
     assert error.code is (

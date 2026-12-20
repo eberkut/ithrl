@@ -288,6 +288,7 @@ def _prepare_isolation_probe(
     _private_directory(probe_root / "home")
     _private_directory(probe_root / "codex-home")
     _private_directory(probe_root / "runner")
+    _private_directory(probe_root / "tmp")
     worker = probe_root / "isolation_probe.py"
     request = probe_root / "isolation_request.json"
     atomic_write_bytes(worker, _ISOLATION_PROBE_SOURCE)
@@ -440,14 +441,6 @@ def _run_structural_probe(
     try:
         argv = (
             *_bubblewrap_boundary(runtime, state=cwd.parent),
-            "--remount-ro",
-            "/home",
-            "--remount-ro",
-            "/root",
-            "--remount-ro",
-            "/tmp",  # noqa: S108 - discovery scratch must stay in bounded owned state
-            "--remount-ro",
-            "/run",
             "--unshare-net",
             "--chdir",
             f"{SANDBOX_ROOT}/workspace",

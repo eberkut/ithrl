@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
-import stat
 import sys
 import sysconfig
 from collections.abc import Mapping
@@ -19,11 +17,17 @@ from ithrl.runner.codex.configuration import MAX_AUTH_BYTES, CodexProviderConfig
 from ithrl.runner.codex.protocol import MAX_WORKER_REQUEST_BYTES, SANDBOX_ROOT
 from ithrl.runner.runtime import OwnedAttemptState, ProcessSpec
 from ithrl.runner.runtime.certificates import snapshot_certificate_files
-from ithrl.runner.runtime.programs import executable_digest, file_state, read_worker_program
+from ithrl.runner.runtime.contracts import ProcessPreparationError
+from ithrl.runner.runtime.process import private_memory_file
+from ithrl.runner.runtime.programs import RuntimeFiles
 
 
-class CodexIsolationError(RuntimeError):
+class CodexIsolationError(ProcessPreparationError):
     """A preventive Codex process boundary cannot be prepared."""
+
+
+_files = RuntimeFiles("Codex", CodexIsolationError)
+program_digest = _files.program_digest
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,7 +42,7 @@ class CodexRuntime:
 
     def __post_init__(self) -> None:
         programs = tuple(
-            _read_executable(path) for path in (self.codex, self.bubblewrap, self.python)
+            _files.read_executable(path) for path in (self.codex, self.bubblewrap, self.python)
         )
         object.__setattr__(self, "codex", programs[0][0])
         object.__setattr__(self, "bubblewrap", programs[1][0])
@@ -61,7 +65,7 @@ class CodexRuntime:
 
     def assert_unchanged(self) -> None:
         current = tuple(
-            _read_executable(path)[1] for path in (self.codex, self.bubblewrap, self.python)
+            _files.read_executable(path)[1] for path in (self.codex, self.bubblewrap, self.python)
         )
         if current != self._digests or _python_runtime_prefix(self.python) != self._python_prefix:
             raise CodexIsolationError("a required Codex runtime executable changed")
@@ -91,11 +95,12 @@ def prepare_codex_process(
     if len(encoded_request) > MAX_WORKER_REQUEST_BYTES:
         raise CodexIsolationError("Codex candidate exceeds the reconstruction byte limit")
 
-    workspace = _private_directory(state.root / "workspace")
-    codex_home = _private_directory(state.root / "codex-home")
-    _private_directory(state.root / "home")
-    _private_directory(state.root / "runner")
-    worker = _copy_private_program(
+    workspace = _files.private_directory(state.root / "workspace")
+    codex_home = _files.private_directory(state.root / "codex-home")
+    _files.private_directory(state.root / "home")
+    _files.private_directory(state.root / "runner")
+    _files.private_directory(state.root / "tmp")
+    worker = _files.copy_program(
         worker_source,
         state.root / "worker.py",
         expected_digest=worker_digest,
@@ -132,7 +137,7 @@ def prepare_codex_process(
             environment=environment,
             inherited_fds=inherited_fds,
         )
-    except Exception:
+    except BaseException:
         if auth_descriptor is not None:
             os.close(auth_descriptor)
         raise
@@ -146,7 +151,7 @@ def _copy_support_programs(
     if not names or len(set(names)) != len(names) or "worker.py" in names:
         raise CodexIsolationError("Codex worker support programs are invalid")
     for source, expected_digest in programs:
-        _copy_private_program(
+        _files.copy_program(
             source,
             state_root / source.name,
             expected_digest=expected_digest,
@@ -227,7 +232,19 @@ def _bubblewrap_boundary(runtime: CodexRuntime, *, state: Path) -> tuple[str, ..
             os.fspath(prefix),
             os.fspath(prefix),
         )
-    return arguments
+    return (
+        *arguments,
+        "--remount-ro",
+        "/dev",  # Includes private /dev/shm; device mounts remain usable.
+        "--remount-ro",
+        "/home",
+        "--remount-ro",
+        "/root",
+        "--remount-ro",
+        "/tmp",  # noqa: S108 - scratch must stay in bounded owned state
+        "--remount-ro",
+        "/run",
+    )
 
 
 def _python_runtime_prefix(python: Path) -> Path | None:
@@ -265,6 +282,7 @@ def _worker_environment(
     environment = dict(supplied)
     environment.update(
         {
+            "TMPDIR": f"{SANDBOX_ROOT}/tmp",  # noqa: S108 - measured scratch
             "HOME": f"{SANDBOX_ROOT}/home",
             "CODEX_HOME": f"{SANDBOX_ROOT}/codex-home",
             "PATH": "/usr/bin:/bin",
@@ -280,80 +298,6 @@ def _worker_environment(
 def _memory_file(content: bytes | None) -> int | None:
     if content is None:
         return None
-    if not content or len(content) > MAX_AUTH_BYTES or not hasattr(os, "memfd_create"):
-        raise CodexIsolationError("cannot prepare private Codex authentication")
-    descriptor = -1
-    try:
-        descriptor = os.memfd_create("ithrl-codex-auth", os.MFD_CLOEXEC)
-        if descriptor < 3:
-            import fcntl
-
-            replacement = fcntl.fcntl(descriptor, fcntl.F_DUPFD_CLOEXEC, 3)
-            os.close(descriptor)
-            descriptor = replacement
-        remaining = memoryview(content)
-        while remaining:
-            written = os.write(descriptor, remaining)
-            if written <= 0:
-                raise OSError("short write")
-            remaining = remaining[written:]
-        os.lseek(descriptor, 0, os.SEEK_SET)
-        os.fchmod(descriptor, 0o600)
-        return descriptor
-    except OSError as error:
-        if descriptor >= 0:
-            os.close(descriptor)
-        raise CodexIsolationError("cannot prepare private Codex authentication") from error
-
-
-def _private_directory(path: Path) -> Path:
-    try:
-        path.mkdir(mode=0o700)
-        metadata = path.lstat()
-    except OSError as error:
-        raise CodexIsolationError("cannot prepare private Codex attempt state") from error
-    if not stat.S_ISDIR(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode):
-        raise CodexIsolationError("Codex attempt state contains an unsafe directory")
-    return path
-
-
-def program_digest(source: Path) -> str:
-    """Return the content identity of one bounded runner program."""
-
-    content = read_worker_program(source, harness="Codex", error_type=CodexIsolationError)
-    return hashlib.sha256(content).hexdigest()
-
-
-def _copy_private_program(source: Path, destination: Path, *, expected_digest: str) -> Path:
-    try:
-        content = read_worker_program(source, harness="Codex", error_type=CodexIsolationError)
-        if hashlib.sha256(content).hexdigest() != expected_digest:
-            raise CodexIsolationError("the Codex worker source changed")
-        atomic_write_bytes(destination, content)
-        destination.chmod(0o500)
-    except CodexIsolationError:
-        raise
-    except (CaseError, OSError) as error:
-        raise CodexIsolationError("cannot prepare the private Codex worker") from error
-    return destination
-
-
-def _read_executable(path: Path) -> tuple[Path, str]:
-    if not isinstance(path, Path) or not path.is_absolute() or ".." in path.parts:
-        raise ValueError("Codex runtime paths must be absolute")
-    try:
-        target = path.resolve(strict=True)
-        metadata = target.stat()
-    except OSError as error:
-        raise CodexIsolationError("a required Codex runtime executable is unavailable") from error
-    if not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o111 == 0:
-        raise CodexIsolationError("a required Codex runtime executable is unavailable")
-    try:
-        digest = executable_digest(
-            target, metadata, harness="Codex", error_type=CodexIsolationError
-        )
-        if file_state(target.stat()) != file_state(metadata):
-            raise CodexIsolationError("a required Codex runtime executable changed")
-    except OSError as error:
-        raise CodexIsolationError("a required Codex runtime executable is unavailable") from error
-    return target, digest
+    return private_memory_file(
+        content, max_bytes=MAX_AUTH_BYTES, harness="Codex", error_type=CodexIsolationError
+    )

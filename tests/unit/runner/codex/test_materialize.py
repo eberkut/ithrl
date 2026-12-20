@@ -30,6 +30,7 @@ from ithrl.runner.codex.materialize import (
     _turn_input,
     editable_codex_text,
     materialize_codex_attempt,
+    validate_codex_materialization_identity,
     validate_codex_output_limit,
 )
 from ithrl.runner.codex.policy import CONTINUATION_INSTRUCTIONS
@@ -647,6 +648,28 @@ def test_explicit_replay_omits_known_reasoning_only_from_the_execution_copy(tmp_
     assert plan.digest != original.execution_plan.digest
 
 
+@pytest.mark.parametrize("field", ["provider", "model", "effort"])
+def test_materialized_identity_must_match_the_selected_plan(tmp_path: Path, field: str) -> None:
+    attempt = _attempt(_evidence(tmp_path))
+    materialized = materialize_codex_attempt(attempt)
+    plan = attempt.execution_plan.model_copy(update={"reasoning_effort": materialized.effort})
+    selected = replace(
+        attempt, execution_plan=plan, candidate=prepare_candidate(attempt.evidence, plan)
+    )
+    validate_codex_materialization_identity(materialized, selected)
+    with pytest.raises(CodexMaterializationError) as refused:
+        validate_codex_materialization_identity(
+            replace(materialized, **{field: "different"}), selected
+        )
+    assert refused.value.code is CodexMaterializationErrorCode.INCOMPATIBLE_CASE
+
+
+def test_assistant_message_cannot_be_replayed_as_a_user_trigger() -> None:
+    with pytest.raises(CodexMaterializationError) as refused:
+        _turn_input({"type": "message", "role": "assistant"}, [])
+    assert refused.value.code is CodexMaterializationErrorCode.UNSUPPORTED_CONTEXT
+
+
 @pytest.mark.parametrize("field", ["provider", "model_requested"])
 @pytest.mark.parametrize("replay_enabled", [False, True])
 def test_materialization_refuses_captured_source_identity_mismatch(
@@ -846,7 +869,10 @@ def test_text_append_changes_only_copied_prior_user_block(tmp_path: Path) -> Non
             ),
         )
     )
-    result = materialize_codex_attempt(_with_mutation(attempt, mutation))
+    changed = _with_mutation(attempt, mutation)
+    with pytest.raises(MutationError, match="unchanged original"):
+        editable_codex_text(changed)
+    result = materialize_codex_attempt(changed)
     assert result.history != before.history
     assert result.history[1:] == before.history[1:]
     assert result.turn_input == before.turn_input

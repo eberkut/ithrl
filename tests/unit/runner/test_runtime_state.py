@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import stat
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -31,6 +32,26 @@ def test_attempt_roots_are_private_and_disjoint(tmp_path: Path) -> None:
         assert stat.S_IMODE(parent.stat().st_mode) == 0o700
         assert stat.S_IMODE(first.root.stat().st_mode) == 0o700
         assert stat.S_IMODE(second.root.stat().st_mode) == 0o700
+
+
+@pytest.mark.parametrize("name", ["../attempt", "attempt-123", "attempt-" + "g" * 32])
+def test_attempt_state_validates_identity_before_creation(tmp_path: Path, name: str) -> None:
+    parent = tmp_path / "attempts"
+    with pytest.raises(AttemptStateError, match="generated attempt identifier"):
+        OwnedAttemptState.create(parent, name)
+    assert not parent.exists()
+
+
+def test_attempt_state_refuses_a_file_substituted_during_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def substitute(path: Path) -> Path:
+        path.touch()
+        return path
+
+    monkeypatch.setattr(state_module, "create_private_directory", substitute)
+    with pytest.raises(AttemptStateError, match="not a directory"):
+        OwnedAttemptState.create(tmp_path / "attempts", ATTEMPT_1)
 
 
 def test_attempt_state_refuses_to_reuse_an_existing_root(tmp_path: Path) -> None:
@@ -166,7 +187,9 @@ def test_attempt_state_handles_a_directory_changed_before_open(
             state.measure()
 
 
+@pytest.mark.parametrize("cloexec", [True, False])
 def test_attempt_state_opens_wide_directories_one_at_a_time(
+    cloexec: bool,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -187,6 +210,7 @@ def test_attempt_state_opens_wide_directories_one_at_a_time(
     ) -> int:
         nonlocal peak_descriptors
         descriptor = open_descriptor(path, flags, mode, dir_fd=dir_fd)
+        assert not os.get_inheritable(descriptor)
         active_descriptors.add(descriptor)
         peak_descriptors = max(peak_descriptors, len(active_descriptors))
         return descriptor
@@ -195,6 +219,8 @@ def test_attempt_state_opens_wide_directories_one_at_a_time(
         active_descriptors.discard(descriptor)
         close_descriptor(descriptor)
 
+    if not cloexec:
+        monkeypatch.delattr(os, "O_CLOEXEC", raising=False)
     monkeypatch.setattr(state_module.os, "open", tracked_open)
     monkeypatch.setattr(state_module.os, "close", tracked_close)
 
@@ -216,8 +242,41 @@ def test_attempt_state_refuses_excessive_directory_nesting(tmp_path: Path) -> No
         state.measure()
 
 
-def test_attempt_state_classifies_recursive_cleanup_failure(
+@pytest.mark.parametrize("failure", ["open", "scandir", "stat"])
+def test_attempt_state_refuses_incomplete_inspection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    state = OwnedAttemptState.create(tmp_path / "attempts", ATTEMPT_1)
+    state.member("private").touch()
+    with monkeypatch.context() as patch:
+        target = os.DirEntry if failure == "stat" else os
+        patch.setattr(target, failure, Mock(side_effect=PermissionError("private")))
+        with pytest.raises(AttemptStateError, match="cannot inspect") as refused:
+            state.measure()
+    assert "private" not in str(refused.value)
+
+
+def test_attempt_state_checks_opened_root_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    state = OwnedAttemptState.create(tmp_path / "attempts", ATTEMPT_1)
+    original_open = os.open
+
+    def swap(path: Path, flags: int) -> int:
+        path.rename(tmp_path / "original")
+        path.mkdir(mode=0o700)
+        return original_open(path, flags)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "open", swap)
+        with pytest.raises(AttemptStateError, match="was replaced"):
+            state.measure()
+
+
+@pytest.mark.parametrize("failure", ["recursion", "residual"])
+def test_attempt_state_refuses_unverified_cleanup(
     tmp_path: Path,
+    failure: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     state = OwnedAttemptState.create(tmp_path / "attempts", ATTEMPT_1)
@@ -227,11 +286,13 @@ def test_attempt_state_classifies_recursive_cleanup_failure(
 
         def __call__(self, path: Path) -> None:
             assert path == state.root
-            raise RecursionError
+            if failure == "recursion":
+                raise RecursionError
 
     monkeypatch.setattr(state_module.shutil, "rmtree", FailingRmtree())
 
-    with pytest.raises(AttemptStateError, match="cannot remove"):
+    message = "cannot remove" if failure == "recursion" else "remains after cleanup"
+    with pytest.raises(AttemptStateError, match=message):
         state.cleanup()
 
     assert state.root.is_dir()
