@@ -15,6 +15,7 @@ from typing import Any
 from filelock import Timeout
 from pydantic import ValidationError
 
+from ithrl.case.filesystem import sync_directory as _sync_directory
 from ithrl.context import JsonObject
 from ithrl.execution import ResolvedExecutionPlan
 from ithrl.observations import ObservationStore, ObservationStoreError
@@ -446,16 +447,6 @@ def _restrict_tree(root: Path) -> None:
     root.chmod(0o700)
     for path in root.iterdir():
         path.chmod(0o600)
-
-
-def _sync_directory(path: Path) -> None:
-    if os.name != "posix":
-        return
-    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
 
 
 def _absolute_path(path: Path) -> Path:

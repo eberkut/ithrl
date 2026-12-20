@@ -217,9 +217,11 @@ def test_completed_invalid_observations_refuse_eligibility() -> None:
 
 def test_partial_block_is_eligible_but_has_no_point_difference() -> None:
     plan = _plan()
-    evidence = SamplingBlockEvidence(plan=plan, attempts=_attempts(plan)[:1])
+    evidence = SamplingBlockEvidence(plan=plan, attempts=_attempts(plan)[:3])
     assert evidence.eligible
     assert not evidence.complete
+    # One arm has both valid observations. Only the other arm can use replacement slots.
+    assert evidence.remaining_attempts == 2
     assert evidence.point_difference is None
 
 

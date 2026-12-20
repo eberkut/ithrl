@@ -552,14 +552,6 @@ def test_private_session_read_refuses_a_link_acquired_after_reading(
     assert path.read_bytes() == alias.read_bytes() == before
 
 
-def test_directory_sync_is_a_noop_on_non_posix_platforms(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # Replace this module's OS interface, leaving pathlib's platform unchanged.
-    monkeypatch.setattr(sessions, "os", SimpleNamespace(name="nt"))
-    sessions._sync_directory(tmp_path)
-
-
 def test_session_save_refuses_another_run_directory(bundle: Bundle, tmp_path: Path) -> None:
     foreign = tmp_path / "foreign-run"
     foreign.mkdir(mode=0o700)

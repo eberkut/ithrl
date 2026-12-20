@@ -309,6 +309,7 @@ def _snapshot(tmp_path: Path, *, members: int = 0, samples: int = 20) -> Alterna
         implementation_digest="f" * 64,
         discovery=discovery,
         phase="complete" if members else "initial-calibration",
+        initialized_children=tuple(child.slot for child in children),
         trials=trials,
         selected=selected,
         selected_at=_START + timedelta(seconds=400) if members else None,
@@ -898,6 +899,7 @@ def test_offline_family_replays_screening_traversal_and_deterministic_selection(
                 "selected": (),
                 "selected_at": None,
                 "members": (),
+                "initialized_children": ("discovery",),
                 "confirmation_plans": (),
                 "confirmation_opened_at": None,
                 "calibration_review_digest": None,
@@ -972,7 +974,11 @@ def test_uncreated_initial_child_and_active_partial_screen_remain_valid_audit_ev
     tmp_path: Path,
 ) -> None:
     initial = _snapshot(tmp_path)
-    assert _revalidate(initial, runs=(), blocks=()).state.phase == "initial-calibration"
+    uncreated = initial.state.model_copy(update={"initialized_children": ()})
+    assert (
+        _revalidate(initial, state=uncreated, runs=(), blocks=()).state.phase
+        == "initial-calibration"
+    )
     (tmp_path / "selected").mkdir(mode=0o700)
     complete = _snapshot(tmp_path / "selected", members=1)
     trial = complete.state.trials[0]
@@ -991,6 +997,7 @@ def test_uncreated_initial_child_and_active_partial_screen_remain_valid_audit_ev
             "selected": (),
             "selected_at": None,
             "members": (),
+            "initialized_children": ("discovery",),
             "confirmation_plans": (),
             "confirmation_opened_at": None,
             "calibration_review_digest": None,
@@ -1331,6 +1338,7 @@ def test_known_model_mismatch_never_supplies_control_or_family_credit(
                 "selected": (),
                 "selected_at": None,
                 "members": (),
+                "initialized_children": ("discovery",),
                 "confirmation_plans": (),
                 "confirmation_opened_at": None,
                 "calibration_review_digest": None,
@@ -1668,7 +1676,7 @@ def test_source_binding_checks_claimed_closure_and_background_identity(tmp_path:
 @pytest.mark.parametrize(
     ("history", "message"),
     [
-        ("lost-run", "snapshot loses child progress"),
+        ("lost-run", "snapshot cannot replace its frozen history"),
         ("child-identity", "snapshot changes its child identity"),
         ("observation-facts", "snapshot changes resolved observations"),
         ("store-identity", "snapshot cannot replace its frozen history"),
@@ -1682,7 +1690,9 @@ def test_snapshot_extension_preserves_child_and_resolved_observation_history(
     path = write_alternatives_result(tmp_path / "private" / "result.json", previous)
     changes: dict[str, Any] = {"recorded_at": previous.recorded_at + timedelta(seconds=1)}
     if history == "lost-run":
-        changes.update(runs=(), blocks=())
+        changes.update(
+            state=previous.state.model_copy(update={"initialized_children": ()}), runs=(), blocks=()
+        )
     elif history == "child-identity":
         run = previous.runs[0]
         approval = run.approvals[0].model_copy(update={"approval_id": "changed-approval"})

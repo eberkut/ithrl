@@ -6,20 +6,20 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import field_validator, model_validator
 
 from ithrl.case import CaseEvidence
 from ithrl.context import content_digest
-from ithrl.execution import ExecutionPlanMetadata
 from ithrl.execution.budget import sampling_attempt_cost
 from ithrl.families.collection import make_confirmation_plan
-from ithrl.families.contracts import Contract
 from ithrl.families.results import (
+    FamilyEvidence,
     family_block_eligible,
     family_usage,
     validate_collection_order,
     validate_family_extension,
     validate_family_observations,
+    validate_initialized_runs,
     write_family_snapshot,
 )
 from ithrl.families.storage import read_private_json, validate_child_intent
@@ -32,20 +32,14 @@ from ithrl.interactions.contracts import (
 from ithrl.interactions.inference import InteractionConfirmation, confirm_interaction
 from ithrl.interactions.storage import initial_child_state
 from ithrl.observations import SamplingBlockEvidence
-from ithrl.run_state import SampledFinalSelection, SampledRunState
+from ithrl.run_state import SampledFinalSelection
 from ithrl.statistics import BinomialSample
 
 
-class InteractionEvidence(Contract):
+class InteractionEvidence(FamilyEvidence[InteractionState, Literal["interaction-evidence"]]):
     """Observations remain authoritative; a stored status never supplies a verdict."""
 
-    schema_version: Literal[1] = 1
     kind: Literal["interaction-evidence"] = "interaction-evidence"
-    state: InteractionState = Field(repr=False)
-    runs: tuple[SampledRunState, ...] = Field(repr=False)
-    blocks: tuple[SamplingBlockEvidence, ...] = Field(repr=False)
-    execution_metadata: ExecutionPlanMetadata
-    recorded_at: datetime
 
     @field_validator("recorded_at")
     @classmethod
@@ -170,6 +164,7 @@ class InteractionEvidence(Contract):
             != content_digest([block.model_dump(mode="json") for _, block in calibrations])
         ):
             raise ValueError("interaction review differs from its recorded calibration")
+        validate_initialized_runs(state.initialized_children, self.runs)
         return self
 
     def block_eligible(self, block: SamplingBlockEvidence) -> bool:
@@ -199,6 +194,7 @@ class InteractionEvidence(Contract):
         """
         from ithrl.interactions.preparation import validate_interaction_profile
 
+        validate_initialized_runs(self.state.initialized_children, self.runs)
         validate_interaction_profile(evidence, self.state.profile)
         if evidence.has_request:
             expected = tuple(
@@ -352,6 +348,7 @@ def _validate_extension(previous: InteractionEvidence, result: InteractionEviden
         or old.observation_store != new.observation_store
         or old.observation_store_identity != new.observation_store_identity
         or old.implementation_digest != new.implementation_digest
+        or new.initialized_children[: len(old.initialized_children)] != old.initialized_children
         or result.recorded_at < previous.recorded_at
         or (old.confirmation_plans and old.confirmation_plans != new.confirmation_plans)
         or (

@@ -18,6 +18,7 @@ from filelock import Timeout
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ithrl.case import CaseEvidence, CaseWorkspace
+from ithrl.case.filesystem import sync_directory, write_descriptor
 from ithrl.context import content_digest
 from ithrl.execution.budget import sampling_attempt_cost, sampling_budget_refusal
 from ithrl.experiment import (
@@ -76,6 +77,18 @@ class _InFlightAttempt(BaseModel):
     candidate_digest: str = Field(min_length=1)
     attempt: int = Field(ge=1)
 
+    def recorded(self, store: ObservationStore) -> bool:
+        return (
+            store.get_attempt(
+                self.identity,
+                candidate_digest=self.candidate_digest,
+                role=ObservationRole.CALIBRATION,
+                arm=ObservationArm.BASELINE,
+                attempt=self.attempt,
+            )
+            is not None
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class SampledCalibrationResult:
@@ -84,6 +97,20 @@ class SampledCalibrationResult:
     outcome: CalibrationOutcome
     stop_reason: CalibrationStopReason
     observations: tuple[Observation, ...]
+    # Cancellation can coincide with a complete, persistable classification.
+    interrupted: bool = False
+
+    @property
+    def command_stop_reason(self) -> CalibrationStopReason:
+        return "user-interrupt" if self.interrupted else self.stop_reason
+
+    @property
+    def can_continue(self) -> bool:
+        """A measurable baseline permits search even on the last allowed attempt."""
+        return self.outcome == "measurable" or self.stop_reason in {
+            "user-interrupt",
+            "wall-time-budget",
+        }
 
     @property
     def matches(self) -> int:
@@ -130,10 +157,19 @@ def run_sampled_calibration(
                 )
             )
         except (KeyboardInterrupt, asyncio.CancelledError, CalibrationWallTimeBudgetError) as error:
-            observations = _compatible(
-                prepared, store, candidate.digest, experiment, eligibility_policy=eligibility_policy
+            # Let the caller report the interruption and charge an unresolved reservation.
+            try:
+                _reconcile_inflight(store)
+            except CalibrationInFlightError:
+                raise error from None
+            observations = compatible_calibration(
+                prepared.identity,
+                store,
+                candidate.digest,
+                experiment,
+                eligibility_policy=eligibility_policy,
             )
-            classified = _classify(
+            classified = classify_calibration(
                 observations,
                 experiment,
                 interrupted=not isinstance(error, CalibrationWallTimeBudgetError),
@@ -216,6 +252,49 @@ def run_owned_calibration(
         refresh()
 
 
+def recover_owned_calibration(
+    state_file: SampledRunStateFile,
+    store: ObservationStore,
+    identity: ObservationIdentity,
+    experiment: SampledExperimentDefinition,
+    *,
+    eligibility_policy: SamplingEligibilityPolicy | None = None,
+) -> tuple[SampledRunState, SampledCalibrationResult | None]:
+    """Recover a stopped run under its run/store locks without admitting another attempt."""
+    state = state_file.load(store)
+    if state.original_identity != identity:
+        raise ValueError("calibration identity changed during recovery")
+    if state.checkpoint is not None or state.fuzz_progress is not None:
+        return state, None
+
+    # SQLite can be ahead of both marker clearance and run-state publication.
+    with _calibration_lock(store):
+        observations = compatible_calibration(
+            identity,
+            store,
+            state.original_candidate_digest,
+            experiment,
+            eligibility_policy=eligibility_policy,
+        )
+        marker = _read_inflight(store)
+        if (
+            marker is not None
+            and marker.identity == identity
+            and marker.candidate_digest == state.original_candidate_digest
+            and marker.attempt <= len(observations)
+        ):
+            _reconcile_inflight(store)
+        ids = tuple(item.observation_id for item in observations)
+        if ids != state.calibration_observation_ids:
+            state = state_file.record_calibration(store, ids)
+        result = classify_calibration(
+            observations, experiment, interrupted=True, eligibility_policy=eligibility_policy
+        )
+        if result is None:
+            raise RuntimeError("interrupted calibration has no terminal classification")
+        return state, result
+
+
 def save_sampled_calibration_result(
     *,
     workspace: CaseWorkspace,
@@ -249,13 +328,13 @@ def _save_sampled_calibration_result(
     if workspace.load().digest != evidence.digest:
         raise ValueError("calibration result case does not match its workspace")
     candidate = prepare_candidate(evidence, prepared.execution_plan)
-    current = _compatible(prepared, store, candidate.digest, experiment)
+    current = compatible_calibration(prepared.identity, store, candidate.digest, experiment)
     if current != result.observations:
         raise ValueError("calibration observations changed before result persistence")
-    classified = _classify(
+    classified = classify_calibration(
         current,
         experiment,
-        interrupted=result.stop_reason == "user-interrupt",
+        interrupted=result.command_stop_reason == "user-interrupt",
         wall_time_stopped=result.stop_reason == "wall-time-budget",
     )
     if classified != result:
@@ -320,10 +399,14 @@ async def _run_sampled_calibration(
 ) -> SampledCalibrationResult:
     # The candidate is always the unchanged full-context baseline.
     while True:
-        observations = _compatible(
-            prepared, store, candidate.digest, experiment, eligibility_policy=eligibility_policy
+        observations = compatible_calibration(
+            prepared.identity,
+            store,
+            candidate.digest,
+            experiment,
+            eligibility_policy=eligibility_policy,
         )
-        classified = _classify(
+        classified = classify_calibration(
             observations, experiment, interrupted=False, eligibility_policy=eligibility_policy
         )
         if classified is not None:
@@ -373,7 +456,7 @@ def _eligibility_policy(
     )
 
 
-def _classify(
+def classify_calibration(
     observations: tuple[Observation, ...],
     experiment: SampledExperimentDefinition,
     *,
@@ -381,6 +464,7 @@ def _classify(
     wall_time_stopped: bool = False,
     eligibility_policy: SamplingEligibilityPolicy | None = None,
 ) -> SampledCalibrationResult | None:
+    """Classify recorded baseline evidence without reconciling or dispatching attempts."""
     phase = experiment.calibration
     if sum(item.valid for item in observations) >= phase.required_valid:
         matches = sum(item.outcome is ObservationOutcome.MATCH for item in observations)
@@ -390,7 +474,9 @@ def _classify(
             outcome = "not-measurable"
         else:
             outcome = "inconclusive"
-        return SampledCalibrationResult(outcome, "valid-sample-limit", observations)
+        return SampledCalibrationResult(
+            outcome, "valid-sample-limit", observations, interrupted=interrupted
+        )
     unsafe = next(
         (
             item
@@ -401,12 +487,16 @@ def _classify(
     )
     if unsafe is not None and unsafe.error_category in {"safety", "contract"}:
         return _stopped_for_error(observations, unsafe)
+    if unsafe is None and len(observations) >= phase.max_attempts:
+        return SampledCalibrationResult(
+            "incomplete", "attempt-limit", observations, interrupted=interrupted
+        )
     if interrupted:
-        return SampledCalibrationResult("incomplete", "user-interrupt", observations)
+        return SampledCalibrationResult(
+            "incomplete", "user-interrupt", observations, interrupted=True
+        )
     if unsafe is not None:
         return _stopped_for_error(observations, unsafe)
-    if len(observations) >= phase.max_attempts:
-        return SampledCalibrationResult("incomplete", "attempt-limit", observations)
     if wall_time_stopped:
         return SampledCalibrationResult("incomplete", "wall-time-budget", observations)
     return None
@@ -440,19 +530,22 @@ def _sampled_experiment(prepared: PreparedExperiment) -> SampledExperimentDefini
     return experiment
 
 
-def _compatible(
-    prepared: PreparedExperiment,
+def compatible_calibration(
+    identity: ObservationIdentity,
     store: ObservationStore,
     candidate_digest: str,
     experiment: SampledExperimentDefinition,
     *,
     eligibility_policy: SamplingEligibilityPolicy | None = None,
+    read_only: bool = False,
 ) -> tuple[Observation, ...]:
+    """Load the original baseline and validate its attempt sequence."""
     observations = store.list_compatible(
-        prepared.identity,
+        identity,
         candidate_digest=candidate_digest,
         role=ObservationRole.CALIBRATION,
         arm=ObservationArm.BASELINE,
+        read_only=read_only,
     )
     if len(observations) > experiment.calibration.max_attempts or any(
         item.attempt != index for index, item in enumerate(observations, start=1)
@@ -498,6 +591,7 @@ def _reserve_attempt(store: ObservationStore, reservation: _InFlightAttempt) -> 
     """Durably reserve one attempt before the runner can dispatch a provider call."""
 
     path = _inflight_path(store)
+    content = reservation.model_dump_json().encode("utf-8")
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
     if hasattr(os, "O_NOFOLLOW"):
         flags |= os.O_NOFOLLOW
@@ -505,11 +599,8 @@ def _reserve_attempt(store: ObservationStore, reservation: _InFlightAttempt) -> 
         descriptor = os.open(path, flags, 0o600)
     except FileExistsError as error:
         raise CalibrationInFlightError("a calibration attempt is unresolved") from error
-    with os.fdopen(descriptor, "wb") as marker:
-        marker.write(reservation.model_dump_json().encode("utf-8"))
-        marker.flush()
-        os.fsync(marker.fileno())
-    _sync_directory(path.parent)
+    write_descriptor(descriptor, content)
+    sync_directory(path.parent)
 
 
 def _read_inflight(store: ObservationStore) -> _InFlightAttempt | None:
@@ -549,24 +640,9 @@ def _reconcile_inflight(store: ObservationStore) -> None:
     if reservation is None:
         return
     path = _inflight_path(store)
-    observations = store.list_compatible(
-        reservation.identity,
-        candidate_digest=reservation.candidate_digest,
-        role=ObservationRole.CALIBRATION,
-        arm=ObservationArm.BASELINE,
-    )
-    if not any(item.attempt == reservation.attempt for item in observations):
+    if not reservation.recorded(store):
         raise CalibrationInFlightError(
             "a calibration attempt may have reached a provider without a saved observation"
         )
     path.unlink()
-    _sync_directory(path.parent)
-
-
-def _sync_directory(path: Path) -> None:
-    if os.name == "posix":
-        descriptor = os.open(path, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+    sync_directory(path.parent)

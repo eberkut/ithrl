@@ -12,7 +12,7 @@ from ithrl.case.filesystem import (
     sync_directory,
     validate_existing_root,
 )
-from ithrl.execution.budget import SamplingAttemptCost
+from ithrl.execution.budget import SamplingAttemptCost, sampling_attempt_cost
 from ithrl.families.storage import PrivateFamilyFile, initial_collection_state, read_private_json
 from ithrl.interactions.contracts import (
     MAX_INTERACTION_BYTES,
@@ -21,7 +21,12 @@ from ithrl.interactions.contracts import (
     InteractionState,
     interaction_implementation_digest,
 )
-from ithrl.observations import ObservationIdentity, ObservationStore, SamplingBudgetAllowance
+from ithrl.observations import (
+    ObservationIdentity,
+    ObservationStore,
+    SamplingBlockEvidence,
+    SamplingBudgetAllowance,
+)
 from ithrl.run_state import SampledRunState, SampledRunStateFile
 
 
@@ -92,6 +97,41 @@ class InteractionStateFile(PrivateFamilyFile):
     def load(
         self, store: ObservationStore, *, require_current_implementation: bool = True
     ) -> InteractionState:
+        state, _ = self.load_with_children(
+            store, require_current_implementation=require_current_implementation
+        )
+        return state
+
+    def load_with_children(
+        self,
+        store: ObservationStore,
+        *,
+        require_current_implementation: bool = True,
+        snapshot_blocks: list[SamplingBlockEvidence] | None = None,
+    ) -> tuple[InteractionState, tuple[tuple[InteractionChild, SampledRunState], ...]]:
+        state = self.load_for_recovery(
+            store, require_current_implementation=require_current_implementation
+        )
+        cost = sampling_attempt_cost(
+            state.profile.execution_plan.capability, state.profile.execution_plan.resource_limits
+        )
+        children: list[tuple[InteractionChild, SampledRunState]] = []
+        for child in state.members:
+            run = self.validate_collection_child(
+                self.child_file(state, child),
+                initial_child_state(state, child, cost=cost),
+                store,
+                initialized=child.slot in state.initialized_children,
+                snapshot_blocks=snapshot_blocks,
+            )
+            if run is not None:
+                children.append((child, run))
+        return state, tuple(children)
+
+    def load_for_recovery(
+        self, store: ObservationStore, *, require_current_implementation: bool = True
+    ) -> InteractionState:
+        """Bind the parent before SQLite recovery. Full load must follow recovery."""
         self.require_lock()
         try:
             state = InteractionState.model_validate_json(
@@ -110,11 +150,10 @@ class InteractionStateFile(PrivateFamilyFile):
             raise
         except (OSError, ValueError):
             raise InteractionError("interaction-observation-store-unavailable") from None
-        if (
-            require_current_implementation
-            and state.implementation_digest != interaction_implementation_digest()
-        ):
-            raise InteractionError("interaction-implementation-changed")
+        if require_current_implementation:
+            self.check_implementation(
+                state.implementation_digest, interaction_implementation_digest
+            )
         return state
 
     def write(self, state: InteractionState) -> None:
@@ -144,6 +183,13 @@ class InteractionStateFile(PrivateFamilyFile):
         instance = self.child_file(state, child)
         if self.load(store) != state:
             raise InteractionError("interaction-child-intent-not-committed")
-        return self.ensure_collection_child(
-            instance, initial_child_state(state, child, cost=cost), store
-        )
+        if cost != sampling_attempt_cost(
+            state.profile.execution_plan.capability, state.profile.execution_plan.resource_limits
+        ):
+            raise InteractionError("interaction-child-intent-mismatch")
+        if child.slot not in state.initialized_children:
+            updated = self.initialize_collection_child(
+                state, instance, initial_child_state(state, child, cost=cost), store
+            )
+            self.write(updated)
+        return instance

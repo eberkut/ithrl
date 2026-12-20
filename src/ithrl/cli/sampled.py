@@ -326,9 +326,9 @@ def _calibration_report(
         and summary.provider_calls_started <= preflight.max_provider_calls
         else "started-unknown"
     )
-    status = "interrupted" if summary.stop_reason == "user-interrupt" else summary.outcome
+    status = "interrupted" if result.command_stop_reason == "user-interrupt" else summary.outcome
     continuation_safe = (
-        status in {"incomplete", "interrupted"}
+        summary.outcome == "incomplete"
         and summary.observations_recorded < preflight.max_attempts
         and all(
             item.allows_fresh_attempt(preflight.eligibility_policy) for item in result.observations
@@ -338,7 +338,7 @@ def _calibration_report(
     report_data.update(
         {
             "status": status,
-            "stop_reason": summary.stop_reason,
+            "stop_reason": result.command_stop_reason,
             "matches": summary.matches,
             "no_matches": summary.no_matches,
             "invalid_observations": summary.invalid_observations,
@@ -358,7 +358,7 @@ def _calibration_report(
             "next_action": (
                 "Continue the compatible calibration using the saved observations and remaining attempt budget."
                 if continuation_safe
-                else _outcome_next_action(status)
+                else _outcome_next_action(summary.outcome)
             ),
             "next_command": preflight.next_command if continuation_safe else None,
             "next_command_shell": preflight.next_command_shell if continuation_safe else None,

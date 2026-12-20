@@ -172,7 +172,12 @@ class _Campaign:
         self.state = updated
 
     def child(self, child: InteractionChild) -> SampledRunStateFile:
-        return self.file.ensure_child(self.state, child, self.store, cost=self.cost)
+        instance = self.file.ensure_child(self.state, child, self.store, cost=self.cost)
+        if child.slot not in self.state.initialized_children:
+            self.state = self.file.load(self.store)
+        elif not instance.path.exists():
+            raise InteractionError("interaction-initialized-child-missing")
+        return instance
 
     def snapshot(self) -> InteractionEvidence:
         result = _snapshot_owned(self.file, self.store, self.clock)
@@ -234,7 +239,9 @@ class _Campaign:
             plan=plan,
             state_file=self.child(child),
             family_files=tuple(
-                self.file.child_file(self.state, member) for member in self.state.members
+                self.file.child_file(self.state, member)
+                for member in self.state.members
+                if member.slot in self.state.initialized_children
             ),
             store=self.store,
             authority=self.authority,
@@ -257,7 +264,6 @@ class _Campaign:
                 return
         # Match rates and their ordering are deliberately irrelevant to this gate.
         self.update(phase="review", refusal=None)
-        self.snapshot()
 
     def open_confirmation(self) -> None:
         if self.state.phase != "review":
@@ -322,7 +328,6 @@ class _Campaign:
             if not (await self.collect(child, plan)).complete:
                 return
         self.update(phase="complete", refusal=None)
-        self.snapshot()
 
 
 async def run_interaction(
@@ -344,8 +349,20 @@ async def run_interaction(
             result = _snapshot_owned(state_file, store, clock)
             result.validate_for_case(evidence)
             return result
+        if state.phase != "review" or action == "confirm":
+            state_file.sync_initialized(
+                store,
+                (
+                    state_file.child_file(state, child)
+                    for child in state.members
+                    if child.slot in state.initialized_children
+                ),
+            )
         campaign = _Campaign(evidence, prepared, state_file, store, clock)
-        campaign.snapshot().validate_for_case(evidence)
+        initial = campaign.snapshot()
+        initial.validate_for_case(evidence)
+        if state.phase == "review" and action != "confirm":
+            return initial
         try:
             if action == "confirm" and campaign.state.phase == "review":
                 campaign.open_confirmation()
@@ -353,13 +370,13 @@ async def run_interaction(
                 await campaign.calibrate()
             elif campaign.state.phase == "confirmation":
                 await campaign.confirm()
+            return campaign.snapshot()
         except BaseException as execution_error:
             try:
                 campaign.snapshot()
             except Exception as snapshot_error:
                 raise execution_error from snapshot_error
             raise
-        return campaign.snapshot()
 
 
 def snapshot_interaction(
@@ -375,27 +392,17 @@ def snapshot_interaction(
 def _snapshot_owned(
     state_file: InteractionStateFile, store: ObservationStore, clock: Callable[[], datetime]
 ) -> InteractionEvidence:
-    state = state_file.load(store)
-    path = state.profile.case_path / "results" / (state.run_id + ".json")
-    if state.phase in {"complete", "stopped"} and path.exists():
-        previous = load_interaction_result(path)
-        if previous.state == state:
-            return previous
-    runs: list[SampledRunState] = []
-    blocks: list[SamplingBlockEvidence] = []
-    for child in state.members:
-        file = state_file.child_file(state, child)
-        if file.path.exists():
-            with file.acquire_lock(store, recover_store=False):
-                run, _, resolved = file._read_validated(store)
-            runs.append(run)
-            blocks.extend(resolved)
-    result = InteractionEvidence(
-        state=state,
-        runs=tuple(runs),
-        blocks=tuple(blocks),
-        execution_metadata=state.profile.execution_plan.inspection_metadata,
-        recorded_at=clock(),
+    resolved: list[SamplingBlockEvidence] = []
+    state, children = state_file.load_with_children(store, snapshot_blocks=resolved)
+    return InteractionEvidence.snapshot(
+        state_file,
+        state,
+        children,
+        resolved,
+        path=state.profile.case_path / "results" / (state.run_id + ".json"),
+        terminal=state.phase in {"complete", "stopped"},
+        load=load_interaction_result,
+        write=write_interaction_result,
+        metadata=state.profile.execution_plan.inspection_metadata,
+        clock=clock,
     )
-    write_interaction_result(path, result)
-    return result

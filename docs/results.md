@@ -534,6 +534,24 @@ their original limits. No workflow repeats completed confirmation or unresolved 
 
 For sampled `shrink`, `--resume` requires the saved run or result directory. Starting from the case
 without it creates a new run and budget; reusing the observation database alone does not resume.
+On resume, `shrink` reconciles any recorded observation for a pending dispatch. It can classify
+a complete search block after its freshness window closes if every observation was recorded
+within that window and the run still has time. Further attempts must meet their own freshness
+and budget requirements.
+
+An interrupt during the last calibration sample stops `shrink` and `fuzz` before search. Both
+commands check the observation store for samples recorded before the interruption. Neither command
+offers to resume if the baseline is `not-measurable` or `inconclusive`, or if calibration exhausted
+its attempts before collecting enough valid samples. For a saved `fuzz` run, `--resume --dry-run`
+checks the calibration sequence and whether the remaining block fits its freshness window and
+budget, including pauses and any confirmation reserve. The preview preserves verified terminal
+outcomes. If SQLite needs recovery, the run and observation store disagree on calibration samples,
+or a [candidate refusal](fuzzing.md#3-run-the-campaign) requires the native runner to verify, the
+preview stops without changing the saved evidence.
+
+If SQLite recorded a sampling attempt before the run file was updated, the preview reports
+`reconciliation-required` and keeps the reservation charged. Resume to attach the observation
+without repeating the attempt. If the observation is missing, `unresolved-dispatch` blocks resume.
 
 For sampled `shrink`, `--inter-attempt-delay SECONDS` defaults to zero, persists across resume and
 consumes the overall wall-time allowance. Fuzzing and comparison set this delay in their

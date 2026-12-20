@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -38,6 +36,7 @@ from ithrl.path_safety import UnsafePathError
 from ithrl.run_state import SampledRunStateFile
 from ithrl.synthetic import extract_inference
 from ithrl.workflow import prepare_experiment
+from storage_support import interrupt_child_creation
 
 _START = datetime(2026, 11, 30, tzinfo=UTC)
 _COST = SamplingAttemptCost(provider_calls=0, runner_seconds=1)
@@ -83,6 +82,9 @@ def test_child_parent_sync_precedes_state_publication_even_after_interrupted_mkd
     original_sync, original_write = storage.sync_directory, SampledRunStateFile._write
 
     def sync(path: Path) -> None:
+        if path == parent.path.parent:
+            original_sync(path)
+            return
         assert path == directory.parent
         events.append("sync")
         if sync_fails:
@@ -185,6 +187,7 @@ def test_parent_and_child_round_trip_are_private_owned_and_idempotent(family: Fa
     with parent.acquire_lock():
         assert parent.load(store) == state
         child = parent.ensure_child(state, state.discovery, store, cost=_COST)
+        state = parent.load(store)
         before = child.path.read_bytes()
         assert parent.ensure_child(state, state.discovery, store, cost=_COST).path == child.path
         assert child.path.read_bytes() == before
@@ -235,42 +238,7 @@ def test_child_creation_recovers_actual_process_exit_after_temporary_creation(
         for path in state.profile.case_path.rglob("*")
         if path.is_file() and ".runs" not in path.relative_to(state.profile.case_path).parts
     }
-    script = """
-import os
-import sys
-from pathlib import Path
-from ithrl.alternatives.contracts import AlternativesState
-from ithrl.alternatives.storage import AlternativesStateFile, read_private_json
-from ithrl.execution.budget import SamplingAttemptCost
-from ithrl.observations import ObservationStore
-import ithrl.run_state as sampled
-
-parent = AlternativesStateFile.open(Path(sys.argv[1]))
-create_temporary = sampled.tempfile.mkstemp
-def interrupt(*args, **kwargs):
-    descriptor, name = create_temporary(*args, **kwargs)
-    if kwargs.get("prefix") == ".sampled-state-":
-        if sys.argv[2] == "partial":
-            os.write(descriptor, b'{"schema_version":')
-            os.fsync(descriptor)
-        os._exit(73)
-    return descriptor, name
-
-sampled.tempfile.mkstemp = interrupt
-with parent.acquire_lock():
-    state = AlternativesState.model_validate_json(read_private_json(parent.path))
-    store = ObservationStore(state.observation_store)
-    parent.ensure_child(state, state.discovery, store,
-                        cost=SamplingAttemptCost(provider_calls=0, runner_seconds=1))
-raise AssertionError("the child publisher did not reach temporary creation")
-"""
-    process = subprocess.run(  # noqa: S603 - fixed interpreter, fixture script and private fixture paths.
-        [sys.executable, "-c", script, str(parent.path), "partial" if partial_write else "empty"],
-        capture_output=True,
-        check=False,
-        timeout=15,
-    )
-    assert process.returncode == 73, process.stderr.decode()
+    interrupt_child_creation(parent.path, "alternatives", partial=partial_write)
     child_directory = state.profile.case_path / ".runs" / state.discovery.run_id
     remnants = tuple(child_directory.glob(".sampled-state-*"))
     assert len(remnants) == 1
@@ -286,6 +254,7 @@ raise AssertionError("the child publisher did not reach temporary creation")
         assert restored.family_collection == state.discovery.procedure
         assert restored.blocks == ()
         assert restored.pending is None
+        state = parent.load(store)
         published = child.path.read_bytes()
         parent.ensure_child(state, state.discovery, store, cost=_COST)
         assert child.path.read_bytes() == published
@@ -366,6 +335,7 @@ def test_child_intents_must_be_committed_and_match_existing_authority(family: Fa
         with pytest.raises(AlternativesError, match="intent-not-committed"):
             parent.ensure_child(uncommitted, uncommitted.discovery, store, cost=_COST)
         child = parent.ensure_child(state, state.discovery, store, cost=_COST)
+        state = parent.load(store)
         before = child.path.read_bytes()
         with pytest.raises(AlternativesError, match="intent-mismatch"):
             parent.ensure_child(

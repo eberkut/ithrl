@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import field_validator, model_validator
 
 from ithrl.ablation.contracts import (
     MAX_ABLATION_BYTES,
@@ -19,16 +19,16 @@ from ithrl.ablation.inference import MinimalityConfirmation, confirm_minimality
 from ithrl.ablation.storage import initial_child_state
 from ithrl.case import CaseEvidence
 from ithrl.context import content_digest
-from ithrl.execution import ExecutionPlanMetadata
 from ithrl.execution.budget import sampling_attempt_cost
 from ithrl.families.collection import make_confirmation_plan
-from ithrl.families.contracts import Contract
 from ithrl.families.results import (
+    FamilyEvidence,
     family_block_eligible,
     family_usage,
     validate_collection_order,
     validate_family_extension,
     validate_family_observations,
+    validate_initialized_runs,
     write_family_snapshot,
 )
 from ithrl.families.storage import read_private_json, validate_child_intent
@@ -37,16 +37,10 @@ from ithrl.run_state import SampledFinalSelection, SampledRunState
 from ithrl.statistics import BinomialSample
 
 
-class AblationEvidence(Contract):
+class AblationEvidence(FamilyEvidence[AblationState, Literal["ablation-evidence"]]):
     """Observations remain authoritative; a stored status never supplies a verdict."""
 
-    schema_version: Literal[1] = 1
     kind: Literal["ablation-evidence"] = "ablation-evidence"
-    state: AblationState = Field(repr=False)
-    runs: tuple[SampledRunState, ...] = Field(repr=False)
-    blocks: tuple[SamplingBlockEvidence, ...] = Field(repr=False)
-    execution_metadata: ExecutionPlanMetadata
-    recorded_at: datetime
 
     @field_validator("recorded_at")
     @classmethod
@@ -179,6 +173,7 @@ class AblationEvidence(Contract):
             raise ValueError("ablation review differs from its recorded calibration")
         if state.phase == "complete" and not self._final_blocks(runs, block_map):
             raise ValueError("complete ablation requires all archived eligible final evidence")
+        validate_initialized_runs(state.initialized_children, self.runs)
         return self
 
     def _final_blocks(
@@ -232,6 +227,7 @@ class AblationEvidence(Contract):
         """
         from ithrl.ablation.preparation import validate_ablation_profile
 
+        validate_initialized_runs(self.state.initialized_children, self.runs)
         validate_ablation_profile(evidence, self.state.profile)
         # Pure binding re-derives every closure, alias and reconstructed-input hash.
         # It never establishes actual native delivery or current configuration admission.

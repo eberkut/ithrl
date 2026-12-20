@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import sys
-from contextlib import closing, suppress
+from contextlib import suppress
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -14,6 +14,7 @@ from ithrl.ablation.engine import _Campaign
 from ithrl.ablation.storage import AblationStateFile
 from ithrl.run_state import SampledRunStateFile
 from native_support.ablation import campaign, run
+from storage_support import change_observation_facts
 
 linux_publication = pytest.mark.skipif(
     sys.platform != "linux", reason="real family fixtures require atomic no-replace publication"
@@ -51,7 +52,7 @@ def test_parent_fingerprint_includes_fake_runner_behavior(
 def test_child_initialization_retry_requires_directory_durability_before_its_marker(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import ithrl.ablation.storage as storage
+    import ithrl.families.storage as storage
     import ithrl.run_state as run_state
     from native_support.ablation import now
 
@@ -87,11 +88,11 @@ def test_child_initialization_retry_requires_directory_durability_before_its_mar
         assert not parent.load(fixture.store).initialized_children
         assert not fixture.runner.attempts
 
-        events = []
+        events: list[Path | str] = []
         write = parent.write
 
         def synced(path: Path) -> None:
-            events.append("sync")
+            events.append(path)
             storage_sync(path)
 
         def marked(state: Any) -> None:
@@ -103,7 +104,7 @@ def test_child_initialization_retry_requires_directory_durability_before_its_mar
             patch.setattr(storage, "sync_directory", synced)
             patch.setattr(parent, "write", marked)
             owner.child(child)
-        assert events == ["sync", "marker"]
+        assert events == [file.path.parent, "marker", parent.path.parent]
         assert parent.load(fixture.store).initialized_children == (child.slot,)
 
 
@@ -114,7 +115,7 @@ def test_active_retry_syncs_all_visible_authority_before_any_sibling_dispatch(
 ) -> None:
     import json
 
-    import ithrl.ablation.engine as engine
+    import ithrl.families.storage as storage
     import ithrl.run_state as run_state
 
     fixture, _, parent = campaign(tmp_path)
@@ -150,15 +151,15 @@ def test_active_retry_syncs_all_visible_authority_before_any_sibling_dispatch(
     assert frozen.phase == "confirmation"
     assert len(fixture.runner.attempts) == 18
     before = parent.path.read_bytes(), fixture.store.path.read_bytes()
-    engine_sync = engine.sync_directory
+    storage_sync = storage.sync_directory
 
     def refuse_continuation(path: Path) -> None:
         if path == retry_root:
             raise OSError("continuation sync failed")
-        engine_sync(path)
+        storage_sync(path)
 
     with monkeypatch.context() as patch:
-        patch.setattr(engine, "sync_directory", refuse_continuation)
+        patch.setattr(storage, "sync_directory", refuse_continuation)
         with pytest.raises(OSError, match="continuation sync failed"):
             run(fixture, parent, "resume")
     assert (parent.path.read_bytes(), fixture.store.path.read_bytes()) == before
@@ -167,14 +168,14 @@ def test_active_retry_syncs_all_visible_authority_before_any_sibling_dispatch(
 
     def synced(path: Path) -> None:
         events.append(path)
-        engine_sync(path)
+        storage_sync(path)
 
     async def stop_before_dispatch(*_args: Any, **_kwargs: Any) -> Any:
         events.append("dispatch")
         raise SystemExit("validated entry")
 
     with monkeypatch.context() as patch:
-        patch.setattr(engine, "sync_directory", synced)
+        patch.setattr(storage, "sync_directory", synced)
         patch.setattr(_Campaign, "collect", stop_before_dispatch)
         with pytest.raises(SystemExit, match="validated entry"):
             run(fixture, parent, "resume")
@@ -201,6 +202,15 @@ def test_process_loss_keeps_unresolved_dispatch_without_redispatch(tmp_path: Pat
     assert len(fixture.runner.attempts) == 1
     assert sum(child.pending is not None for child in result.runs) == 1
     assert result.confirmation().marginal_bounds is None
+    unmarked = result.state.model_copy(update={"initialized_children": ()})
+    for changed in (
+        result.model_copy(update={"runs": (), "blocks": ()}),
+        result.model_copy(update={"state": unmarked}),
+    ):
+        with pytest.raises(ValueError, match="child progress"):
+            type(changed).model_validate_json(changed.model_dump_json())
+        with pytest.raises(ValueError, match="child progress"):
+            changed.validate_for_case(fixture.evidence)
 
 
 @linux_publication
@@ -404,18 +414,14 @@ def test_orphan_observations_cannot_be_adopted_as_an_empty_child(
 ) -> None:
     import ithrl.sampling as sampling
     from ithrl.ablation.contracts import AblationError
+    from storage_support import lose_after_record
 
     fixture, _, parent = campaign(tmp_path)
     untouched_parent = parent.path.read_bytes()
-    observe = sampling.observe_once
-
-    async def lose_after_record(**kwargs: Any) -> Any:
-        await observe(**kwargs)
-        raise SystemExit("loss after durable observation")
-
-    monkeypatch.setattr(sampling, "observe_once", lose_after_record)
-    with pytest.raises(SystemExit):
-        run(fixture, parent)
+    with monkeypatch.context() as patch:
+        patch.setattr(sampling, "observe_once", lose_after_record)
+        with pytest.raises(SystemExit):
+            run(fixture, parent)
     with parent.acquire_lock():
         state = parent.load(fixture.store)
         child = parent.child_file(state, state.members[0])
@@ -465,9 +471,6 @@ def test_orphan_observations_cannot_be_adopted_as_an_empty_child(
 def test_completed_canonical_resume_revalidates_current_observation_facts(
     tmp_path: Path,
 ) -> None:
-    import json
-    import sqlite3
-
     from ithrl.ablation.contracts import AblationError
     from ithrl.ablation.results import AblationEvidence
 
@@ -477,37 +480,10 @@ def test_completed_canonical_resume_revalidates_current_observation_facts(
     observation = complete.blocks[-1].attempts[-1].observation
     before = len(fixture.runner.attempts)
 
-    def mutate(sql: str, values: tuple[object, ...]) -> None:
-        # External file corruption can retain the exact schema and reference
-        # identities. Restore the append-only trigger in the same transaction.
-        with closing(sqlite3.connect(fixture.store.path)) as connection, connection:
-            trigger = connection.execute(
-                "SELECT sql FROM sqlite_schema WHERE name = 'observations_no_update'"
-            ).fetchone()[0]
-            connection.execute("BEGIN IMMEDIATE")
-            connection.execute("DROP TRIGGER observations_no_update")
-            connection.execute(sql, values)
-            connection.execute(trigger)
-
-    mutate(
-        "UPDATE observations SET outcome = ? WHERE observation_id = ?",
-        (
-            "match" if observation.outcome.value == "no_match" else "no_match",
-            observation.observation_id,
-        ),
-    )
+    change_observation_facts(fixture.store.path, observation, change_outcome=True)
     with pytest.raises(AblationError, match="ablation-terminal-evidence-changed"):
         run(fixture, parent, "resume")
-    mutate(
-        "UPDATE observations SET outcome = ? WHERE observation_id = ?",
-        (observation.outcome.value, observation.observation_id),
-    )
-    evidence = observation.attempt_evidence.model_dump(mode="json")
-    evidence["accounting"]["elapsed_milliseconds"] += 1
-    mutate(
-        "UPDATE observations SET attempt_evidence = ? WHERE observation_id = ?",
-        (json.dumps(evidence), observation.observation_id),
-    )
+    change_observation_facts(fixture.store.path, observation, change_outcome=False)
     with pytest.raises(AblationError, match="ablation-terminal-evidence-changed"):
         run(fixture, parent, "confirm")
     assert len(fixture.runner.attempts) == before
@@ -555,7 +531,7 @@ def test_rolled_back_initialized_progress_cannot_hide_compatible_observations(
     from ithrl.ablation.engine import snapshot_ablation
     from ithrl.ablation.storage import initial_child_state
     from ithrl.execution.budget import sampling_attempt_cost
-    from storage_support import leave_hot_journal
+    from storage_support import leave_hot_journal, lose_after_record
 
     fixture, _, parent = campaign(tmp_path)
     stale_result = snapshot_ablation(parent, fixture.store).model_dump_json()
@@ -570,15 +546,10 @@ def test_rolled_back_initialized_progress_cannot_hide_compatible_observations(
                 initial.profile.execution_plan.resource_limits,
             ),
         )
-    observe = sampling.observe_once
-
-    async def lose_after_record(**kwargs: Any) -> Any:
-        await observe(**kwargs)
-        raise SystemExit("loss after durable observation")
-
-    monkeypatch.setattr(sampling, "observe_once", lose_after_record)
-    with pytest.raises(SystemExit):
-        run(fixture, parent)
+    with monkeypatch.context() as patch:
+        patch.setattr(sampling, "observe_once", lose_after_record)
+        with pytest.raises(SystemExit):
+            run(fixture, parent)
     # The canonical initialization marker survives, but an older valid child
     # state omits the already recorded row and its unresolved reservation.
     child.path.write_text(empty.model_dump_json())
@@ -598,7 +569,6 @@ def test_rolled_back_initialized_progress_cannot_hide_compatible_observations(
         fixture.store.recover_existing(expected_identity=bound.observation_store_identity)
         with pytest.raises(AblationError, match="ablation-orphan-observations"):
             parent.load(fixture.store)
-    monkeypatch.setattr(sampling, "observe_once", observe)
     with pytest.raises(AblationError, match="ablation-orphan-observations"):
         run(fixture, parent, "resume")
     assert len(fixture.runner.attempts) == 1

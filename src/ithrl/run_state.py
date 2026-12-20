@@ -5,9 +5,8 @@ from __future__ import annotations
 import json
 import os
 import stat
-import tempfile
 import threading
-from collections.abc import Generator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -18,7 +17,7 @@ from filelock import Timeout
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from ithrl.case.contracts import CaseError
-from ithrl.case.filesystem import read_safe_bytes
+from ithrl.case.filesystem import atomic_replace_bytes, read_safe_bytes
 from ithrl.case.filesystem import sync_directory as _sync_directory
 from ithrl.comparison.contracts import ComparisonProgress
 from ithrl.context import content_digest
@@ -664,8 +663,11 @@ def _validate_budget_extension(
         raise ValueError("budget extensions must preserve confirmation reserves and accounting")
 
 
+type ResolvedProgress = Callable[[SampledRunState, tuple[SamplingBlockEvidence, ...]], None]
+
+
 @dataclass(frozen=True, slots=True, repr=False)
-class _SampledRunSnapshot:
+class SampledRunSnapshot:
     """Private in-memory evidence resolved by one fresh owned state read."""
 
     state: SampledRunState
@@ -847,11 +849,11 @@ class SampledRunStateFile:
         _, _, blocks = self._read_validated(store)
         return blocks
 
-    def snapshot(self, store: ObservationStore, *, now: datetime) -> _SampledRunSnapshot:
+    def snapshot(self, store: ObservationStore, *, now: datetime) -> SampledRunSnapshot:
         """Resolve fresh authority and its accounting once under the owned locks."""
 
         state, calibration, blocks = self._read_validated(store)
-        return _SampledRunSnapshot(
+        return SampledRunSnapshot(
             state=state,
             calibration=calibration,
             blocks=blocks,
@@ -917,6 +919,15 @@ class SampledRunStateFile:
             hydrated.append(SampledRunStateFile._hydrate(progress, store, resolved[offset:end]))
             offset = end
         blocks = tuple(hydrated)
+        SampledRunStateFile._validate_resolved_authority(state, observations, blocks)
+        return observations, blocks
+
+    @staticmethod
+    def _validate_resolved_authority(
+        state: SampledRunState,
+        observations: tuple[Observation, ...],
+        blocks: tuple[SamplingBlockEvidence, ...],
+    ) -> None:
         if blocks and blocks[-1].plan.selected_at is not None:
             selected_at = (
                 blocks[-1].plan.frozen_at
@@ -950,7 +961,6 @@ class SampledRunStateFile:
             validate_comparison_progress(state, observations, blocks)
         SampledRunStateFile._validate_checkpoint_authority(state, checkpoint, blocks)
         SampledRunStateFile._validate_selection_chronology(state, checkpoint, observations, blocks)
-        return observations, blocks
 
     @staticmethod
     def _validate_checkpoint_authority(
@@ -1152,6 +1162,7 @@ class SampledRunStateFile:
             candidate_digest=digest,
             role=ObservationRole(plan.role),
             arm=ObservationArm(reservation.arm),
+            read_only=True,
         )
         expected_attempt = 1 + max((item.attempt for item in previous), default=0)
         if reservation.attempt != expected_attempt:
@@ -1161,7 +1172,12 @@ class SampledRunStateFile:
             > current.allowance.max_provider_calls
         ):
             raise RunStateError("dispatch exceeds the remaining provider-call allowance")
-        return self._publish(current, store, pending=reservation)
+        # Only the pending slot changes. Its evidence is still the freshly resolved
+        # history held under the same run and store locks.
+        updated = _sampled_replace(current, pending=reservation)
+        self._validate_resolved_authority(updated, calibration, blocks)
+        self._write(updated)
+        return updated
 
     @staticmethod
     def _next_position(block: SamplingBlockEvidence) -> int:
@@ -1206,33 +1222,63 @@ class SampledRunStateFile:
         self._write(updated)
         return updated
 
-    def reconcile(
-        self, store: ObservationStore, *, independence_evidence_digest: str | None = None
-    ) -> SampledRunState:
-        """Publish an already appended exact dispatch, without performing another attempt."""
-
-        current = self.load(store)
+    @staticmethod
+    def pending_observation(
+        current: SampledRunState, store: ObservationStore
+    ) -> Observation | None:
+        """Look up the reserved slot. Reconciliation verifies its exact attempt identity."""
         reservation = current.pending
         if reservation is None:
-            return current
+            return None
         plan = current.blocks[-1].plan
         identity, digest = _sampling_arm_identity(plan, reservation.arm)
-        observation = store.get_attempt(
+        return store.get_attempt(
             identity,
             candidate_digest=digest,
             role=ObservationRole(plan.role),
             arm=ObservationArm(reservation.arm),
             attempt=reservation.attempt,
         )
+
+    @classmethod
+    def pending_reference(
+        cls,
+        current: SampledRunState,
+        store: ObservationStore,
+        independence_evidence_digest: str | None = None,
+    ) -> SamplingObservationReference | None:
+        """Validate a recorded dispatch without publishing its reference."""
+        observation = cls.pending_observation(current, store)
         if observation is None:
+            return None
+        return cls._reserved_reference(current, observation, independence_evidence_digest)
+
+    def reconcile(
+        self,
+        store: ObservationStore,
+        *,
+        independence_evidence_digest: str | None = None,
+        on_progress: Callable[[SamplingBlockEvidence], None] | None = None,
+        on_resolved: ResolvedProgress | None = None,
+    ) -> SampledRunState:
+        """Publish an already appended exact dispatch, without performing another attempt."""
+
+        current = self.load(store)
+        if current.pending is None:
+            return current
+        reference = self.pending_reference(current, store, independence_evidence_digest)
+        if reference is None:
             raise RunStateError(
                 "pending dispatch remains unresolved; automatic replay is forbidden"
             )
-        reference = self._reserved_reference(current, observation, independence_evidence_digest)
         updated = self._with_reference(current, reference)
         updated = self._refresh_checkpoint(updated, store)
-        self._validate_authority(updated, store)
+        _, blocks = self._validate_authority(updated, store)
         self._write(updated)
+        if on_resolved is not None:
+            on_resolved(updated, blocks)
+        if on_progress is not None:
+            on_progress(blocks[-1])
         return updated
 
     @staticmethod
@@ -1293,15 +1339,22 @@ class SampledRunStateFile:
         )
         return _sampled_replace(state, checkpoint=checkpoint)
 
-    def archive_block(self, store: ObservationStore) -> SampledRunState:
-        current = self.load(store)
+    def archive_block(
+        self, store: ObservationStore, *, allow_archived: bool = False
+    ) -> SampledRunState:
+        current, calibration, blocks = self._read_validated(store)
+        if allow_archived and current.blocks and current.blocks[-1].archived:
+            return current
         if current.pending is not None or not current.blocks or current.blocks[-1].archived:
             raise RunStateError("only a reconciled active block can be archived")
         block = current.blocks[-1]
         archived = SamplingBlockProgress(
             plan=block.plan, observations=block.observations, archived=True
         )
-        return self._publish(current, store, blocks=(*current.blocks[:-1], archived))
+        updated = _sampled_replace(current, blocks=(*current.blocks[:-1], archived))
+        self._validate_resolved_authority(updated, calibration, blocks)
+        self._write(updated)
+        return updated
 
     def record_calibration(
         self, store: ObservationStore, observation_ids: tuple[str, ...]
@@ -1314,12 +1367,12 @@ class SampledRunStateFile:
 
         current = self.load(store)
         previous = current.calibration_observation_ids
+        if observation_ids == previous:
+            return current
         if observation_ids[: len(previous)] != previous:
             raise RunStateError("calibration continuation must preserve its recorded prefix")
         if current.checkpoint is not None or current.blocks or current.selection is not None:
-            if observation_ids != previous:
-                raise RunStateError("calibration references cannot change after search starts")
-            return current
+            raise RunStateError("calibration references cannot change after search starts")
         return self._publish(current, store, calibration_observation_ids=observation_ids)
 
     def extend_budget(
@@ -1421,7 +1474,7 @@ class SampledRunStateFile:
     ) -> SampledRunState:
         """Bind a parent's committed holdout after complete reconciled member calibration."""
 
-        current = self.load(store)
+        current, _, blocks = self._read_validated(store)
         family = current.family_collection
         if (
             family is None
@@ -1433,7 +1486,7 @@ class SampledRunStateFile:
             or not current.blocks[0].archived
         ):
             raise RunStateError("family selection requires reconciled member calibration")
-        calibration = self.evidence(store)[0]
+        calibration = blocks[0]
         if not calibration.complete or not calibration.eligible:
             raise RunStateError("family selection requires complete eligible calibration")
         authority.validate(state_file=self, store=store, plan=selection.plan, now=now)
@@ -1476,19 +1529,8 @@ class SampledRunStateFile:
         rendered = state.model_dump_json(indent=2).encode("utf-8") + b"\n"
         if len(rendered) > _MAX_RUN_STATE_BYTES:
             raise RunStateError("sampled run state exceeds its byte limit")
-        descriptor, temporary_name = tempfile.mkstemp(
-            prefix=".sampled-state-", dir=self.path.parent
-        )
-        temporary = Path(temporary_name)
-        try:
-            with os.fdopen(descriptor, "wb") as stream:
-                stream.write(rendered)
-                stream.flush()
-                os.fsync(stream.fileno())
-            temporary.replace(self.path)
-            _sync_directory(self.path.parent)
-        finally:
-            temporary.unlink(missing_ok=True)
+        atomic_replace_bytes(self.path, rendered, prefix=".sampled-state-")
+        _sync_directory(self.path.parent)
 
 
 def _sampled_replace(state: SampledRunState, **changes: object) -> SampledRunState:

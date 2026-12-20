@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import os
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 
 from ithrl.execution.budget import SamplingAttemptCost
-from ithrl.families.storage import ErrorFactory, validate_child_intent
+from ithrl.families.storage import ErrorFactory
 from ithrl.observations import ObservationStore, SamplingBlockEvidence, SamplingBlockPlan
 from ithrl.run_state import SampledFinalSelection, SampledRunState, SampledRunStateFile
 
@@ -21,35 +19,22 @@ class FamilyRun[ChildT]:
     blocks: tuple[SamplingBlockEvidence, ...]
 
 
-def read_family_runs[ChildT](
-    children: tuple[ChildT, ...],
+def resolve_family_runs[ChildT](
+    children: tuple[tuple[ChildT, SampledRunState], ...],
     *,
-    child_file: Callable[[ChildT], SampledRunStateFile],
-    expected_state: Callable[[ChildT], SampledRunState],
     store: ObservationStore,
-    read_json: Callable[[Path], str],
     error: ErrorFactory,
     runner_seconds: int,
-    prefix: str = "family",
+    prefix: str,
 ) -> tuple[FamilyRun[ChildT], ...]:
-    """Resolve authoritative sibling snapshots while the caller owns the parent lock.
-
-    No sibling lock is taken: the current collector already owns its child/store
-    locks, and every legitimate sibling mutation also requires the parent lock.
-    Reinvoke after a wait or callback; these snapshots grant no cached authority.
-    """
+    """Hydrate freshly checked children under the same parent lock, without a second file read."""
 
     runs: list[FamilyRun[ChildT]] = []
-    for child in children:
-        file = child_file(child)
-        if not os.path.lexists(file.path):
-            continue  # The committed intent still reserves all of its remaining work.
+    for child, state in children:
         try:
-            state = SampledRunState.model_validate_json(read_json(file.path))
             _, blocks = SampledRunStateFile._validate_authority(state, store)
         except ValueError:
             raise error(prefix + "-child-evidence-invalid") from None
-        validate_child_intent(state, expected_state(child), error=error, prefix=prefix)
         if state.pending is not None and state.pending.runner_seconds != runner_seconds:
             raise error(prefix + "-pending-cost-mismatch")
         runs.append(FamilyRun(child, state, blocks))

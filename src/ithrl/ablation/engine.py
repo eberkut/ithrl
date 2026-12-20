@@ -33,7 +33,7 @@ from ithrl.ablation.results import (
 )
 from ithrl.ablation.storage import AblationStateFile, replace_state
 from ithrl.case import CaseEvidence
-from ithrl.case.filesystem import file_identity, sync_directory
+from ithrl.case.filesystem import file_identity
 from ithrl.context import content_digest
 from ithrl.families.collection import (
     candidate_materialization,
@@ -150,7 +150,10 @@ class _Campaign:
 
     def child(self, child: AblationChild) -> SampledRunStateFile:
         instance = self.file.ensure_child(self.state, child, self.store, cost=self.cost)
-        self.state = self.file.load(self.store)
+        if child.slot not in self.state.initialized_children:
+            self.state = self.file.load(self.store)
+        elif not instance.path.exists():
+            raise AblationError("ablation-initialized-child-missing")
         return instance
 
     def snapshot(self) -> AblationEvidence:
@@ -205,7 +208,9 @@ class _Campaign:
             plan=plan,
             state_file=self.child(child),
             family_files=tuple(
-                self.file.child_file(self.state, member) for member in self.state.members
+                self.file.child_file(self.state, member)
+                for member in self.state.members
+                if member.slot in self.state.initialized_children
             ),
             store=self.store,
             authority=self.authority,
@@ -234,10 +239,8 @@ class _Campaign:
                 blocks[0], preservation=child.slot == "preservation"
             ):
                 self.update(phase="stopped", refusal="calibration-failed")
-                self.snapshot()
                 return
         self.update(phase="review", refusal=None)
-        self.snapshot()
 
     def open_confirmation(self) -> None:
         if self.state.phase != "review":
@@ -322,7 +325,6 @@ class _Campaign:
             if not (await self.collect(child, plan)).complete:
                 return
         self.update(phase="complete", refusal=None)
-        self.snapshot()
 
 
 async def run_ablation(
@@ -345,16 +347,19 @@ async def run_ablation(
             result.validate_for_case(evidence)
             return result
         if state.phase != "review" or action == "confirm":
-            # A prior rename may be visible after its directory sync failed.
-            # Re-establish all canonical authority before any sibling can dispatch.
-            sync_directory(state_file.path.parent)
-            for child in state.members:
-                if child.slot in state.initialized_children:
-                    file = state_file.child_file(state, child)
-                    with file.acquire_lock(store, recover_store=False):
-                        sync_directory(file.path.parent)
+            state_file.sync_initialized(
+                store,
+                (
+                    state_file.child_file(state, child)
+                    for child in state.members
+                    if child.slot in state.initialized_children
+                ),
+            )
         campaign = _Campaign(evidence, prepared, state_file, store, clock)
-        campaign.snapshot().validate_for_case(evidence)
+        initial = campaign.snapshot()
+        initial.validate_for_case(evidence)
+        if state.phase == "review" and action != "confirm":
+            return initial
         try:
             if action == "confirm" and campaign.state.phase == "review":
                 campaign.open_confirmation()
@@ -362,13 +367,13 @@ async def run_ablation(
                 await campaign.calibrate()
             elif campaign.state.phase == "confirmation":
                 await campaign.confirm()
+            return campaign.snapshot()
         except BaseException as execution_error:
             try:
                 campaign.snapshot()
             except Exception as snapshot_error:
                 raise execution_error from snapshot_error
             raise
-        return campaign.snapshot()
 
 
 def snapshot_ablation(
@@ -384,31 +389,17 @@ def snapshot_ablation(
 def _snapshot_owned(
     state_file: AblationStateFile, store: ObservationStore, clock: Callable[[], datetime]
 ) -> AblationEvidence:
-    state = state_file.load(store)
-    path = state.profile.case_path / "results" / (state.run_id + ".json")
-    runs: list[SampledRunState] = []
-    blocks: list[SamplingBlockEvidence] = []
-    for child in state.members:
-        file = state_file.child_file(state, child)
-        if file.path.exists():
-            with file.acquire_lock(store, recover_store=False):
-                run, _, resolved = file._read_validated(store)
-            runs.append(run)
-            blocks.extend(resolved)
-    result = AblationEvidence(
-        state=state,
-        runs=tuple(runs),
-        blocks=tuple(blocks),
-        execution_metadata=state.profile.execution_plan.inspection_metadata,
-        recorded_at=clock(),
+    resolved: list[SamplingBlockEvidence] = []
+    state, children = state_file.load_with_children(store, snapshot_blocks=resolved)
+    return AblationEvidence.snapshot(
+        state_file,
+        state,
+        children,
+        resolved,
+        path=state.profile.case_path / "results" / (state.run_id + ".json"),
+        terminal=state.phase in {"complete", "stopped"},
+        load=load_ablation_result,
+        write=write_ablation_result,
+        metadata=state.profile.execution_plan.inspection_metadata,
+        clock=clock,
     )
-    if state.phase in {"complete", "stopped"} and path.exists():
-        previous = load_ablation_result(path)
-        if previous.state == state:
-            if previous.model_dump(exclude={"recorded_at"}) != result.model_dump(
-                exclude={"recorded_at"}
-            ):
-                raise AblationError("ablation-terminal-evidence-changed")
-            return previous
-    write_ablation_result(path, result)
-    return result

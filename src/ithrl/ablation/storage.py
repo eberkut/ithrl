@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 from ithrl.ablation.contracts import (
@@ -25,17 +24,14 @@ from ithrl.families.storage import (
     PrivateFamilyFile,
     initial_collection_state,
     read_private_json,
-    validate_child_intent,
 )
 from ithrl.observations import (
-    ObservationArm,
     ObservationIdentity,
-    ObservationRole,
     ObservationStore,
-    ObservationStoreError,
+    SamplingBlockEvidence,
     SamplingBudgetAllowance,
 )
-from ithrl.run_state import RunStateError, SampledRunState, SampledRunStateFile
+from ithrl.run_state import SampledRunState, SampledRunStateFile
 
 
 def replace_state(state: AblationState, **changes: object) -> AblationState:
@@ -108,11 +104,36 @@ class AblationStateFile(PrivateFamilyFile):
     def load(
         self, store: ObservationStore, *, require_current_implementation: bool = True
     ) -> AblationState:
+        state, _ = self.load_with_children(
+            store, require_current_implementation=require_current_implementation
+        )
+        return state
+
+    def load_with_children(
+        self,
+        store: ObservationStore,
+        *,
+        require_current_implementation: bool = True,
+        snapshot_blocks: list[SamplingBlockEvidence] | None = None,
+    ) -> tuple[AblationState, tuple[tuple[AblationChild, SampledRunState], ...]]:
         state = self._load_parent(
             store, require_current_implementation=require_current_implementation
         )
-        self._validate_initialized_children(state, store)
-        return state
+        cost = sampling_attempt_cost(
+            state.profile.execution_plan.capability, state.profile.execution_plan.resource_limits
+        )
+        children: list[tuple[AblationChild, SampledRunState]] = []
+        for child in state.members:
+            run = self.validate_collection_child(
+                self.child_file(state, child),
+                initial_child_state(state, child, cost=cost),
+                store,
+                initialized=child.slot in state.initialized_children,
+                snapshot_blocks=snapshot_blocks,
+            )
+            if run is not None:
+                children.append((child, run))
+        return state, tuple(children)
 
     def load_for_recovery(self, store: ObservationStore) -> AblationState:
         """Check only bound parent authority before exact-store rollback recovery.
@@ -143,77 +164,9 @@ class AblationStateFile(PrivateFamilyFile):
             raise
         except (OSError, ValueError):
             raise AblationError("ablation-observation-store-unavailable") from None
-        if (
-            require_current_implementation
-            and state.implementation_digest != ablation_implementation_digest()
-        ):
-            raise AblationError("ablation-implementation-changed")
+        if require_current_implementation:
+            self.check_implementation(state.implementation_digest, ablation_implementation_digest)
         return state
-
-    def _validate_initialized_children(self, state: AblationState, store: ObservationStore) -> None:
-        cost = sampling_attempt_cost(
-            state.profile.execution_plan.capability, state.profile.execution_plan.resource_limits
-        )
-        for child in state.members:
-            instance = self.child_file(state, child)
-            initialized = child.slot in state.initialized_children
-            exists = os.path.lexists(instance.path)
-            if initialized and not exists:
-                raise AblationError("ablation-initialized-child-missing")
-            expected = initial_child_state(state, child, cost=cost)
-            actual = expected
-            if exists:
-                try:
-                    actual = SampledRunState.model_validate_json(
-                        read_private_json(instance.path, error=AblationError, prefix="ablation")
-                    )
-                except ValueError:
-                    raise AblationError("ablation-child-progress-invalid") from None
-                validate_child_intent(actual, expected, error=AblationError, prefix="ablation")
-                if not initialized and actual != expected:
-                    raise AblationError("ablation-uninitialized-child-progress")
-            try:
-                self._validate_observation_inventory(child, actual, store)
-            except (ObservationStoreError, RunStateError):
-                raise AblationError("ablation-orphan-observations") from None
-
-    @staticmethod
-    def _validate_observation_inventory(
-        child: AblationChild, run: SampledRunState, store: ObservationStore
-    ) -> None:
-        procedure = child.procedure
-        maximum = (
-            6
-            + procedure.confirmation.original.max_attempts
-            + procedure.confirmation.candidate.max_attempts
-        )
-        actual = store.compatible_observation_ids(run.original_identity, limit=maximum)
-        referenced = {
-            reference.observation_id
-            for progress in run.blocks
-            for reference in progress.observations
-        }
-        referenced.update(run.calibration_observation_ids)
-        reservation = run.pending
-        if reservation is not None:
-            plan = run.blocks[-1].plan
-            digest = (
-                plan.original_candidate_digest
-                if reservation.arm == "baseline"
-                else plan.candidate_digest
-            )
-            observation = store.get_attempt(
-                run.original_identity,
-                candidate_digest=digest,
-                role=ObservationRole(plan.role),
-                arm=ObservationArm(reservation.arm),
-                attempt=reservation.attempt,
-            )
-            if observation is not None:
-                SampledRunStateFile._reserved_reference(run, observation, None)
-                referenced.add(observation.observation_id)
-        if actual != referenced:
-            raise AblationError("ablation-orphan-observations")
 
     def write(self, state: AblationState) -> None:
         self.require_lock()
@@ -221,15 +174,6 @@ class AblationStateFile(PrivateFamilyFile):
         expected = state.profile.case_path / ".runs" / state.run_id / "ablation-state.json"
         if self.path != expected:
             raise AblationError("ablation-state-location-mismatch")
-        if os.path.lexists(self.path):
-            previous = AblationState.model_validate_json(
-                read_private_json(self.path, error=AblationError, prefix="ablation")
-            )
-            if (
-                state.initialized_children[: len(previous.initialized_children)]
-                != previous.initialized_children
-            ):
-                raise AblationError("ablation-child-initialization-regressed")
         self.publish_json(state)
 
     def child_file(self, state: AblationState, child: AblationChild) -> SampledRunStateFile:
@@ -251,18 +195,13 @@ class AblationStateFile(PrivateFamilyFile):
         instance = self.child_file(state, child)
         if self.load(store) != state:
             raise AblationError("ablation-child-intent-not-committed")
-        if child.slot in state.initialized_children:
-            if not os.path.lexists(instance.path):
-                raise AblationError("ablation-initialized-child-missing")
-            return instance
-        expected = initial_child_state(state, child, cost=cost)
-        instance = self.ensure_collection_child(instance, expected, store)
-        with instance.acquire_lock(store, recover_store=False):
-            if instance.load(store) != expected:
-                raise AblationError("ablation-uninitialized-child-progress")
-            sync_directory(instance.path.parent)
-        self._validate_observation_inventory(child, expected, store)
-        self.write(
-            replace_state(state, initialized_children=(*state.initialized_children, child.slot))
-        )
+        if cost != sampling_attempt_cost(
+            state.profile.execution_plan.capability, state.profile.execution_plan.resource_limits
+        ):
+            raise AblationError("ablation-child-intent-mismatch")
+        if child.slot not in state.initialized_children:
+            updated = self.initialize_collection_child(
+                state, instance, initial_child_state(state, child, cost=cost), store
+            )
+            self.write(updated)
         return instance

@@ -107,6 +107,7 @@ def _initial(source: str) -> dict[str, Any]:
     payload = json.loads(source)
     payload.update(
         phase="initial-calibration",
+        initialized_children=[],
         selected=[],
         selected_at=None,
         members=[],

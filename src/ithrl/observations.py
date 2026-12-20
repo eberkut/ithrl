@@ -581,6 +581,16 @@ class SamplingBlockEvidence(_SamplingContract):
         )
 
     @property
+    def remaining_attempts(self) -> int:
+        """An unfinished arm cannot have skipped any of its frozen slots."""
+        remaining = 0
+        for arm in ("baseline", "candidate"):
+            counts = self.counts_for(arm)
+            if counts.valid < self.plan.targets_for(arm).required_valid:
+                remaining += self.plan.schedule.count(arm) - counts.dispatched
+        return remaining
+
+    @property
     def eligibility_refusal(self) -> str | None:
         for item in self.attempts:
             observation = item.observation
@@ -853,12 +863,14 @@ class ObservationStore:
         candidate_digest: str,
         role: ObservationRole,
         arm: ObservationArm,
+        read_only: bool = False,
     ) -> tuple[Observation, ...]:
         """List reusable observations for one exact candidate arm."""
 
         if not candidate_digest:
             raise ValueError("candidate_digest must not be empty")
-        self.initialize()
+        if not read_only:
+            self.initialize()
         return self._select(
             """
             case_digest = ?
@@ -878,7 +890,7 @@ class ObservationStore:
                 arm.value,
             ),
             order_by="attempt",
-            read_only=False,
+            read_only=read_only,
         )
 
     def list_for_experiment(self, experiment_digest: str) -> tuple[Observation, ...]:

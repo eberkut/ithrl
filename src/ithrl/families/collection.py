@@ -21,7 +21,7 @@ from ithrl.run_state import FamilyCollectionAuthority, SampledRunState, SampledR
 from ithrl.runner import Candidate, PreparedAttempt
 from ithrl.runner.contracts import CandidateAdmission, CandidateMaterialization
 from ithrl.runner.model_identity import FixedModelRunner
-from ithrl.sampling import SamplingCollectionResult, collect_sampling_block
+from ithrl.sampling import SamplingCollectionResult, _collect_sampling_block_owned
 from ithrl.workflow import PreparedExperiment
 
 type FamilyProgress = Callable[
@@ -149,13 +149,15 @@ async def collect_family_block(
     cache: dict[str, tuple[SampledRunState, tuple[SamplingBlockEvidence, ...]]] = {}
     if on_progress is not None:
         for sibling in family_files:
-            if sibling.path.exists():
+            if sibling.path == state_file.path:
+                # Reserve the child's position. The collector supplies its fresh evidence.
+                cache[run.run_id] = (run, blocks)
+            elif sibling.path.exists():
                 with sibling.acquire_lock(store, recover_store=False):
-                    current, _, blocks = sibling._read_validated(store)
-                    cache[current.run_id] = (current, blocks)
+                    current, _, sibling_blocks = sibling._read_validated(store)
+                    cache[current.run_id] = (current, sibling_blocks)
 
-        def progress(_block: SamplingBlockEvidence) -> None:
-            current, _, blocks = state_file._read_validated(store)
+        def progress(current: SampledRunState, blocks: tuple[SamplingBlockEvidence, ...]) -> None:
             cache[current.run_id] = (current, blocks)
             on_progress(
                 tuple(value[0] for value in cache.values()),
@@ -164,22 +166,21 @@ async def collect_family_block(
     else:
         progress = None
 
-    result = await collect_sampling_block(
-        evidence=evidence,
-        original=original,
-        candidate=original,
-        removed_context_ids=candidate.removed_context_ids,
-        plan=plan,
-        state_file=state_file,
-        store=store,
-        clock=clock,
-        mutation=candidate.mutation,
-        family_authority=authority,
-        on_progress=progress,
-    )
-    if result.complete:
-        with state_file.acquire_lock(store, recover_store=False):
-            run = state_file.load(store)
-            if not run.blocks[-1].archived:
-                state_file.archive_block(store)
+    with state_file.acquire_lock(store, recover_store=False):
+        result = await _collect_sampling_block_owned(
+            evidence=evidence,
+            original=original,
+            candidate=original,
+            removed_context_ids=candidate.removed_context_ids,
+            plan=plan,
+            state_file=state_file,
+            store=store,
+            clock=clock,
+            mutation=candidate.mutation,
+            family_authority=authority,
+            on_resolved=progress,
+        )
+        if result.complete:
+            # A progress callback may already have archived the completed block.
+            state_file.archive_block(store, allow_archived=True)
     return result

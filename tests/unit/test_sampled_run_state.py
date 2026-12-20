@@ -401,7 +401,8 @@ def test_private_state_roundtrip_hydrates_sqlite_and_preserves_pending_charge(
     assert file.path.parent.stat().st_mode & 0o777 == 0o700
     reservation = _reservation(plan)
     with file.acquire_lock(store):
-        file.reserve_dispatch(store, reservation)
+        with patch.object(store, "_connection", side_effect=AssertionError("writable connection")):
+            file.reserve_dispatch(store, reservation)
         pending = file.usage(store, now=_TIME + timedelta(seconds=2))
         assert pending.actual_provider_calls == pending.possible_provider_calls == 0
         assert pending.pending_provider_calls == pending.charged_provider_calls == 2
@@ -1077,7 +1078,9 @@ def test_calibration_continuation_appends_exact_prefix_and_refuses_replacement(
         assert state.calibration_observation_ids == ids
         assert file.usage(store, now=_TIME).charged_provider_calls == 2
         before = file.path.read_bytes()
-        assert file.record_calibration(store, ids) == state
+        with patch.object(file, "_write") as write:
+            assert file.record_calibration(store, ids) == state
+            write.assert_not_called()
         for replacement in ((), (first.observation_id,), ids[::-1], (second.observation_id,)):
             with pytest.raises(RunStateError, match="recorded prefix"):
                 file.record_calibration(store, replacement)

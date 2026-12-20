@@ -9,10 +9,18 @@ from pathlib import Path
 
 import pytest
 
+from ithrl.families.authority import resolve_family_runs
 from ithrl.families.collection import candidate_materialization, collect_family_block
-from ithrl.families.results import validate_family_observations, write_family_snapshot
+from ithrl.families.results import (
+    validate_family_extension,
+    validate_family_observations,
+    validate_initialized_runs,
+    write_family_snapshot,
+)
+from ithrl.interactions.contracts import InteractionError
 from ithrl.interactions.engine import _Campaign
-from ithrl.observations import SamplingBlockEvidence
+from ithrl.interactions.storage import initial_child_state
+from ithrl.observations import ObservationStore, SamplingBlockEvidence
 from ithrl.run_state import SampledRunState, SampledRunStateFile
 from ithrl.sampling import SamplingCollectionResult
 from native_support.interaction import campaign, run
@@ -47,7 +55,7 @@ def test_parent_owned_collection_archives_and_reuses_evidence(
         child = owner.state.members[0]
         plan = owner.calibration_plan(child)
         file = owner.child(child)
-        published: list[bool] = []
+        published: list[int] = []
         archives = 0
 
         def publish(
@@ -55,7 +63,12 @@ def test_parent_owned_collection_archives_and_reuses_evidence(
         ) -> None:
             nonlocal archives
             assert tuple(run.run_id for run in runs) == (child.run_id,)
-            published.append(bool(blocks) and blocks[-1].complete)
+            assert runs[0].pending is None
+            assert tuple(block.observation_ids for block in blocks) == tuple(
+                tuple(item.observation_id for item in progress.observations)
+                for progress in runs[0].blocks
+            )
+            published.append(sum(len(block.attempts) for block in blocks))
             if blocks and blocks[-1].complete and not runs[0].blocks[-1].archived:
                 # The callback runs under the collector's existing child/store lock.
                 file.archive_block(fixture.store)
@@ -93,10 +106,7 @@ def test_parent_owned_collection_archives_and_reuses_evidence(
         with file.acquire_lock(fixture.store, recover_store=False):
             assert file.load(fixture.store).blocks[0].archived
         assert archives == int(archive_in_callback)
-        if archive_in_callback:
-            assert published[-1] is True
-        else:
-            assert published == []
+        assert published == (list(range(7)) if archive_in_callback else [])
         before_replay = published.copy()
         assert collect().evidence == result.evidence
         assert published == before_replay
@@ -186,9 +196,19 @@ def test_source_backed_materialization_requires_runner_owned_pure_identity(tmp_p
 def test_family_snapshot_cannot_omit_persisted_child_references(tmp_path: Path) -> None:
     fixture, profile, parent = campaign(tmp_path)
     result = run(fixture, parent)
+    with pytest.raises(ValueError, match="loses child progress"):
+        validate_family_extension(result.runs, result.blocks, result.runs[1:], result.blocks)
     data = json.loads(result.runs[0].model_dump_json())
     data["blocks"][0]["observations"] = []
     missing_references = SampledRunState.model_validate_json(json.dumps(data))
+    with pytest.raises(InteractionError, match="interaction-child-evidence-invalid"):
+        resolve_family_runs(
+            ((result.state.members[0], result.runs[0]),),
+            store=ObservationStore(tmp_path / "missing.sqlite"),
+            error=InteractionError,
+            runner_seconds=profile.configuration.limits.attempt_timeout_seconds,
+            prefix="interaction",
+        )
     with pytest.raises(ValueError, match="persisted references"):
         validate_family_observations(
             (missing_references, *result.runs[1:]),
@@ -207,3 +227,37 @@ def test_family_snapshot_cannot_omit_persisted_child_references(tmp_path: Path) 
             policy_digest=profile.execution_plan.safety_policy.digest,
             runner_seconds=profile.configuration.limits.attempt_timeout_seconds,
         )
+
+
+def test_comparison_run_cannot_supply_a_family_child(tmp_path: Path) -> None:
+    fixture, _, parent = campaign(tmp_path)
+    with fixture.state.acquire_lock(fixture.store):
+        unrelated = fixture.state.load(fixture.store)
+    with pytest.raises(ValueError, match="lacks a child procedure"):
+        validate_initialized_runs((), (unrelated,))
+    with parent.acquire_lock():
+        state = parent.load(fixture.store)
+        file = parent.child_file(state, state.members[0])
+        with pytest.raises(InteractionError, match="child-intent-mismatch"):
+            parent.validate_collection_child(file, unrelated, fixture.store, initialized=False)
+        with pytest.raises(InteractionError, match="child-intent-mismatch"):
+            parent.initialize_collection_child(state, file, unrelated, fixture.store)
+        assert not file.path.exists()
+
+
+def test_interrupted_initialization_can_only_adopt_the_exact_empty_child(tmp_path: Path) -> None:
+    fixture, _, parent = campaign(tmp_path)
+    with parent.acquire_lock():
+        owner = _Campaign(
+            fixture.evidence, fixture.prepared, parent, fixture.store, lambda: datetime.now(UTC)
+        )
+        initial = owner.state
+        child = initial.members[0]
+        expected = initial_child_state(initial, child, cost=owner.cost)
+        validate_initialized_runs((), (expected,))
+        plan = owner.calibration_plan(child)
+        file = owner.child(child)
+        with file.acquire_lock(fixture.store):
+            file.admit_block(fixture.store, plan)
+        with pytest.raises(InteractionError, match="uninitialized-child-progress"):
+            parent.initialize_collection_child(initial, file, expected, fixture.store)

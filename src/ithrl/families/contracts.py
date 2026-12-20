@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from ithrl.context import content_digest
 from ithrl.execution.contracts import MAX_WALL_TIME_SECONDS
+from ithrl.execution.implementation import implementation_digest
 
 type Digest = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 type NodeId = Annotated[str, Field(min_length=1, max_length=256)]
@@ -33,47 +32,17 @@ class FamilyLimits(Contract):
     inter_attempt_delay_seconds: Annotated[int, Field(ge=0, le=MAX_WALL_TIME_SECONDS)] = 0
 
 
+class FamilyState(Contract):
+    """Only a durably initialized child may receive a dispatch."""
+
+    initialized_children: Annotated[tuple[str, ...], Field(max_length=9)] = ()
+
+    def validate_initialization(self, slots: tuple[str, ...], *, require_all: bool) -> None:
+        if self.initialized_children != slots[: len(self.initialized_children)]:
+            raise ValueError("initialized children require canonical monotone order")
+        if require_all and self.initialized_children != slots:
+            raise ValueError("phase requires every child initialization committed")
+
+
 def family_implementation_digest(workflow: Path) -> str:
-    """Bind active runs to their workflow and shared collection and reconstruction code."""
-    root = Path(__file__).parent.parent
-    paths = (
-        *workflow.glob("*.py"),
-        *(root / "families").glob("*.py"),
-        *(root / "runner/copilot/protocol").glob("*.py"),
-        *(
-            root / name
-            for name in (
-                "sampling.py",
-                "measurement.py",
-                "behavior.py",
-                "observations.py",
-                "run_state.py",
-                "statistics.py",
-                "experiment.py",
-                "context.py",
-                "mutation.py",
-                "text_sections.py",
-                "case/evidence.py",
-                "case/filesystem.py",
-                "extraction.py",
-                "adapters/registry.py",
-                "adapters/codex/context.py",
-                "adapters/copilot/context.py",
-                "native_materialization.py",
-                "runner/contracts.py",
-                "runner/fake.py",
-                "runner/model_identity.py",
-                "runner/codex/runner.py",
-                "runner/codex/materialize.py",
-                "runner/copilot/runner.py",
-                "runner/copilot/materialize.py",
-                "runner/copilot/worker.py",
-            )
-        ),
-    )
-    return content_digest(
-        {
-            str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
-            for path in sorted(paths)
-        }
-    )
+    return implementation_digest(workflow, Path(__file__).parent)

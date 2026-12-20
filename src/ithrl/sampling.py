@@ -36,6 +36,7 @@ from ithrl.observations import (
 )
 from ithrl.run_state import (
     FamilyCollectionAuthority,
+    ResolvedProgress,
     SampledRunState,
     SampledRunStateFile,
     SampledRunUsage,
@@ -193,6 +194,7 @@ async def _collect_sampling_block_owned(
     verify_independence: Callable[[Observation], str | None] | None = None,
     mutation: TextMutation | None = None,
     on_progress: Callable[[SamplingBlockEvidence], None] | None = None,
+    on_resolved: ResolvedProgress | None = None,
     family_authority: FamilyCollectionAuthority | None = None,
 ) -> SamplingCollectionResult:
     """Collect while the caller owns run/store locks across the composed search."""
@@ -244,7 +246,7 @@ async def _collect_sampling_block_owned(
     inputs = {"baseline": (original, originals), "candidate": (candidate, selected)}
     _validate_inputs(evidence, plan, inputs)
     cost = sampling_attempt_cost(original.runner.capability_profile, original.resource_limits)
-    state = state_file.load(store)
+    state, _, prior_blocks = state_file._read_validated(store)
     if family and state.family_collection != plan.procedure:
         raise ValueError("family block differs from its bound child procedure")
     if (
@@ -257,28 +259,17 @@ async def _collect_sampling_block_owned(
         pending_plan = state.blocks[-1].plan
         if pending_plan.digest != plan.digest:
             raise ValueError("continuation requires the exact frozen block")
-        pending = state.pending
-        prepared = inputs[pending.arm][0]
-        digest = (
-            plan.original_candidate_digest if pending.arm == "baseline" else plan.candidate_digest
-        )
-        observation = store.get_attempt(
-            prepared.identity,
-            candidate_digest=digest,
-            role=ObservationRole(plan.role),
-            arm=ObservationArm(pending.arm),
-            attempt=pending.attempt,
-        )
+        observation = state_file.pending_observation(state, store)
         if observation is None:
             return _result(state_file, store, plan, clock(), "unresolved-dispatch")
         state = state_file.reconcile(
             store, independence_evidence_digest=_independence(observation, verify_independence)
         )
+        prior_blocks = state_file.evidence(store)
 
     active = bool(state.blocks and not state.blocks[-1].archived)
     if active and state.blocks[-1].plan.digest != plan.digest:
         raise ValueError("continuation requires the exact frozen block")
-    prior_blocks = state_file.evidence(store)
     block = prior_blocks[-1] if active else SamplingBlockEvidence(plan=plan, attempts=())
     if not active and any(progress.plan.block_id == plan.block_id for progress in state.blocks):
         raise ValueError("archived sampling blocks cannot be collected again")
@@ -294,6 +285,8 @@ async def _collect_sampling_block_owned(
     ):
         return _result(state_file, store, plan, clock(), "unfinished-prior-block", block)
 
+    if on_resolved is not None:
+        on_resolved(state, prior_blocks)
     if on_progress is not None:
         on_progress(block)
     while True:
@@ -301,6 +294,8 @@ async def _collect_sampling_block_owned(
         if now.tzinfo is None or now.utcoffset() is None:
             raise ValueError("sampling clock must include a UTC offset")
         snapshot = state_file.snapshot(store, now=now)
+        if active:
+            block = snapshot.blocks[-1]
         usage = snapshot.usage
         reason = block.eligibility_refusal
         if family and block.complete and reason is None:
@@ -314,14 +309,8 @@ async def _collect_sampling_block_owned(
             # Recorded completion survives a delayed restart. Its observation
             # timestamps establish freshness; no further dispatch is admitted.
             return SamplingCollectionResult(block, usage, reason)
-        if reason is None and not plan.frozen_at <= now < plan.expires_at:
-            reason = "freshness-expired"
-        if reason is None and block.attempts and now < block.attempts[-1].observation.recorded_at:
-            reason = "clock-precedes-progress"
-        if reason is None and usage.wall_time_seconds > state.allowance.max_wall_time_seconds:
-            reason = "wall-time-exhausted"
-        if reason is None and state.allowance.max_tokens is not None:
-            reason = "token-estimate-unavailable"
+        if reason is None:
+            reason = sampling_time_refusal(state, block, usage, now)
         if reason is not None:
             return SamplingCollectionResult(block, usage, reason)
         if block.complete:
@@ -330,12 +319,7 @@ async def _collect_sampling_block_owned(
         position = block.next_schedule_position
         if position is None:
             return SamplingCollectionResult(block, usage, "attempt-limit")
-        unfinished = {
-            arm
-            for arm in ("baseline", "candidate")
-            if block.counts_for(arm).valid < plan.targets_for(arm).required_valid
-        }
-        remaining = sum(arm in unfinished for arm in plan.schedule[position:])
+        remaining = block.remaining_attempts
         parent_delay = 0.0
         if family_authority is not None:
             admission = family_authority.admit(
@@ -354,7 +338,7 @@ async def _collect_sampling_block_owned(
             if not isfinite(parent_delay) or parent_delay < 0:
                 raise ValueError("family pacing delay must be finite nonnegative seconds")
             initial_pause = max(initial_pause, parent_delay)
-        reason = _budget_reason(
+        reason = sampling_block_budget_refusal(
             state, plan, usage, remaining, cost, active, initial_pause_seconds=initial_pause
         )
         if reason is not None:
@@ -366,6 +350,7 @@ async def _collect_sampling_block_owned(
             candidate_digest=partition.digest,
             role=ObservationRole(plan.role),
             arm=ObservationArm(arm),
+            read_only=True,
         )
         if any(
             not item.allows_fresh_attempt(plan.procedure.eligibility_policy) for item in previous
@@ -406,7 +391,7 @@ async def _collect_sampling_block_owned(
             if admission.refusal is not None:
                 return SamplingCollectionResult(block, refreshed, admission.refusal)
         remaining_pause = max(0.0, (pacing_ready_at - reserved_at).total_seconds())
-        reason = _budget_reason(
+        reason = sampling_block_budget_refusal(
             state,
             plan,
             refreshed,
@@ -467,11 +452,11 @@ async def _collect_sampling_block_owned(
             if observation is None:
                 return _result(state_file, store, plan, clock(), "unresolved-dispatch")
         state = state_file.reconcile(
-            store, independence_evidence_digest=_independence(observation, verify_independence)
+            store,
+            independence_evidence_digest=_independence(observation, verify_independence),
+            on_progress=on_progress,
+            on_resolved=on_resolved,
         )
-        block = state_file.evidence(store)[-1]
-        if on_progress is not None:
-            on_progress(block)
         if interrupted:
             return _result(state_file, store, plan, clock(), "user-interrupt")
 
@@ -548,7 +533,29 @@ def _attempt(
     )
 
 
-def _budget_reason(
+def sampling_time_refusal(
+    state: SampledRunState,
+    block: SamplingBlockEvidence,
+    usage: SampledRunUsage,
+    now: datetime,
+) -> str | None:
+    plan = block.plan
+    # Eligibility already checks every recorded timestamp. A completed search
+    # needs classification only, even when reconciliation follows expiry.
+    if now < plan.frozen_at or (
+        now >= plan.expires_at and not (plan.role == "search" and block.complete)
+    ):
+        return "freshness-expired"
+    if block.attempts and now < block.attempts[-1].observation.recorded_at:
+        return "clock-precedes-progress"
+    if usage.wall_time_seconds > state.allowance.max_wall_time_seconds:
+        return "wall-time-exhausted"
+    if state.allowance.max_tokens is not None:
+        return "token-estimate-unavailable"
+    return None
+
+
+def sampling_block_budget_refusal(
     state: SampledRunState,
     plan: SamplingBlockPlan,
     usage: SampledRunUsage,

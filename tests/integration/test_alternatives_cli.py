@@ -30,19 +30,16 @@ from ithrl.cli.compare import prepare_comparison_profile
 from ithrl.cli.comparison_session import load_comparison_profile, save_comparison_profile
 from ithrl.comparison.contracts import ComparisonConfiguration
 from ithrl.context import content_digest
-from ithrl.execution import ResourceLimits, SafetyPolicy, resolve_execution_plan
 from ithrl.experiment import (
-    NativeRunnerConfig,
-    SampledCalibrationPhase,
     SampledExperimentDefinition,
     parse_experiment_toml,
 )
 from ithrl.observations import ObservationIdentity, ObservationStore
-from ithrl.preparation import NativePreparationReceipt
 from ithrl.runner import PreparedAttempt, RunnerRegistry
 from ithrl.synthetic import extract_inference
 from ithrl.workflow import PreparedExperiment
-from native_support import codex, copilot
+from native_support.preparation import ReceiptInputs
+from native_support.preparation import native_receipt as native_receipt
 from storage_support import leave_hot_journal as _hot_journal
 
 type Inputs = tuple[CaseWorkspace, Path]
@@ -646,79 +643,18 @@ def test_stopped_resume_returns_identical_evidence_without_preflight(
     preflight.assert_not_called()
 
 
-@pytest.fixture(params=["codex", "copilot"])
-def native_receipt(
-    tmp_path: Path, request: pytest.FixtureRequest
-) -> tuple[CaseWorkspace, Path, Path]:
-    root = tmp_path / "recorded"
-    root.mkdir(mode=0o700)
-    if request.param == "codex":
-        workspace, evidence = codex._case(root, context_sensitive=True)
-        capability = copilot._capability("final-response").model_copy(
-            update={
-                "runner_type": "codex",
-                "harness": "codex",
-                "source_schema": "codex-rollout-jsonl",
-                "reconstruction_method": "codex-app-server-inject-checkpoint-v1",
-                "provider_calls_per_attempt": 4,
-            }
-        )
-    else:
-        _, workspace, evidence = copilot._case(root, "final-response", context_sensitive=True)
-        capability = copilot._capability("final-response")
-    original = root / "original"
-    original.mkdir(mode=0o700)
-    default = parse_experiment_toml(evidence.default_experiment)
-    experiment = SampledExperimentDefinition(
-        target=default.target,
-        oracle=default.oracle,
-        runner=NativeRunnerConfig(
-            type="codex" if request.param == "codex" else "copilot",
-            required_capability_digest=capability.digest,
-        ),
-        calibration=SampledCalibrationPhase(required_valid=1, minimum_matches=1, max_attempts=1),
-    )
-    report = resolve_execution_plan(
-        capability,
-        experiment,
-        evidence=evidence,
-        runner_fingerprint="recorded-native-facts",
-        safety_policy=SafetyPolicy(
-            provider_transport="allowed",
-            allowed_provider=capability.provider,
-            allowed_endpoint=capability.endpoint,
-        ),
-        resource_limits=ResourceLimits(
-            max_provider_calls=capability.provider_calls_per_attempt,
-            max_wall_time_seconds=120,
-            max_disposable_state_bytes=1024 * 1024,
-        ),
-    )
-    assert report.ready
-    assert report.plan is not None
-    receipt = root / "receipt.json"
-    atomic_write(
-        receipt,
-        NativePreparationReceipt.create(report.plan, experiment, original).model_dump_json(),
-    )
-    exact = root / "experiment.toml"
-    atomic_write(exact, experiment.to_toml())
-    return workspace, receipt, exact
-
-
-def receipt_arguments(native_receipt: tuple[CaseWorkspace, Path, Path], output: Path) -> list[str]:
-    workspace, receipt, exact = native_receipt
-    values = arguments(workspace, receipt, output)
+def receipt_arguments(native_receipt: ReceiptInputs, output: Path) -> list[str]:
+    values = arguments(native_receipt.workspace, native_receipt.receipt, output)
     values[values.index("--profile")] = "--preflight"
     values[values.index("--max-provider-calls") + 1] = "2000"
     values[values.index("--max-wall-time") + 1] = "50000"
     values[values.index("--freshness") + 1] = "86400"
-    return [*values, "--experiment", str(exact)]
+    return [*values, "--experiment", str(native_receipt.experiment)]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
 def test_recorded_native_receipt_and_exact_experiment_prepare_without_detection(
-    native_receipt: tuple[CaseWorkspace, Path, Path],
+    native_receipt: ReceiptInputs,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -737,14 +673,14 @@ def test_recorded_native_receipt_and_exact_experiment_prepare_without_detection(
     executing = runner.invoke(app, ["alternatives", "discover", str(output), "--format", "json"])
     assert executing.exit_code == 2
     assert "alternatives-execution-acknowledgment-required" in executing.output
-    assert not (native_receipt[0].root / ".runs").exists()
+    assert not (native_receipt.workspace.root / ".runs").exists()
     detect.assert_not_called()
 
 
 def test_receipt_duplicate_keys_are_rejected_before_typed_parsing(
-    native_receipt: tuple[CaseWorkspace, Path, Path], tmp_path: Path
+    native_receipt: ReceiptInputs, tmp_path: Path
 ) -> None:
-    _, receipt, _ = native_receipt
+    receipt = native_receipt.receipt
     receipt.write_text(
         receipt.read_text().replace(
             '"schema_version":1', '"schema_version":2,"schema_version":1', 1
@@ -758,9 +694,9 @@ def test_receipt_duplicate_keys_are_rejected_before_typed_parsing(
 
 
 def test_receipt_requires_its_original_oracle_definition(
-    native_receipt: tuple[CaseWorkspace, Path, Path], tmp_path: Path
+    native_receipt: ReceiptInputs, tmp_path: Path
 ) -> None:
-    _, _, exact = native_receipt
+    exact = native_receipt.experiment
     original = parse_experiment_toml(exact.read_text())
     experiment = SampledExperimentDefinition.model_validate(
         {
@@ -781,7 +717,7 @@ def test_receipt_requires_its_original_oracle_definition(
 
 
 def test_native_budget_refusal_occurs_during_offline_preparation(
-    native_receipt: tuple[CaseWorkspace, Path, Path],
+    native_receipt: ReceiptInputs,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -857,7 +793,7 @@ def test_runtime_exception_keeps_durable_accounting_or_reports_unknown(
 @pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
 @pytest.mark.parametrize("drift", ["none", "experiment", "plan"])
 def test_native_runtime_preserves_saved_calibration_without_probes(
-    native_receipt: tuple[CaseWorkspace, Path, Path],
+    native_receipt: ReceiptInputs,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     drift: str,
@@ -1477,14 +1413,14 @@ def test_invalid_confirmation_refuses_before_recovery_preflight_or_terminal_snap
 
 @pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
 def test_native_hot_store_recovery_requires_acknowledgment_before_writes(
-    native_receipt: tuple[CaseWorkspace, Path, Path],
+    native_receipt: ReceiptInputs,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from ithrl.alternatives.engine import create_alternatives_run
     from ithrl.cli import alternatives
 
-    workspace, _, _ = native_receipt
+    workspace = native_receipt.workspace
     output = tmp_path / "plan"
     runner = CliRunner()
     result = runner.invoke(app, receipt_arguments(native_receipt, output))
@@ -1658,58 +1594,45 @@ def test_operator_discovery_missing_exact_numerics_has_install_guidance(
     assert not (workspace.root / ".runs").exists()
 
 
-@pytest.mark.parametrize("command", ["confirm", "resume", "inspect"])
-@pytest.mark.parametrize("numerics_available", [True, False])
 @pytest.mark.skipif(sys.platform != "linux", reason="atomic no-replace publication requires Linux")
 def test_operator_completed_family_uses_saved_evidence_and_requires_exact_numerics(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    command: str,
-    numerics_available: bool,
 ) -> None:
-    from ithrl.alternatives.contracts import alternatives_implementation_digest
-    from ithrl.alternatives.results import AlternativesEvidence, write_alternatives_result
     from ithrl.cli import alternatives
-    from unit.test_alternatives_results import _snapshot
+    from native_support.alternatives import campaign, run
+    from native_support.smoke import protected_tree
 
-    # Reuse the validated frozen-block fixture. One observation per final arm is
-    # complete but insufficient for its preservation certificate; no runner runs.
-    saved = _snapshot(tmp_path, members=1, samples=1)
-    # Its unit-test implementation marker is deliberately synthetic. This fresh
-    # canonical CLI artifact records the current implementation's actual digest.
-    saved = AlternativesEvidence.model_validate(
-        {
-            **saved.model_dump(),
-            "state": {
-                **saved.state.model_dump(),
-                "implementation_digest": alternatives_implementation_digest(),
-            },
-        }
-    )
+    # Persist the full child inventory with a synthetic runner. A single sample
+    # per final arm is insufficient for a preservation certificate.
+    fixture, profile, state_file = campaign(tmp_path)
+    assert run(fixture, state_file).state.phase == "review"
+    saved = run(fixture, state_file, "confirm")
     assert saved.state.phase == "complete"
     assert saved.member_preservation(1).confirmed is False
-    state_file = AlternativesStateFile.create(saved.state)
-    path = saved.state.profile.case_path / "results" / (saved.state.run_id + ".json")
-    write_alternatives_result(path, saved)
-    before = path.read_bytes()
+    path = profile.case_path / "results" / (saved.state.run_id + ".json")
+    before = protected_tree(tmp_path)
     runtime = Mock(side_effect=AssertionError("completed evidence must not prepare a runtime"))
     monkeypatch.setattr(alternatives, "_prepare_runtime", runtime)
-    if not numerics_available:
-        monkeypatch.setitem(sys.modules, "scipy.special", None)
-    values = (
-        ["inspect", "alternatives", str(path)]
-        if command == "inspect"
-        else ["alternatives", command, str(state_file.path.parent)]
-    )
-    result = CliRunner().invoke(app, [*values, "--format", "json"])
-    report = json.loads(result.output)
-    if numerics_available:
-        assert result.exit_code == (0 if command == "inspect" else 4), result.output
+    for values, expected_exit in (
+        (["alternatives", "confirm", str(state_file.path.parent)], 4),
+        (["alternatives", "resume", str(state_file.path.parent)], 4),
+        (["inspect", "alternatives", str(path)], 0),
+    ):
+        args = [*values, "--format", "json"]
+        result = CliRunner().invoke(app, args)
+        assert result.exit_code == expected_exit, result.output
+        report = json.loads(result.output)
         assert report["phase"] == "complete"
         assert report["members"][0]["confirmed"] is False
-    else:
-        assert result.exit_code == 2, result.output
-        assert report["error_code"] == "alternatives-extra-required"
-        assert "ithrl[alternatives]" in report["message"]
-    assert path.read_bytes() == before
-    runtime.assert_not_called()
+        assert protected_tree(tmp_path) == before
+
+        with monkeypatch.context() as missing:
+            missing.setitem(sys.modules, "scipy.special", None)
+            refused = CliRunner().invoke(app, args)
+        assert refused.exit_code == 2, refused.output
+        error = json.loads(refused.output)
+        assert error["error_code"] == "alternatives-extra-required"
+        assert "ithrl[alternatives]" in error["message"]
+        assert protected_tree(tmp_path) == before
+        runtime.assert_not_called()

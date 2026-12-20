@@ -17,6 +17,7 @@ import typer
 from typer._click import termui
 
 import ithrl.cli.sampled as sampled
+from ithrl.calibration import SampledCalibrationResult
 from ithrl.case import CaseEvidence, CaseWorkspace
 from ithrl.cli.output import ExitCode, OutputFormat, SampledOutput, render_sampled
 from ithrl.execution import CapabilityProfile, ResourceLimits, SafetyPolicy
@@ -27,6 +28,7 @@ from ithrl.experiment import (
     SampledExperimentDefinition,
 )
 from ithrl.observations import ObservationOutcome
+from ithrl.results import CalibrationOutcome, CalibrationStopReason
 from ithrl.synthetic import extract_inference
 from ithrl.workflow import PreparedExperiment
 
@@ -352,16 +354,16 @@ def test_outcomes_have_truthful_accounting_and_only_safe_continuations(
     prepared_case: _PreparedCase,
     services: tuple[Mock, Mock, Mock],
     capsys: pytest.CaptureFixture[str],
-    outcome: str,
-    stop_reason: str,
+    outcome: CalibrationOutcome,
+    stop_reason: CalibrationStopReason,
     retry_safe: bool,
     remaining: bool,
     expected_exit: ExitCode | None,
     continuation: bool,
 ) -> None:
     observations = (
-        SimpleNamespace(valid=True, allows_fresh_attempt=Mock(return_value=True)),
-        SimpleNamespace(
+        Mock(valid=True, allows_fresh_attempt=Mock(return_value=True)),
+        Mock(
             valid=False,
             allows_fresh_attempt=Mock(return_value=retry_safe),
             outcome=ObservationOutcome.RUNNER_ERROR,
@@ -370,7 +372,7 @@ def test_outcomes_have_truthful_accounting_and_only_safe_continuations(
             attempt_evidence=SimpleNamespace(reason_code="child-timeout"),
         ),
     )
-    result = SimpleNamespace(observations=observations)
+    result = SampledCalibrationResult(outcome, stop_reason, observations)
     summary = SimpleNamespace(
         provider_calls_started=2,
         provider_calls_may_have_started=2,
@@ -600,7 +602,7 @@ def test_ambiguous_or_overbound_summary_cannot_be_rendered_as_known_calls(
     possible: int,
 ) -> None:
     services[1].side_effect = None
-    services[1].return_value = SimpleNamespace(observations=())
+    services[1].return_value = SampledCalibrationResult("incomplete", "unsafe-retry", ())
     services[2].side_effect = None
     services[2].return_value = SimpleNamespace(
         root=prepared_case.workspace.root / "results/fixture",

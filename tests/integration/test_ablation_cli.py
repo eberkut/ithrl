@@ -304,7 +304,7 @@ def test_command_line_errors_keep_the_json_contract(command: list[str]) -> None:
 
 @linux_publication
 def test_saved_reduction_selection_retains_historical_disposition(
-    inputs: Inputs, tmp_path: Path
+    inputs: Inputs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runner = CliRunner()
     reduced = runner.invoke(
@@ -335,6 +335,24 @@ def test_saved_reduction_selection_retains_historical_disposition(
     report = json.loads(prepared.output)
     assert report["candidate_preservation"] == "unconfirmed-current-family"
     assert report["prior_confirmation_sample_credit"] == 0
+
+    from ithrl.cli import ablation as ablation_cli
+
+    bind = ablation_cli.bind_ablation_profile
+
+    def change_snapshot(*args: Any, **kwargs: Any) -> Any:
+        bound = bind(*args, **kwargs)
+        summary = snapshots[0] / "summary.json"
+        summary.write_text(summary.read_text() + "\n")
+        return bound
+
+    monkeypatch.setattr(ablation_cli, "bind_ablation_profile", change_snapshot)
+    retry = tmp_path / "retry"
+    values[values.index(str(tmp_path / "plan"))] = str(retry)
+    refused = runner.invoke(app, values)
+    assert refused.exit_code == 2, refused.output
+    assert json.loads(refused.output)["error_code"] == "ablation-input-changed"
+    assert not retry.exists()
 
 
 @linux_publication
@@ -510,6 +528,14 @@ def test_calibration_review_confirmation_and_offline_non_replay(
     )
     assert overridden.exit_code == 2, overridden.output
     assert json.loads(overridden.output)["error_code"] == "ablation-canonical-run-required"
+    copied_run = copied_case.root / ".runs" / run.name
+    copied_run.mkdir(parents=True, mode=0o700)
+    (copied_case.root / "results").mkdir(mode=0o700)
+    atomic_write(copied_case.root / "results" / snapshot.name, snapshot.read_text())
+    for directory in (copied_case.root, copied_run):
+        refused = runner.invoke(app, ["inspect", "ablate", str(directory), "--format", "json"])
+        assert refused.exit_code == 2, refused.output
+        assert json.loads(refused.output)["error_code"] == "ablation-canonical-run-required"
     request_path = inputs.workspace.root / "request.json"
     original_request = request_path.read_bytes()
     changed = json.loads(original_request)
@@ -526,13 +552,18 @@ def test_active_resume_recovers_bound_hot_journal_and_committed_pending_observat
     inputs: Inputs, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import ithrl.sampling as sampling
-    from ithrl.observations import ObservationStore, ObservationStoreRecoveryRequiredError
+    from ithrl.observations import (
+        ObservationStore,
+        ObservationStoreError,
+        ObservationStoreRecoveryRequiredError,
+    )
     from storage_support import leave_hot_journal
 
     runner = CliRunner()
     plan, store_path = tmp_path / "plan", tmp_path / "observations.sqlite"
     result = runner.invoke(app, arguments(inputs, plan))
     assert result.exit_code == 0, result.output
+    ObservationStore(store_path).initialize()
     observe = sampling.observe_once
 
     async def lose_process(**kwargs: Any) -> Any:
@@ -561,6 +592,15 @@ def test_active_resume_recovers_bound_hot_journal_and_committed_pending_observat
     leave_hot_journal(store_path)
     with pytest.raises(ObservationStoreRecoveryRequiredError):
         store.validate_existing()
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            ObservationStore, "recover_existing", Mock(side_effect=ObservationStoreError("failed"))
+        )
+        failed = runner.invoke(app, ["ablate", "resume", str(run), "--format", "json"])
+        assert failed.exit_code == 2, failed.output
+        assert json.loads(failed.output)["error_code"] == "ablation-store-recovery-unsupported"
+        with pytest.raises(ObservationStoreRecoveryRequiredError):
+            store.validate_existing()
     resumed = runner.invoke(app, ["ablate", "resume", str(run), "--format", "json"])
     assert resumed.exit_code == 0, resumed.output
     report = json.loads(resumed.output)

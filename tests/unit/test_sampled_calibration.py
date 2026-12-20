@@ -673,8 +673,9 @@ def test_concurrent_calibration_cannot_start_an_extra_attempt(
     assert len(result.observations) == 1
 
 
+@pytest.mark.parametrize("interrupt", [False, True])
 def test_unrecorded_attempt_blocks_automatic_resume(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interrupt: bool
 ) -> None:
     case, prepared, runner = _prepared(
         tmp_path,
@@ -689,7 +690,11 @@ def test_unrecorded_attempt_blocks_automatic_resume(
         raise OSError("simulated observation write failure")
 
     monkeypatch.setattr(store, "record_attempt", fail_append)
-    with pytest.raises(CalibrationInFlightError, match="without a saved observation"):
+    if interrupt:
+        from storage_support import interrupt_calibration
+
+        interrupt_calibration(monkeypatch, "marker", 1)
+    with pytest.raises(KeyboardInterrupt if interrupt else CalibrationInFlightError):
         run_sampled_calibration(evidence=case, prepared=prepared, store=store)
     assert runner.calls == 1
     assert calibration_module._inflight_path(store).is_file()
