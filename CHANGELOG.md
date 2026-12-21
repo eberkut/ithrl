@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## v0.6.1 (2026-12-21)
+
+### Bug Fixes
+
+- Preserve experimental integrity across sampling, recovery and reporting ([#124](https://github.com/eberkut/ithrl/pull/124), [`a88c14e`](https://github.com/eberkut/ithrl/commit/a88c14e0c8f9a823ef189adc000e2833798213bd))
+- Strengthen native execution, evidence integrity and grading ([#125](https://github.com/eberkut/ithrl/pull/125), [`638170a`](https://github.com/eberkut/ithrl/commit/638170a8175f46495ad9af7a22244f0f0719454b))
+
 ## v0.6.0 (2026-12-19)
 
 ### Bug Fixes
