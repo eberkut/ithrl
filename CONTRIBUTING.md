@@ -41,7 +41,59 @@ The [bundled example](README.md#try-it) also works from a checkout; prefix `ithr
 
 ## Checks
 
-Run the same entry points used by CI:
+### Focused feedback
+
+Start with the exact test IDs for the changed behavior and its refusal paths. For example, after
+the locked sync, check store validation and rerun failures within that module.
+
+```bash
+uv run --locked pytest --no-cov -q tests/unit/test_observations_validation.py
+uv run --locked pytest --no-cov -q --lf tests/unit/test_observations_validation.py
+```
+
+With no cached failures, `--lf` runs the selection. Prefer explicit IDs when sharing a checkout.
+For wider feedback in a trusted checkout, run the short module list.
+
+```bash
+uv run --locked pytest --no-cov -q @tests/quick.txt
+```
+
+Pytest reads this file as command arguments before collection. Review new entries against a
+one-minute warm local budget and update paths on rename. New cases in listed modules join
+automatically. The list omits expensive workflows. Run the owning checks below even when the list
+passes. CI always uses its own discovery and the applicable merge gates.
+
+| Change | Start with | Also check |
+| --- | --- | --- |
+| Validation or inference | Affected unit cases and refusals | Quick list for shared rules |
+| Storage or recovery | Store validation and affected recovery case | Owning engine and restart workflow |
+| Sampling or decisions | Budget and inference tests | Sampling collection and affected campaigns |
+| CLI | Command and refusal cases | Associated workflow tests |
+| Runtime or isolation | Process and harness capability tests | Mock-native workflows and applicable patch grading |
+| Test infrastructure | Controller and native gate tests | Serial and parallel equivalence |
+| Packaging | Archive or installed distribution cases | All three installed-package jobs |
+| Documentation | [Documentation checks](#documentation) | Publication boundaries |
+| Workflow | Release workflow tests and offline arbitre | Applicable jobs and required summaries |
+
+For example, start with the process-loss case, then check interaction recovery through the CLI
+and engine.
+
+```bash
+uv run --locked pytest --no-cov -q tests/integration/test_interaction_recovery.py::test_process_loss_keeps_unresolved_dispatch_and_never_redispatches_it
+uv run --locked pytest --no-cov -q tests/integration/test_interaction_engine.py tests/integration/test_interaction_recovery.py tests/integration/test_interactions_cli.py
+```
+
+Use separate checkouts for concurrent work. If sharing one, avoid concurrent edits to test inputs.
+Give each person or agent and interpreter a distinct absolute `UV_PROJECT_ENVIRONMENT`, pytest
+`-o cache_dir=...` and `COVERAGE_FILE`. For repeated focused runs after a large suite, a fresh
+private temporary root avoids cleaning previous runs. Only pass a new disposable path to
+`--basetemp` because pytest removes existing contents. Preserve failure evidence.
+
+Report the commands run, results and any checks left to CI. Reuse CI results for the exact revision.
+
+### Full validation
+
+Run the same checks locally in serial mode for debugging.
 
 ```bash
 uv lock --check
@@ -65,6 +117,14 @@ Packaging checks may download build and runtime dependencies. Radon reports are 
 CI runs tests, dependency audits and installed-package checks on Python 3.12–3.14. It collects
 branch coverage and enforces the configured threshold on Python 3.14. Python 3.12 and 3.13 run the
 full suite with `--no-cov` to avoid slower branch tracing.
+
+To reproduce CI scheduling, add `--ci-test-report -n 3 --dist=loadfile --max-worker-restart=0`
+to the non-packaging command above. Scheduled Python 3.14 keeps the report and runs serially to
+catch order dependencies. With the built distributions in `ITHRL_DIST_DIR`, the installed tests
+use `--ci-test-report -n 2 --dist=load --maxschedchunk=1 --max-worker-restart=0`. Keep these flags
+on the specific command. Live smoke modes require a single serial run without `--looponfail`.
+The report sums setup, call and teardown time per module across workers. Use elapsed job and step
+times to measure speedup.
 
 CI builds one wheel/sdist pair. Every Python version tests that wheel and rebuilds and installs a
 wheel from the sdist outside the checkout. Both builds require hashes from the locked `build`
@@ -104,6 +164,12 @@ upstream fix before adding a suppression; explain the mismatch beside the affect
 Preserve precise types and runtime validation rather than widening interfaces to `Any`.
 
 ## Performance and maintainability
+
+Test each invariant at the lowest layer that establishes it. Keep pure decisions and validation in
+unit tests and serialized formats and protocols in contract tests. Use integration tests for real
+storage, recovery and orchestration, even with fake providers. Exercise isolation and permissions
+with real OS facilities. Keep installed artifacts, measured benchmarks and explicitly authorized
+live qualification in their dedicated suites.
 
 Measure the affected workflow before optimizing it. Keep sanitized input generation and setup
 outside timings; record the revision, locked environment, input size, repeats and noise. Measure
@@ -146,6 +212,14 @@ Ordinary test runs skip them. From the repository root, save a baseline before c
 
 ```bash
 uv run pytest tests/benchmarks --benchmark-only --no-cov --benchmark-save=before
+```
+
+To debug a workload after the locked sync, select its node ID in place of the directory below.
+This runs assertions without measurement repetitions. Setup can still be expensive. Use the full
+benchmark command for measurements and repeated-publication checks.
+
+```bash
+uv run --locked pytest -o addopts= --strict-config --strict-markers --no-cov --benchmark-disable tests/benchmarks -rs
 ```
 
 After the change, compare against that saved run:

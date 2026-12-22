@@ -103,7 +103,9 @@ a new plan. Keep audit tooling in the optional `audit` dependency group. Review 
 findings and fix applicable risks; any exclusion needs a specific advisory ID and a documented
 justification.
 
-Start with focused tests for the changed contract and failure paths. Run broader checks when the
+Use the [focused feedback guide](CONTRIBUTING.md#focused-feedback) to select tests for the changed
+contract and failure paths. Include the owning workflow even when the quick list passes. Report
+what ran locally, what CI verified at the exact revision and any gaps. Run broader checks when the
 change could affect shared contracts, security boundaries, supported Python versions, or package
 contents. Run Python 3.12, 3.13, and 3.14 suites sequentially if they share `.venv`; CI runs
 tests, dependency audits and installed-package checks for each version. Radon reports are review
