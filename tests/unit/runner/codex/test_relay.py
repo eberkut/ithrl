@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import http.client
 import io
+import socket
 import threading
 import time
 from collections.abc import Generator
@@ -326,6 +327,34 @@ def test_reservation_callback_failure_prevents_upstream_attempt() -> None:
     assert relay.requests_reserved == 1
     assert relay.requests_started == 0
     assert relay.failed
+
+
+def test_shutdown_interrupts_an_idle_client_before_the_request_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    connected = threading.Event()
+    handle = BaseHTTPRequestHandler.handle
+
+    def signal_connection(handler: BaseHTTPRequestHandler) -> None:
+        # The relay has registered the client before delegating to the HTTP handler.
+        connected.set()
+        handle(handler)
+
+    monkeypatch.setattr(BaseHTTPRequestHandler, "handle", signal_connection)
+    with socket.socket() as client:
+        client.settimeout(2)
+        with ResponsesRelay.for_test_endpoint(
+            "http://127.0.0.1/fixture/responses", 1, 5, 1024, 1024, lambda _: None
+        ) as relay:
+            port = urlsplit(relay.base_url).port
+            assert port is not None
+            client.connect(("127.0.0.1", port))
+            assert connected.wait(timeout=2)
+        assert relay._thread is not None
+        assert not relay._thread.is_alive()
+        assert not relay.failed
+        assert relay.requests_reserved == 0
+        assert client.recv(1) == b""
 
 
 def test_stalled_stream_is_interrupted_and_shutdown_joins_relay_thread() -> None:

@@ -118,7 +118,11 @@ def test_parent_owned_collection_archives_and_reuses_evidence(
         with pytest.raises(ValueError, match="foreign-child"):
             collect(family_files=())
         assert fixture.runner.attempts == []
-        result = collect()
+        # Listing a planned sibling must not initialize it or publish phantom progress.
+        sibling = parent.child_file(owner.state, owner.state.members[1])
+        assert not sibling.path.exists()
+        result = collect(family_files=(file, sibling))
+        assert not sibling.path.exists()
         assert result.complete
         assert len(fixture.runner.attempts) == 6
         with file.acquire_lock(fixture.store, recover_store=False):

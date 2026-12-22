@@ -1213,6 +1213,7 @@ def test_preview_refuses_unpublished_calibration_without_repairing_it(
     [
         "extra-calibration",
         "terminal-calibration",
+        "inconsistent-calibration-read",
         "empty-generation",
         "interrupted-verification",
         "changed-payload",
@@ -1238,7 +1239,10 @@ def test_resume_refuses_inconsistent_campaign_before_dispatch(
     session = load_fuzz_session(Path(report["result_path"]))
     store = ObservationStore(session.observation_store)
     state = SampledRunStateFile.open(session.run_directory)
-    if change in {"extra-calibration", "terminal-calibration"}:
+    if change == "inconsistent-calibration-read":
+        # Direct lookups still resolve the saved attempts, but the store query disagrees.
+        monkeypatch.setattr(ObservationStore, "list_compatible", Mock(return_value=()))
+    elif change in {"extra-calibration", "terminal-calibration"}:
         with state.acquire_lock(store):
             last = state.snapshot(store, now=datetime.now(UTC)).calibration[-1]
         store.record_attempt(
@@ -1287,6 +1291,8 @@ def test_resume_refuses_inconsistent_campaign_before_dispatch(
     )
     assert resumed.exit_code == ExitCode.UNSUPPORTED, resumed.output
     preview = _preview_resume(report, ExitCode.UNSUPPORTED)
+    if change == "inconsistent-calibration-read":
+        assert preview["error_code"] == "unreconciled-calibration"
     if change == "interrupted-verification":
         assert preview["error_code"] == "candidate-admission-unverified"
     recovery = json.loads(resumed.stdout)
