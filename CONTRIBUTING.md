@@ -75,8 +75,19 @@ passes. CI always uses its own discovery and the applicable merge gates.
 | Documentation | [Documentation checks](#documentation) | Publication boundaries |
 | Workflow | Release workflow tests and offline arbitre | Applicable jobs and required summaries |
 
-For example, start with the process-loss case, then check interaction recovery through the CLI
-and engine.
+After changing test infrastructure or upgrading pytest, xdist or pytest-cov, exercise worker
+completion and native smoke safeguards without starting a native harness.
+
+```bash
+uv run --locked pytest --no-cov -q tests/unit/test_ci_report.py tests/integration/test_ci_workers.py tests/unit/test_native_smoke_gates.py
+```
+
+The worker tests run their own covered child suite. If `test_worker_completion` fails after an
+upgrade, check how pytest-cov acknowledges saved worker data (`cov_worker_node_id` in 7.1).
+Both the successful save and the missing acknowledgement must still be tested.
+
+For a recovery change, start with the process-loss case, then check interaction recovery through the
+CLI and engine.
 
 ```bash
 uv run --locked pytest --no-cov -q tests/integration/test_interaction_recovery.py::test_process_loss_keeps_unresolved_dispatch_and_never_redispatches_it

@@ -11,6 +11,7 @@ from collections.abc import Callable
 from io import BytesIO
 from pathlib import Path
 from typing import Any, BinaryIO
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -893,6 +894,21 @@ def test_state_monitor_finishes_inspection_before_cleanup(
 
     assert termination_started_before_measurement_finished
     assert cancelled.report.cleanup_outcome == "verified"
+
+
+def test_monitor_failure_stops_the_child_even_when_final_state_is_measurable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    measure = AsyncMock(side_effect=AttemptStateError("state inspection failed"))
+    monkeypatch.setattr(runtime_process, "_measure_state_without_abandoning", measure)
+    with pytest.raises(ProcessRuntimeError) as raised:
+        asyncio.run(_run(tmp_path, _prepare("sleep", "60")))
+
+    measure.assert_awaited_once()
+    assert raised.value.code is RunnerErrorCode.SAFETY
+    assert raised.value.report.process_outcome == "terminated"
+    assert raised.value.report.cleanup_outcome == "verified"
+    assert not (tmp_path / "state" / ATTEMPT_ID).exists()
 
 
 def test_unmeasurable_final_state_is_a_safety_failure(tmp_path: Path) -> None:

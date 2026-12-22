@@ -121,23 +121,34 @@ def test_missing_worker_fails_even_with_complete_test_reports() -> None:
     assert finish(report) == pytest.ExitCode.TESTS_FAILED
 
 
-@pytest.mark.parametrize("ack", [None, "gw1"])
-@pytest.mark.parametrize("covered", [True, False])
-def test_coverage_acknowledgement_is_worker_specific(ack: str | None, covered: bool) -> None:
-    report = CIReport(1, covered=covered)
+def completed_worker(report: CIReport) -> WorkerController:
     node = worker("gw0")
-    node.workeroutput["cov_worker_node_id"] = ack
     report.pytest_configure_node(node)
     report.pytest_xdist_node_collection_finished(node, [FIRST])
     report.pytest_runtest_logreport(Mock(nodeid=FIRST, when="setup", passed=False, duration=0.1))
     report.pytest_runtest_logfinish(FIRST)
+    return node
+
+
+@pytest.mark.parametrize("ack", [None, "gw1"])
+@pytest.mark.parametrize("covered", [True, False])
+def test_coverage_acknowledgement_is_worker_specific(ack: str | None, covered: bool) -> None:
+    report = CIReport(1, covered=covered)
+    node = completed_worker(report)
+    node.workeroutput["cov_worker_node_id"] = ack
     report.pytest_testnodedown(node, None)
     assert finish(report) == (pytest.ExitCode.TESTS_FAILED if covered else pytest.ExitCode.OK)
 
 
-def test_worker_can_die_without_output() -> None:
-    report = CIReport(1, covered=True)
-    node = worker("gw0")
-    del node.workeroutput
-    report.pytest_testnodedown(node, "crashed")
-    assert finish(report) == pytest.ExitCode.TESTS_FAILED
+@pytest.mark.parametrize("fault", ["none", "missing-output", "crash", "nonzero"])
+def test_worker_exit_after_complete_reports(fault: str) -> None:
+    report = CIReport(1, covered=False)
+    node = completed_worker(report)
+    if fault == "missing-output":
+        del node.workeroutput
+    elif fault == "nonzero":
+        node.workeroutput["exitstatus"] = 1
+    report.pytest_testnodedown(node, "crashed" if fault == "crash" else None)
+    assert finish(report) == (
+        pytest.ExitCode.OK if fault == "none" else pytest.ExitCode.TESTS_FAILED
+    )
