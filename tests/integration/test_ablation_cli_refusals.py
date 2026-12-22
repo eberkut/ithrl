@@ -6,13 +6,11 @@ import asyncio
 import json
 import sys
 from pathlib import Path
-from typing import Any, NoReturn, override
+from typing import Any, NoReturn
 from unittest.mock import Mock
 
 import pytest
 import typer
-from test_ablation_cli import Inputs, arguments
-from test_ablation_cli import inputs as inputs
 from typer.testing import CliRunner
 
 from ithrl.ablation import engine, results
@@ -24,9 +22,10 @@ from ithrl.cli import ablation as ablation_cli
 from ithrl.cli import app
 from ithrl.cli.output import OutputFormat
 from ithrl.mutation import ContextSelection
-from ithrl.runner import PreparedAttempt, RunResult
 from native_support.ablation import campaign, run
-from native_support.comparison import ComparisonFixture, CountedFixtureRunner
+from native_support.ablation_cli import Inputs, arguments
+from native_support.ablation_cli import inputs as inputs
+from native_support.comparison import ComparisonFixture, CountedFixtureRunner, RecordedCalls
 
 linux_publication = pytest.mark.skipif(
     sys.platform != "linux", reason="publication requires Linux atomic no-replace rename"
@@ -37,22 +36,6 @@ type CompletedFamily = tuple[ComparisonFixture, AblationStateFile, AblationEvide
 
 @pytest.fixture(scope="module")
 def completed_family(tmp_path_factory: pytest.TempPathFactory) -> CompletedFamily:
-    class RecordedCalls(CountedFixtureRunner):
-        @override
-        async def run(
-            self, attempt: PreparedAttempt, *, runtime_deadline: float | None = None
-        ) -> RunResult:
-            result = await super().run(attempt, runtime_deadline=runtime_deadline)
-            return result.model_copy(
-                update={
-                    "provider": attempt.execution_plan.capability.provider,
-                    "endpoint": attempt.execution_plan.capability.endpoint,
-                    "accounting": result.accounting.model_copy(
-                        update={"provider_calls_started": 1, "provider_calls_completed": 1}
-                    ),
-                }
-            )
-
     fixture, _, parent = campaign(
         tmp_path_factory.mktemp("ablation-cli-refusals"), runner=RecordedCalls()
     )

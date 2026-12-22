@@ -88,28 +88,7 @@ def test_post_execution_report_failure_preserves_durable_or_unknown_accounting(
 
     from ithrl.cli.interactions import _execute
     from ithrl.cli.output import ExitCode, OutputFormat
-    from ithrl.runner import RunResult
-    from native_support.comparison import CountedFixtureRunner
-
-    class RecordedCalls(CountedFixtureRunner):
-        @override
-        async def run(
-            self, attempt: PreparedAttempt, *, runtime_deadline: float | None = None
-        ) -> RunResult:
-            result = await super().run(attempt, runtime_deadline=runtime_deadline)
-            calls = attempt.execution_plan.capability.provider_calls_per_attempt
-            return result.model_copy(
-                update={
-                    "provider": attempt.execution_plan.capability.provider,
-                    "endpoint": attempt.execution_plan.capability.endpoint,
-                    "accounting": result.accounting.model_copy(
-                        update={
-                            "provider_calls_started": calls,
-                            "provider_calls_completed": calls,
-                        }
-                    ),
-                }
-            )
+    from native_support.comparison import RecordedCalls
 
     fixture, profile, parent = campaign(tmp_path, runner=RecordedCalls())
     if execution_stopped:
