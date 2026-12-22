@@ -222,9 +222,16 @@ jobs:
             uv run --locked --group audit pip-audit --strict --disable-pip --require-hashes -r /dev/stdin
 
       - name: Run tests
-        # Keep coverage options local to this invocation, away from nested pytest runs.
+        # Keep one serial order check. Don't pass scheduling or coverage to nested pytest runs.
+        shell: bash
+        env:
+          SERIAL: ${{ github.event_name == 'schedule' && matrix.python-version == '3.14' }}
         run: |
-          uv run pytest --ignore=tests/packaging --durations=20 \
+          workers=(-n 3 --dist=loadfile --max-worker-restart=0)
+          if [[ "$SERIAL" == true ]]; then
+            workers=()
+          fi
+          uv run pytest --ignore=tests/packaging --durations=20 -rs --ci-test-report "${workers[@]}" \
             ${{ matrix.python-version != '3.14' && '--no-cov' || '' }}
 
   python-tests:
@@ -368,6 +375,8 @@ jobs:
           path: ${{ inputs.release && '.local/release' || 'dist' }}
 
       - name: Validate artifacts and clean installation
-        run: uv run pytest -o addopts= tests/packaging
+        run: >-
+          uv run pytest -o addopts= tests/packaging --ci-test-report
+          -n 2 --dist=load --maxschedchunk=1 --max-worker-restart=0 --durations=16
         env:
           ITHRL_DIST_DIR: ${{ inputs.release && '.local/release/dist' || 'dist' }}
