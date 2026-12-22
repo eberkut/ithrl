@@ -7,14 +7,11 @@ import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from ithrl.adapters import enumerate_decisions, parse_session
-from ithrl.case import CaseWorkspace
-from ithrl.case.filesystem import reject_symlink_components
-from ithrl.extraction import extract_decision
-from ithrl.runner.codex.protocol_contracts import MAX_INFERENCE_REQUESTS
-from native_support import codex, copilot
+# Pytest loads this module for option registration, even for a single unrelated test.
+if TYPE_CHECKING:
+    from ithrl.case import CaseWorkspace
 
 type Profile = Literal["codex-final", "copilot-final", "copilot-shell"]
 PROFILES: tuple[Profile, ...] = ("codex-final", "copilot-final", "copilot-shell")
@@ -61,6 +58,8 @@ class SmokeOptions:
             raise ValueError("Copilot requires provider github-copilot")
         if not self.root.is_absolute() or ".." in self.root.parts:
             raise ValueError("smoke evidence root must be absolute without traversal")
+        from ithrl.case.filesystem import reject_symlink_components
+
         reject_symlink_components(self.root)
         checkout = Path(__file__).resolve().parents[2]
         if self.root.resolve().is_relative_to(checkout):
@@ -77,11 +76,17 @@ class SmokeOptions:
 
     @property
     def provider_call_bound(self) -> int:
+        from ithrl.runner.codex.protocol_contracts import MAX_INFERENCE_REQUESTS
+
         return 2 * MAX_INFERENCE_REQUESTS if self.profile == "codex-final" else 2
 
 
 def synthetic_case(root: Path, options: SmokeOptions) -> tuple[Path, CaseWorkspace, Path]:
     """Generate only synthetic evidence; never inspect a user's saved sessions."""
+    from ithrl.adapters import enumerate_decisions, parse_session
+    from ithrl.extraction import extract_decision
+    from native_support import codex, copilot
+
     original = root / "original"
     original.mkdir(mode=0o700)
     source = root / ("rollout.jsonl" if options.profile == "codex-final" else "events.jsonl")
