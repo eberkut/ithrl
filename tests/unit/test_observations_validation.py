@@ -89,8 +89,9 @@ def test_nonexclusive_initialization_preserves_store_created_at_open(
     original_open = os.open
     competing_store: list[tuple[tuple[int, int], bytes]] = []
 
-    def competing_open(target: Any, flags: int, mode: int = 0o777, **kwargs: Any) -> int:
+    def competing_open(target: Any, flags: int, mode: int, **kwargs: Any) -> int:
         if target == path and flags & os.O_EXCL:
+            assert mode == 0o600
             monkeypatch.setattr(os, "open", original_open)
             ObservationStore(path).initialize(require_new=True)
             competing_store.append((file_identity(path.stat()), path.read_bytes()))
