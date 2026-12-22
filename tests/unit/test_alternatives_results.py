@@ -382,6 +382,12 @@ def _snapshot(tmp_path: Path, *, members: int = 0, samples: int = 20) -> Alterna
     )
 
 
+@pytest.fixture(scope="module")
+def two_member_json(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """Share only serialized evidence so each validation starts from fresh objects."""
+    return _snapshot(tmp_path_factory.mktemp("two-member"), members=2).model_dump_json()
+
+
 def _revalidate(evidence: AlternativesEvidence, **changes: Any) -> AlternativesEvidence:
     return AlternativesEvidence.model_validate_json(
         evidence.model_copy(update=changes).model_dump_json()
@@ -419,9 +425,9 @@ def test_private_result_round_trip_and_content_safe_offline_report(
 
 
 def test_complete_family_does_not_promote_one_member_from_partial_or_missing_other(
-    tmp_path: Path,
+    two_member_json: str,
 ) -> None:
-    evidence = _snapshot(tmp_path, members=2)
+    evidence = AlternativesEvidence.model_validate_json(two_member_json)
     second = evidence.runs[-1]
     last = evidence.blocks[-1]
     partial = last.model_copy(update={"attempts": last.attempts[:-1]})
@@ -456,11 +462,11 @@ def test_complete_confirmation_requires_the_final_progress_to_be_archived(
 @pytest.mark.parametrize("slot", [0, 1])
 @pytest.mark.parametrize("arm", ["baseline", "candidate"])
 def test_confirmation_requires_both_calibration_arms_to_pass_for_every_member(
-    tmp_path: Path,
+    two_member_json: str,
     slot: int,
     arm: str,
 ) -> None:
-    evidence = _snapshot(tmp_path, members=2)
+    evidence = AlternativesEvidence.model_validate_json(two_member_json)
     index = next(
         index
         for index, block in enumerate(evidence.blocks)
@@ -525,10 +531,10 @@ def test_pending_dispatch_follows_its_resolved_block_progress(
 
 @pytest.mark.parametrize("activity", ["recorded", "pending", "none"])
 def test_confirmation_manifest_cannot_predate_completed_calibration(
-    tmp_path: Path,
+    two_member_json: str,
     activity: str,
 ) -> None:
-    evidence = _snapshot(tmp_path, members=2)
+    evidence = AlternativesEvidence.model_validate_json(two_member_json)
     final = next(block for block in evidence.blocks if block.plan.role == "confirmation")
     first = final.attempts[0]
     # The last member has calibrated but its confirmation block is not admitted.
@@ -766,8 +772,10 @@ def test_source_bound_loading_needs_no_observation_store_or_native_execution(
 
 
 @pytest.mark.parametrize("member", [0, 3, True, "1"])
-def test_member_selector_accepts_only_selected_integer_slots(tmp_path: Path, member: Any) -> None:
-    evidence = _snapshot(tmp_path, members=2)
+def test_member_selector_accepts_only_selected_integer_slots(
+    two_member_json: str, member: Any
+) -> None:
+    evidence = AlternativesEvidence.model_validate_json(two_member_json)
     with pytest.raises(ValueError, match="selected slot"):
         alternatives_report(evidence, member=member)
     with pytest.raises(ValueError, match="selected slot"):
@@ -775,8 +783,8 @@ def test_member_selector_accepts_only_selected_integer_slots(tmp_path: Path, mem
 
 
 @pytest.mark.parametrize("duplicate", ["observation", "attempt"])
-def test_family_rejects_cross_child_evidence_reuse(tmp_path: Path, duplicate: str) -> None:
-    evidence = _snapshot(tmp_path, members=2)
+def test_family_rejects_cross_child_evidence_reuse(two_member_json: str, duplicate: str) -> None:
+    evidence = AlternativesEvidence.model_validate_json(two_member_json)
     first = next(
         block
         for block in evidence.blocks
@@ -839,9 +847,9 @@ def test_latest_snapshot_cannot_discard_recorded_observations(tmp_path: Path) ->
 
 @pytest.mark.parametrize("controls", ["missing", "failed", "partial"])
 def test_selected_family_cannot_omit_or_bypass_initial_original_controls(
-    tmp_path: Path, controls: str
+    two_member_json: str, controls: str
 ) -> None:
-    evidence = _snapshot(tmp_path, members=2)
+    evidence = AlternativesEvidence.model_validate_json(two_member_json)
     if controls == "missing":
         blocks = tuple(
             block
@@ -880,9 +888,9 @@ def test_selected_family_cannot_omit_or_bypass_initial_original_controls(
 
 @pytest.mark.parametrize("forgery", ["accepted", "rejected", "traversal", "selection"])
 def test_offline_family_replays_screening_traversal_and_deterministic_selection(
-    tmp_path: Path, forgery: str
+    two_member_json: str, forgery: str
 ) -> None:
-    evidence = _snapshot(tmp_path, members=2)
+    evidence = AlternativesEvidence.model_validate_json(two_member_json)
     if forgery in {"accepted", "rejected"}:
         wanted = "rejected" if forgery == "accepted" else "accepted"
         index = next(
@@ -1012,9 +1020,9 @@ def test_uncreated_initial_child_and_active_partial_screen_remain_valid_audit_ev
 
 
 def test_late_final_observation_is_preserved_without_any_family_confirmation(
-    tmp_path: Path,
+    two_member_json: str,
 ) -> None:
-    evidence = _snapshot(tmp_path, members=2)
+    evidence = AlternativesEvidence.model_validate_json(two_member_json)
     block = evidence.blocks[-1]
     attempt = block.attempts[-1]
     late = attempt.model_copy(
@@ -1195,9 +1203,9 @@ def _changed_block(
     "violation", ["reverse", "overlap", "unfinished", "unarchived", "ineligible"]
 )
 def test_postselection_members_follow_frozen_sequential_order(
-    tmp_path: Path, role: str, violation: str
+    two_member_json: str, role: str, violation: str
 ) -> None:
-    evidence = _snapshot(tmp_path, members=2)
+    evidence = AlternativesEvidence.model_validate_json(two_member_json)
     if role == "calibration":
         evidence = _calibration_stage(evidence)
     index = next(
@@ -1252,9 +1260,9 @@ def test_postselection_members_follow_frozen_sequential_order(
 
 @pytest.mark.parametrize("role", ["calibration", "confirmation"])
 def test_later_member_pending_dispatch_must_follow_preceding_member(
-    tmp_path: Path, role: str
+    two_member_json: str, role: str
 ) -> None:
-    evidence = _snapshot(tmp_path, members=2)
+    evidence = AlternativesEvidence.model_validate_json(two_member_json)
     if role == "calibration":
         evidence = _calibration_stage(evidence)
         earlier_index = next(
@@ -1385,9 +1393,9 @@ def test_known_model_mismatch_never_supplies_control_or_family_credit(
 
 @pytest.mark.parametrize("role", ["calibration", "confirmation"])
 def test_known_model_mismatch_cannot_precede_later_member_collection(
-    tmp_path: Path, role: str
+    two_member_json: str, role: str
 ) -> None:
-    evidence = _snapshot(tmp_path, members=2)
+    evidence = AlternativesEvidence.model_validate_json(two_member_json)
     if role == "calibration":
         evidence = _calibration_stage(evidence)
     index = next(
@@ -1536,9 +1544,9 @@ def test_initial_block_still_binds_unused_candidate_identity(tmp_path: Path) -> 
 
 @pytest.mark.parametrize("conflict", ["holdout", "schedule", "execution", "provider-budget"])
 def test_parent_final_manifest_is_canonical_before_child_selection(
-    tmp_path: Path, conflict: str
+    two_member_json: str, conflict: str
 ) -> None:
-    evidence = _snapshot(tmp_path, members=2)
+    evidence = AlternativesEvidence.model_validate_json(two_member_json)
     partial = _revalidate(
         evidence,
         state=evidence.state.model_copy(update={"phase": "confirmation"}),
