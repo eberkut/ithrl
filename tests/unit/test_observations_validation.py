@@ -82,6 +82,27 @@ def test_exclusive_store_initialization_never_opens_or_modifies_an_existing_file
         assert stat.S_IMODE(path.stat().st_mode) == 0o640
 
 
+def test_nonexclusive_initialization_preserves_store_created_at_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "observations.sqlite3"
+    original_open = os.open
+    competing_store: list[tuple[tuple[int, int], bytes]] = []
+
+    def competing_open(target: Any, flags: int, mode: int = 0o777, **kwargs: Any) -> int:
+        if target == path and flags & os.O_EXCL:
+            monkeypatch.setattr(os, "open", original_open)
+            ObservationStore(path).initialize(require_new=True)
+            competing_store.append((file_identity(path.stat()), path.read_bytes()))
+        return original_open(target, flags, mode, **kwargs)
+
+    monkeypatch.setattr(os, "open", competing_open)
+    store = ObservationStore(path)
+    store.initialize(require_new=False)
+    store.validate_existing()
+    assert competing_store == [(file_identity(path.stat()), path.read_bytes())]
+
+
 def test_existing_store_validation_reads_schema_without_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

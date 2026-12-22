@@ -13,7 +13,6 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import suppress
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from textwrap import indent
 from types import MappingProxyType
 from typing import Any
@@ -29,6 +28,7 @@ from ithrl.runner.codex.capability import (
 from ithrl.runner.codex.configuration import CodexProviderConfiguration
 from ithrl.runner.codex.isolation import CodexRuntime
 from ithrl.runner.codex.policy import DISABLED_FEATURES
+from prerequisites import require_host_storage
 
 SCHEMA_FIXTURE = Path(__file__).parents[3] / "fixtures" / "codex-app-server" / "schema"
 
@@ -242,17 +242,7 @@ def test_isolation_probe_reads_host_view_and_cleans_owned_state(
 ) -> None:
     root = tmp_path / "probe-root"
     root.mkdir()
-    try:
-        with TemporaryDirectory(
-            prefix="ithrl-codex-test-",
-            dir=capability._ISOLATION_HOST_PARENT,
-        ):
-            pass
-    except OSError as error:
-        pytest.skip(
-            "real Bubblewrap host-view test requires writable /var/tmp: "
-            f"{error.strerror or type(error).__name__}"
-        )
+    require_host_storage(capability._ISOLATION_HOST_PARENT)
 
     _REAL_ISOLATION_PROBE(_runtime(Path("/bin/true")), root)
 

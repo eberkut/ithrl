@@ -261,6 +261,22 @@ def test_complete_output_is_refused_when_process_group_termination_is_unverified
     assert refused.value.report.process_outcome == "unknown"
 
 
+def test_second_stream_cannot_write_after_first_fills_shared_capacity() -> None:
+    async def capture() -> None:
+        usage = runtime_process._Usage()
+        lock = asyncio.Lock()
+        stdout, stderr = BytesIO(), BytesIO()
+        await runtime_process._write_output(stdout, b"full", usage, 4, lock)
+        assert usage.output_bytes == 4
+        with pytest.raises(runtime_process._OutputLimitExceeded):
+            await runtime_process._write_output(stderr, b"x", usage, 4, lock)
+        assert usage.output_bytes == 4
+        assert stdout.getvalue() == b"full"
+        assert stderr.getvalue() == b""
+
+    asyncio.run(capture())
+
+
 def test_stdout_stop_preserves_every_complete_line_in_the_matching_chunk() -> None:
     async def capture() -> tuple[bytes, bool]:
         stream = asyncio.StreamReader()

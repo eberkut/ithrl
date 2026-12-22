@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+
+from prerequisites import benchmark_python
 
 ROOT = Path(__file__).parents[2] / "research/benchmarks"
 
@@ -30,12 +33,7 @@ def test_archive_is_bounded_before_reading(replay: ModuleType, tmp_path: Path) -
 
 
 def test_environment_probe_ignores_pth_startup_code(replay: ModuleType, tmp_path: Path) -> None:
-
-    python = Path("/usr/bin/python3.12")
-    if not python.exists():
-        pytest.skip("pinned system Python is required")
-    import subprocess
-
+    python = benchmark_python()
     expected_version = (
         subprocess.run(  # noqa: S603 - fixed system interpreter, isolated version probe
             [str(python), "-I", "-S", "--version"],
@@ -46,11 +44,13 @@ def test_environment_probe_ignores_pth_startup_code(replay: ModuleType, tmp_path
         .stdout.strip()
         .removeprefix("Python ")
     )
+    short = ".".join(expected_version.split(".")[:2])
+    assert python.resolve(strict=True) == Path(f"/usr/bin/python{short}")
     environment = tmp_path / "env"
     (environment / "bin").mkdir(parents=True)
     (environment / "bin/python").symlink_to(python)
     (environment / "pyvenv.cfg").write_text("home = /usr/bin\n")
-    packages = environment / "lib/python3.12/site-packages"
+    packages = environment / f"lib/python{short}/site-packages"
     metadata = packages / "fixture-1.0.dist-info"
     metadata.mkdir(parents=True)
     (metadata / "METADATA").write_text("Name: fixture\nVersion: 1.0\n")

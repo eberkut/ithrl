@@ -28,24 +28,14 @@ from ithrl.grading import (
     write_bundle,
 )
 from ithrl.grading.contracts import SuiteEvidence
+from prerequisites import grading_python
 
 PATCH = "--- a/calc.py\n+++ b/calc.py\n@@ -1,2 +1,2 @@\n def add(a, b):\n-    return a - b\n+    return a + b\n"
 
 
 @pytest.fixture
 def grading_config(tmp_path: Path) -> PatchGradingConfig:
-    if any(not os.access(path, os.X_OK) for path in ("/usr/bin/git", "/usr/bin/bwrap")):
-        pytest.skip("system Git and Bubblewrap required")
-    python = next(
-        (
-            Path(f"/usr/bin/python3.{minor}")
-            for minor in (14, 13, 12)
-            if Path(f"/usr/bin/python3.{minor}").is_file()
-        ),
-        None,
-    )
-    if python is None:
-        pytest.skip("system Python 3.12 or newer required")
+    python = grading_python()
     result = subprocess.run(  # noqa: S603 - explicit installed system Python, fixed metadata query.
         [
             str(python),

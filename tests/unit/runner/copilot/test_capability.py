@@ -8,7 +8,6 @@ import socket
 import time
 from contextlib import suppress
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import override
 from unittest.mock import Mock
 
@@ -28,6 +27,7 @@ from ithrl.runner.copilot.configuration import (
 )
 from ithrl.runner.copilot.isolation import CopilotRuntime
 from ithrl.runner.copilot.policy import CopilotTarget
+from prerequisites import require_host_storage
 
 _REAL_ISOLATION_PROBE = capability._probe_isolation_boundary
 _REAL_SDK_PROTOCOL_PROBE = capability._probe_sdk_protocol
@@ -427,17 +427,7 @@ def test_real_isolation_probe_reads_host_view_and_cleans_owned_state(
 ) -> None:
     root = tmp_path / "probe-root"
     root.mkdir()
-    try:
-        with TemporaryDirectory(
-            prefix="ithrl-copilot-test-",
-            dir=capability._ISOLATION_HOST_PARENT,
-        ):
-            pass
-    except OSError as error:
-        pytest.skip(
-            "real Bubblewrap host-view test requires writable /var/tmp: "
-            f"{error.strerror or type(error).__name__}"
-        )
+    require_host_storage(capability._ISOLATION_HOST_PARENT)
 
     _REAL_ISOLATION_PROBE(
         _runtime(Path("/bin/true"), bubblewrap=Path("/usr/bin/bwrap")),
@@ -450,9 +440,13 @@ def test_real_isolation_probe_reads_host_view_and_cleans_owned_state(
 
 def test_isolation_probe_refuses_ineffective_boundary_and_cleans_owned_state(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     root = tmp_path / "probe-root"
     root.mkdir()
+    host_parent = tmp_path / "host"
+    host_parent.mkdir()
+    monkeypatch.setattr(capability, "_ISOLATION_HOST_PARENT", host_parent)
     ineffective = tmp_path / "not-bubblewrap"
     ineffective.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     ineffective.chmod(0o700)
@@ -465,7 +459,9 @@ def test_isolation_probe_refuses_ineffective_boundary_and_cleans_owned_state(
         )
 
     assert refused.value.code is CopilotCapabilityErrorCode.UNAVAILABLE
+    assert refused.value.probe_exit_code == 0
     assert list(root.iterdir()) == []
+    assert list(host_parent.iterdir()) == []
 
 
 def test_capability_and_detection_do_not_serialize_credentials(tmp_path: Path) -> None:
