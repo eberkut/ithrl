@@ -13,6 +13,7 @@ from ithrl.runner.runtime.protection import (
     ProtectedPathSnapshot,
     ProtectionErrorCode,
 )
+from unit.runner.directory_race import swap_directory_on_open
 
 
 def _capture(
@@ -433,24 +434,7 @@ def test_directory_replacement_during_read_is_rejected_without_traversal(
     external.mkdir()
     secret = external / "secret.txt"
     secret.write_text("private", encoding="utf-8")
-    open_path = protection.os.open
-    swapped = False
-
-    def swap_before_open(
-        path: os.PathLike[str] | str,
-        flags: int,
-        mode: int = 0o777,
-        *,
-        dir_fd: int | None = None,
-    ) -> int:
-        nonlocal swapped
-        if path == "nested" and dir_fd is not None and not swapped:
-            swapped = True
-            nested.rmdir()
-            nested.symlink_to(external, target_is_directory=True)
-        return open_path(path, flags, mode, dir_fd=dir_fd)
-
-    monkeypatch.setattr(protection.os, "open", swap_before_open)
+    swap_directory_on_open(monkeypatch, nested, external)
 
     with pytest.raises(ProtectedPathError) as raised:
         _capture(ProtectedPath("workspace", protected_root))
@@ -459,6 +443,7 @@ def test_directory_replacement_during_read_is_rejected_without_traversal(
         ProtectionErrorCode.UNAVAILABLE,
         ProtectionErrorCode.CHANGED_DURING_READ,
     }
+    assert nested.readlink() == external
     assert secret.read_text(encoding="utf-8") == "private"
 
 
