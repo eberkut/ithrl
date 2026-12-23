@@ -17,8 +17,6 @@ from ithrl.case import (
     CaseFormatError,
     CaseManifest,
     CaseWorkspace,
-    ProvenanceFacts,
-    ReplayFacts,
     UnsafeCasePathError,
     case_digest,
 )
@@ -27,38 +25,12 @@ from ithrl.case.evidence import validate_case_inputs
 from ithrl.context import ContextGraph, ContextNode, MaterializationError, content_digest
 from ithrl.experiment import SampledExperimentDefinition, parse_experiment_toml
 from ithrl.mutation import MutationError, TextAppend, TextMutation
-
-EXPERIMENT = """\
-schema_version = 1
-kind = "deterministic"
-
-[oracle]
-type = "tool-call"
-name = "exec_command"
-"""
-
-
-def _manifest() -> CaseManifest:
-    return CaseManifest(
-        adapter="synthetic",
-        adapter_version="0.1",
-        captured_at="2026-09-01T12:00:00+02:00",
-        provider="fake",
-        endpoint="local",
-        model_requested="deterministic",
-        capture=CaptureFacts(request="provider-request", completeness="complete"),
-        replay=ReplayFacts(state="self-contained", environment="local"),
-        provenance=ProvenanceFacts(
-            source="synthetic-fixture",
-            inference_call_id="call-1",
-            trace_schema="synthetic-v1",
-        ),
-    )
+from unit.case_fixtures import EXPERIMENT, case_manifest
 
 
 @pytest.mark.parametrize("request_context", [False, True])
 def test_case_inputs_refuse_context_or_evidence_without_a_request(request_context: bool) -> None:
-    manifest = _manifest().model_copy(
+    manifest = case_manifest().model_copy(
         update={"capture": CaptureFacts(request="unknown", completeness="partial")}
     )
     context = ContextGraph(nodes=_nodes(_request()) if request_context else ())
@@ -103,7 +75,7 @@ def _create_case(path: Path) -> CaseWorkspace:
     request = _request()
     return CaseWorkspace.create(
         path,
-        manifest=_manifest(),
+        manifest=case_manifest(),
         request=request,
         nodes=_nodes(request),
         default_experiment=EXPERIMENT,
@@ -114,13 +86,13 @@ def test_capture_classification_matches_request_file_presence(tmp_path: Path) ->
     with pytest.raises(CaseFormatError, match="classification"):
         CaseWorkspace.create(
             tmp_path / "missing-request",
-            manifest=_manifest(),
+            manifest=case_manifest(),
             request=None,
             nodes=(),
             default_experiment=EXPERIMENT,
         )
 
-    logical = _manifest().model_copy(
+    logical = case_manifest().model_copy(
         update={
             "harness": "fixture",
             "harness_version": "1",
@@ -203,7 +175,7 @@ def test_materialization_preserves_nested_evidence_and_identity(operation: str) 
         for index, item in enumerate(request["input"])
     )
     evidence = CaseEvidence(
-        manifest=_manifest(),
+        manifest=case_manifest(),
         request=request,
         context=ContextGraph(nodes=nodes),
         default_experiment=EXPERIMENT,
@@ -279,8 +251,8 @@ def test_case_digest_includes_context_node_order() -> None:
     request = _request()
     nodes = _nodes(request)
 
-    assert case_digest(_manifest(), request, nodes) != case_digest(
-        _manifest(), request, reversed(nodes)
+    assert case_digest(case_manifest(), request, nodes) != case_digest(
+        case_manifest(), request, reversed(nodes)
     )
 
 
@@ -452,7 +424,7 @@ def test_workspace_rejects_invalid_experiment_before_writing(
     with pytest.raises(CaseFormatError, match=message):
         CaseWorkspace.create(
             tmp_path / "case",
-            manifest=_manifest(),
+            manifest=case_manifest(),
             request=request,
             nodes=_nodes(request),
             default_experiment=source,
@@ -474,7 +446,7 @@ def test_workspace_rejects_noninteger_schema_versions(tmp_path: Path, source: st
     with pytest.raises(CaseFormatError, match="schema_version = 1"):
         CaseWorkspace.create(
             tmp_path / "case",
-            manifest=_manifest(),
+            manifest=case_manifest(),
             request=request,
             nodes=_nodes(request),
             default_experiment=source,
@@ -508,7 +480,7 @@ max_attempts = 2
 """
     workspace = CaseWorkspace.create(
         tmp_path / "sampled-case",
-        manifest=_manifest(),
+        manifest=case_manifest(),
         request=request,
         nodes=_nodes(request),
         default_experiment=source,
@@ -534,7 +506,7 @@ def test_workspace_rejects_missing_kind_and_retired_versions(tmp_path: Path, sou
     with pytest.raises(CaseFormatError):
         CaseWorkspace.create(
             tmp_path / "case",
-            manifest=_manifest(),
+            manifest=case_manifest(),
             request=request,
             nodes=_nodes(request),
             default_experiment=source,
@@ -568,7 +540,7 @@ def test_workspace_rejects_non_json_requests_before_writing(
     with pytest.raises(CaseFormatError, match=message):
         CaseWorkspace.create(
             target,
-            manifest=_manifest(),
+            manifest=case_manifest(),
             request=request_value,  # ty: ignore[invalid-argument-type]
             nodes=(),
             default_experiment=EXPERIMENT,
@@ -647,7 +619,7 @@ def test_workspace_rejects_oversized_context_record_before_creating_root(
     with pytest.raises(CaseFormatError, match="record at line 1 exceeds the byte limit"):
         CaseWorkspace.create(
             target,
-            manifest=_manifest(),
+            manifest=case_manifest(),
             request=request,
             nodes=_nodes(request),
             default_experiment=EXPERIMENT,
@@ -700,7 +672,7 @@ def test_manifest_rejects_timestamps_outside_supported_rfc3339_grammar(
     captured_at: str,
 ) -> None:
     with pytest.raises(ValidationError, match="RFC 3339"):
-        CaseManifest.model_validate({**_manifest().model_dump(), "captured_at": captured_at})
+        CaseManifest.model_validate({**case_manifest().model_dump(), "captured_at": captured_at})
 
 
 def test_manifest_accepts_supported_rfc3339_offsets_and_utc() -> None:
@@ -710,7 +682,7 @@ def test_manifest_accepts_supported_rfc3339_offsets_and_utc() -> None:
         "2026-09-01T10:00:00.123456Z",
     ):
         manifest = CaseManifest.model_validate(
-            {**_manifest().model_dump(), "captured_at": captured_at}
+            {**case_manifest().model_dump(), "captured_at": captured_at}
         )
         assert manifest.captured_at == captured_at
 
@@ -724,4 +696,4 @@ def test_manifest_scalars_preserve_toml_types_and_refuse_null() -> None:
 
 def test_manifest_rejects_unsupported_schema_version() -> None:
     with pytest.raises(ValidationError, match="schema_version"):
-        CaseManifest.model_validate({**_manifest().model_dump(), "schema_version": 2})
+        CaseManifest.model_validate({**case_manifest().model_dump(), "schema_version": 2})

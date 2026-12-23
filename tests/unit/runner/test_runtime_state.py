@@ -14,6 +14,7 @@ from ithrl.runner.runtime.state import (
     OwnedAttemptState,
     StateMeasurement,
 )
+from unit.runner.directory_race import swap_directory_on_open
 
 ATTEMPT_1 = "attempt-00000000000000000000000000000001"
 ATTEMPT_2 = "attempt-00000000000000000000000000000002"
@@ -163,7 +164,6 @@ def test_attempt_state_handles_a_directory_changed_before_open(
     def change_before_open(
         path: os.PathLike[str] | str,
         flags: int,
-        mode: int = 0o777,
         *,
         dir_fd: int | None = None,
     ) -> int:
@@ -175,7 +175,7 @@ def test_attempt_state_handles_a_directory_changed_before_open(
                 nested.mkdir()
             else:
                 nested.rmdir()
-        return open_path(path, flags, mode, dir_fd=dir_fd)
+        return open_path(path, flags, dir_fd=dir_fd)
 
     monkeypatch.setattr(state_module.os, "open", change_before_open)
 
@@ -204,12 +204,11 @@ def test_attempt_state_opens_wide_directories_one_at_a_time(
     def tracked_open(
         path: os.PathLike[str] | str,
         flags: int,
-        mode: int = 0o777,
         *,
         dir_fd: int | None = None,
     ) -> int:
         nonlocal peak_descriptors
-        descriptor = open_descriptor(path, flags, mode, dir_fd=dir_fd)
+        descriptor = open_descriptor(path, flags, dir_fd=dir_fd)
         assert not os.get_inheritable(descriptor)
         active_descriptors.add(descriptor)
         peak_descriptors = max(peak_descriptors, len(active_descriptors))
@@ -310,28 +309,12 @@ def test_attempt_state_refuses_a_directory_swapped_for_a_symlink(
     external.mkdir()
     protected = external / "keep.txt"
     protected.write_text("keep", encoding="utf-8")
-    open_path = state_module.os.open
-    swapped = False
-
-    def swap_before_open(
-        path: os.PathLike[str] | str,
-        flags: int,
-        mode: int = 0o777,
-        *,
-        dir_fd: int | None = None,
-    ) -> int:
-        nonlocal swapped
-        if path == "nested" and dir_fd is not None and not swapped:
-            swapped = True
-            nested.rmdir()
-            nested.symlink_to(external, target_is_directory=True)
-        return open_path(path, flags, mode, dir_fd=dir_fd)
-
-    monkeypatch.setattr(state_module.os, "open", swap_before_open)
+    swap_directory_on_open(monkeypatch, nested, external)
 
     with pytest.raises(AttemptStateError, match="cannot inspect"):
         state.measure()
 
+    assert nested.readlink() == external
     assert protected.read_text(encoding="utf-8") == "keep"
 
 

@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -333,3 +334,81 @@ def test_dependency_snapshot_gate(
         check=False,
     )
     assert (result.returncode == 0) is succeeds
+
+
+def test_ci_matrix_scheduling_preserves_coverage_and_serial_schedule() -> None:
+    tools = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]
+    defaults = tools["pytest"]["addopts"]
+    assert "--cov=ithrl" in defaults
+    assert "--cov-branch" in defaults
+    assert "--no-cov" not in defaults
+    assert tools["coverage"]["report"]["fail_under"] >= 95
+    jobs = CI["jobs"]
+    ordinary = jobs["test"]["steps"][-1]
+    package = jobs["package-test"]["steps"][-1]
+    for name in ("test", "package-test"):
+        job = jobs[name]
+        assert job["strategy"]["matrix"]["python-version"] == ["3.12", "3.13", "3.14"]
+        assert job["strategy"]["fail-fast"] is False
+        assert "continue-on-error" not in job
+        assert "continue-on-error" not in job["steps"][-1]
+    assert ordinary["env"]["SERIAL"] == (
+        "${{ github.event_name == 'schedule' && matrix.python-version == '3.14' }}"
+    )
+    coverage = "${{ matrix.python-version != '3.14' && '--no-cov' || '' }}"
+    assert coverage in ordinary["run"]
+    for serial in ("true", "false"):
+        # Capture the actual Bash argument expansion, including the empty serial array.
+        script = ordinary["run"].replace(coverage, "")
+        result = subprocess.run(  # noqa: S603 - checked-in step with a local uv stand-in.
+            ["/bin/bash", "-ec", 'uv() { printf "%s\\n" "$@"; }\n' + script],
+            env={"SERIAL": serial, "PATH": os.defpath},
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        args = result.stdout.splitlines()
+        assert args[:2] == ["run", "pytest"]
+        assert "--ci-test-report" in args
+        assert "--no-cov" not in args
+        assert "--ignore=tests/packaging" in args
+        if serial == "true":
+            assert "-n" not in args
+        else:
+            assert args[args.index("-n") + 1] == "3"
+            assert "--dist=loadfile" in args
+            assert "--max-worker-restart=0" in args
+    args = package["run"].split()
+    assert "ITHRL_DIST_DIR" in package["env"]
+    assert args[args.index("-n") + 1] == "2"
+    assert {
+        "tests/packaging",
+        "--ci-test-report",
+        "--dist=load",
+        "--maxschedchunk=1",
+        "--max-worker-restart=0",
+    } <= set(args)
+
+
+@pytest.mark.parametrize(
+    ("full", "result", "ok"),
+    [
+        ("true", "success", True),
+        ("true", "failure", False),
+        ("true", "skipped", False),
+        ("false", "skipped", True),
+        ("false", "failure", False),
+    ],
+)
+def test_required_python_summary(full: str, result: str, ok: bool) -> None:
+    summary = CI["jobs"]["python-tests"]
+    assert summary["if"] == "always()"
+    step = summary["steps"][0]
+    assert step["env"]["TEST_RESULT"] == "${{ needs.test.result }}"
+    completed = subprocess.run(  # noqa: S603 - checked-in summary with synthetic job results.
+        ["/bin/bash", "-ec", step["run"]],
+        env={"CLASSIFICATION_RESULT": "success", "FULL_VALIDATION": full, "TEST_RESULT": result},
+        capture_output=True,
+        check=False,
+    )
+    assert (completed.returncode == 0) is ok

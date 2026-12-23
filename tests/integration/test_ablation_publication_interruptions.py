@@ -19,7 +19,6 @@ from typing import Literal
 import pytest
 from typer.testing import CliRunner
 
-from integration.test_comparison_preparation_cli import Inputs, arguments, inputs
 from ithrl.cli import app
 from ithrl.cli.comparison_preparation import (
     load_preparation_report,
@@ -28,6 +27,7 @@ from ithrl.cli.comparison_preparation import (
 from ithrl.cli.output import ExitCode
 from ithrl.comparison.contracts import load_comparison_configuration
 from ithrl.experiment import parse_experiment_toml
+from native_support.comparison_cli import Inputs, arguments, inputs
 from native_support.smoke import protected_tree
 
 if sys.platform != "linux":

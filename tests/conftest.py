@@ -9,6 +9,7 @@ from typing import cast
 import pytest
 from platformdirs import user_data_path
 
+from ci_report import CIReport
 from native_support.smoke import PROFILES, Profile, SmokeOptions
 
 
@@ -30,6 +31,11 @@ def isolated_application_data(
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--ci-test-report",
+        action="store_true",
+        help="Check CI worker completion and report timings",
+    )
     group = parser.getgroup(
         "native smoke", "Separately approved, budget-limited native smoke tests"
     )
@@ -41,9 +47,27 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group.addoption("--native-capability-digest", default=None)
 
 
+@pytest.hookimpl(tryfirst=True)
+def pytest_cmdline_main(config: pytest.Config) -> None:
+    # xdist's watcher launches a fresh subprocess before pytest_configure and
+    # clears its own flag there. One approval must never authorize a second run.
+    if config.getoption("native_smoke") is not None and config.getoption("looponfail", False):
+        raise pytest.UsageError("native smoke requires serial execution without --looponfail")
+
+
 def pytest_configure(config: pytest.Config) -> None:
+    worker = hasattr(config, "workerinput")
+    distributed = config.getoption("dist", "no") != "no" and bool(config.getoption("tx", ()))
     if config.getoption("native_smoke") is not None:
+        if distributed or worker:
+            raise pytest.UsageError("native smoke requires serial execution")
         _options(config)
+    if config.getoption("ci_test_report") and not worker:
+        workers = config.getoption("numprocesses", None) if distributed else 0
+        if distributed and not workers:
+            raise pytest.UsageError("--ci-test-report requires a fixed worker count")
+        covered = bool(config.getoption("cov_source", ())) and not config.getoption("no_cov", False)
+        config.pluginmanager.register(CIReport(workers, covered=covered))
 
 
 def _options(config: pytest.Config) -> SmokeOptions:

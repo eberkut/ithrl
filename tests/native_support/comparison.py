@@ -119,6 +119,27 @@ class CountedFixtureRunner(CountingRunner):
         )
 
 
+class RecordedCalls(CountedFixtureRunner):
+    @override
+    async def run(
+        self, attempt: PreparedAttempt, *, runtime_deadline: float | None = None
+    ) -> RunResult:
+        result = await super().run(attempt, runtime_deadline=runtime_deadline)
+        calls = attempt.execution_plan.capability.provider_calls_per_attempt
+        return result.model_copy(
+            update={
+                "provider": attempt.execution_plan.capability.provider,
+                "endpoint": attempt.execution_plan.capability.endpoint,
+                "accounting": result.accounting.model_copy(
+                    update={
+                        "provider_calls_started": calls,
+                        "provider_calls_completed": calls,
+                    }
+                ),
+            }
+        )
+
+
 @dataclass
 class ComparisonFixture:
     evidence: CaseEvidence

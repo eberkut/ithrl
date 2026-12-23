@@ -11,6 +11,7 @@ from collections.abc import Callable
 from io import BytesIO
 from pathlib import Path
 from typing import Any, BinaryIO
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -259,6 +260,22 @@ def test_complete_output_is_refused_when_process_group_termination_is_unverified
         asyncio.run(_run(tmp_path, _prepare("describe")))
     assert refused.value.code is RunnerErrorCode.SAFETY
     assert refused.value.report.process_outcome == "unknown"
+
+
+def test_second_stream_cannot_write_after_first_fills_shared_capacity() -> None:
+    async def capture() -> None:
+        usage = runtime_process._Usage()
+        lock = asyncio.Lock()
+        stdout, stderr = BytesIO(), BytesIO()
+        await runtime_process._write_output(stdout, b"full", usage, 4, lock)
+        assert usage.output_bytes == 4
+        with pytest.raises(runtime_process._OutputLimitExceeded):
+            await runtime_process._write_output(stderr, b"x", usage, 4, lock)
+        assert usage.output_bytes == 4
+        assert stdout.getvalue() == b"full"
+        assert stderr.getvalue() == b""
+
+    asyncio.run(capture())
 
 
 def test_stdout_stop_preserves_every_complete_line_in_the_matching_chunk() -> None:
@@ -877,6 +894,21 @@ def test_state_monitor_finishes_inspection_before_cleanup(
 
     assert termination_started_before_measurement_finished
     assert cancelled.report.cleanup_outcome == "verified"
+
+
+def test_monitor_failure_stops_the_child_even_when_final_state_is_measurable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    measure = AsyncMock(side_effect=AttemptStateError("state inspection failed"))
+    monkeypatch.setattr(runtime_process, "_measure_state_without_abandoning", measure)
+    with pytest.raises(ProcessRuntimeError) as raised:
+        asyncio.run(_run(tmp_path, _prepare("sleep", "60")))
+
+    measure.assert_awaited_once()
+    assert raised.value.code is RunnerErrorCode.SAFETY
+    assert raised.value.report.process_outcome == "terminated"
+    assert raised.value.report.cleanup_outcome == "verified"
+    assert not (tmp_path / "state" / ATTEMPT_ID).exists()
 
 
 def test_unmeasurable_final_state_is_a_safety_failure(tmp_path: Path) -> None:

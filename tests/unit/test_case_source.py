@@ -15,14 +15,10 @@ from pydantic import ValidationError
 
 from ithrl.adapters import parse_session
 from ithrl.case import (
-    CaptureFacts,
     CaseEvidence,
     CaseExistsError,
     CaseFormatError,
-    CaseManifest,
     CaseWorkspace,
-    ProvenanceFacts,
-    ReplayFacts,
     SourceArtifact,
     UnsafeCasePathError,
     case_digest,
@@ -31,34 +27,9 @@ from ithrl.case import (
 from ithrl.case import filesystem as case_filesystem
 from ithrl.case import source as case_source
 from ithrl.context import ContextGraph, ContextNode, SourceRecordSelector, content_digest
+from unit.case_fixtures import EXPERIMENT, case_manifest
 
-EXPERIMENT = """\
-schema_version = 1
-kind = "deterministic"
-
-[oracle]
-type = "tool-call"
-name = "exec_command"
-"""
 FIXTURES = Path(__file__).parents[1] / "fixtures"
-
-
-def _manifest() -> CaseManifest:
-    return CaseManifest(
-        adapter="synthetic",
-        adapter_version="0.1",
-        captured_at="2026-09-01T12:00:00+02:00",
-        provider="fake",
-        endpoint="local",
-        model_requested="deterministic",
-        capture=CaptureFacts(request="provider-request", completeness="complete"),
-        replay=ReplayFacts(state="self-contained", environment="local"),
-        provenance=ProvenanceFacts(
-            source="synthetic-fixture",
-            inference_call_id="call-1",
-            trace_schema="synthetic-v1",
-        ),
-    )
 
 
 def _request() -> dict[str, Any]:
@@ -101,7 +72,7 @@ def test_removal_domain_uses_request_paths_only_for_the_fixed_input() -> None:
         digest=content_digest({"ordinal": 0}),
     )
     evidence = CaseEvidence(
-        manifest=_manifest(),
+        manifest=case_manifest(),
         request=request,
         context=ContextGraph(nodes=(*_nodes(request), record)),
         default_experiment=EXPERIMENT,
@@ -162,7 +133,7 @@ def _create_case(
     request = _request()
     return CaseWorkspace.create(
         path,
-        manifest=_manifest(),
+        manifest=case_manifest(),
         request=request,
         nodes=_nodes(request),
         default_experiment=EXPERIMENT,
@@ -263,11 +234,13 @@ def test_case_digest_sorts_sources_and_includes_every_identity() -> None:
     request = _request()
     nodes = _nodes(request)
     sources = _artifacts()
-    original = case_digest(_manifest(), request, nodes, source_artifacts=sources)
+    original = case_digest(case_manifest(), request, nodes, source_artifacts=sources)
 
-    assert original == case_digest(_manifest(), request, nodes, source_artifacts=reversed(sources))
+    assert original == case_digest(
+        case_manifest(), request, nodes, source_artifacts=reversed(sources)
+    )
     assert original != case_digest(
-        _manifest(),
+        case_manifest(),
         request,
         nodes,
         source_artifacts=(
@@ -280,7 +253,7 @@ def test_case_digest_sorts_sources_and_includes_every_identity() -> None:
         ),
     )
     assert original != case_digest(
-        _manifest(),
+        case_manifest(),
         request,
         nodes,
         source_artifacts=(
@@ -292,14 +265,14 @@ def test_case_digest_sorts_sources_and_includes_every_identity() -> None:
             ),
         ),
     )
-    assert original != case_digest(_manifest(), request, nodes, source_artifacts=())
+    assert original != case_digest(case_manifest(), request, nodes, source_artifacts=())
 
 
 def test_no_source_call_shape_remains_supported(tmp_path: Path) -> None:
     request = _request()
     workspace = CaseWorkspace.create(
         tmp_path / "case",
-        manifest=_manifest(),
+        manifest=case_manifest(),
         request=request,
         nodes=_nodes(request),
         default_experiment=EXPERIMENT,
@@ -308,7 +281,7 @@ def test_no_source_call_shape_remains_supported(tmp_path: Path) -> None:
     evidence = workspace.load()
 
     assert evidence.source_artifacts == ()
-    assert evidence.digest == case_digest(_manifest(), request, _nodes(request))
+    assert evidence.digest == case_digest(case_manifest(), request, _nodes(request))
     assert not (workspace.root / "source").exists()
 
 

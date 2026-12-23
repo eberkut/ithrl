@@ -10,7 +10,6 @@ from typing import Any
 import pytest
 from typer.testing import CliRunner
 
-from integration.test_comparison_preparation_cli import Inputs, arguments, inputs
 from ithrl.behavior import FinalResponseTarget
 from ithrl.cli import app
 from ithrl.cli.output import ExitCode
@@ -26,6 +25,7 @@ from ithrl.runner import PreparedAttempt, RunResult
 from ithrl.runner.contracts import RunnerError, RunnerErrorCode
 from ithrl.runner.fake import FakeRunner
 from ithrl.synthetic import extract_inference
+from native_support.comparison_cli import Inputs, arguments, inputs
 
 
 @pytest.fixture(autouse=True)
