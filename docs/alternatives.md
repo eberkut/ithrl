@@ -1,28 +1,35 @@
+---
+description: Search for up to two smaller contexts that preserve a behavior using the bundled example and fresh confirmation.
+---
+
 # Discover alternative contexts
 
 `ithrl alternatives` searches for up to two smaller contexts that preserve a fixed behavior.
 When two are selected, each retains a context item the other removes, and their reconstructed
-inputs differ. This distinguishes their structure. They may still convey the same
-information, and other preserving contexts may exist.
+inputs differ. They may still convey the same information. Other contexts could also preserve
+the behavior.
 
 For a known change, use [context comparison](comparison.md). To test every eligible removal
 from one candidate, use [single-removal ablation](ablation.md).
 
-Install `ithrl[alternatives]` or `ithrl[all]`. Preparation and result publication require Linux
-with atomic no-replace rename support.
+The bundled example finds one smaller context. It lets you check which instructions survived
+before testing whether the context preserves the behavior.
 
-The walkthrough runs without a provider. Native alternative discovery remains unqualified
-on Codex and Copilot. The [qualification study](research/explanation-qualification.md)
-reports controlled native runs and the limits of ordinary-session evidence.
-Native collection requires separate authorization and `--acknowledge-model-execution`.
-The runner must keep returned actions visible and deny execution.
+Use `ithrl[alternatives]` or `ithrl[all]` on Linux with a filesystem that supports atomic
+no-replace renames for plans and results. The example makes no provider requests.
+
+[Native use on ordinary Codex and Copilot sessions](research/explanation-qualification.md)
+has not been validated. Native runs require separate authorization and
+`--acknowledge-model-execution`. The runner must keep returned actions visible and deny execution.
 
 ## Prepare a local plan
 
 [Create or reuse the example profile](comparison.md#export-the-example-profile) in
 `ithrl-compare-demo/`.
 
-Prepare a new private plan with explicit preservation settings and resource ceilings:
+Prepare a private plan. The example reserves up to
+[143 attempts](#configure-the-investigation-and-budget) to search for alternatives and test them
+against the original. It allows a decrease of up to 20 percentage points in the match probability.
 
 ```bash
 ithrl prepare alternatives ithrl-compare-demo/case \
@@ -35,9 +42,10 @@ ithrl prepare alternatives ithrl-compare-demo/case \
 
 Preparation writes `alternatives-plan/profile.json`. The report shows how many removal groups
 are available, which edit applies to candidates and the limits on attempts, calls and time.
-The reference is always the full original context. Preparation starts no harness, detects no
-credentials and collects no observations. `structurally-prepared; native-admission-unchecked`
-describes a draft, not permission or qualification for native execution.
+The reference is always the full original context. The status
+`structurally-prepared; native-admission-unchecked` means ithrl wrote the plan without starting
+a harness, checking credentials or collecting observations. Native execution would still require
+separate checks and authorization.
 
 Inspect the plan without creating a run or opening the observation database:
 
@@ -45,15 +53,15 @@ Inspect the plan without creating a run or opening the observation database:
 ithrl alternatives discover ithrl-compare-demo/alternatives-plan --dry-run --format json
 ```
 
-The example settings exercise a deterministic fake runner. They are not a general sample-size or
-wall-time recommendation. A budget that admits the workflow does not guarantee a useful result.
+Check the attempt limit and zero provider-call allowance. The sample counts and time limit suit
+the deterministic example. A larger budget alone cannot guarantee a useful result.
 
 ## Discover, review and confirm
 
 Discovery selects the contexts. Confirmation tests exactly those selections. If a candidate
 fails, the workflow cannot substitute another one.
 
-Use a new [private observation store](results.md#budget-a-staged-run) for this run.
+Use a new [private observation store](recovery.md#budget-a-staged-run) for this run.
 
 ### 1. Discover and calibrate candidates
 
@@ -62,14 +70,14 @@ ithrl alternatives discover ithrl-compare-demo/alternatives-plan \
   --observation-store ithrl-compare-demo/alternatives-observations.sqlite --format json
 ```
 
-The command calibrates the original, explores whole-record removals, freezes up to two contexts
-and calibrates each selected context against fresh original observations. The report supplies
+The command calibrates the original, tries removing whole records and selects up to two contexts.
+It calibrates each selection against fresh observations of the original. The report supplies
 `run_id`. Successful discovery reaches `phase: review`. If the phase is `stopped`, inspect the
 refusal. Only [interrupted runs](#resume-an-interrupted-run) can continue discovery.
 
 ### 2. Review the selected contexts
 
-Replace `RUN_ID` with the identifier from the previous step.
+Replace `RUN_ID` with the `run_id` reported by `ithrl alternatives discover`.
 
 ```bash
 ithrl inspect alternatives ithrl-compare-demo/case/.runs/RUN_ID --format json
@@ -140,7 +148,7 @@ For a second selected member, use `members[1]` and a new filename such as `membe
 
 Match `removed_context_ids` to the `id` values in `CASE/context.jsonl`. For any paragraph
 removal in `mutation.edits`, match the field and section IDs to
-[`ithrl inspect sections CASE --format json`](comparison.md#select-records-and-text).
+[`ithrl inspect sections CASE --format json`](selections.md#select-records-and-text).
 Follow the source references privately to check whether the removed material changes the task.
 
 ## Use a selected alternative for ablation
@@ -215,7 +223,7 @@ branches and, for each of two possible members, calibration and fresh confirmati
 ```
 
 The example reserves **143 attempts** with `s = 4` and `O = C = 20`. The
-[shared limits](results.md#budget-a-staged-run) cover review time, pacing and the confirmation
+[shared limits](recovery.md#budget-a-staged-run) cover review time, pacing and the confirmation
 window for both members. Preparation also reserves space for each proposal and its effective
 removals, including proposals rejected before sampling. If the evidence would exceed the
 snapshot limits, lower `max_proposals` to narrow discovery while keeping the confirmation
@@ -225,13 +233,13 @@ sample counts unchanged.
 
 `--selection SELECTION` accepts a private `ContextSelection` containing one source-bound
 paragraph-removal edit and no whole-record removals. Obtain eligible fields and section IDs with
-`ithrl inspect sections CASE`; the [selection guide](comparison.md#select-records-and-text)
+`ithrl inspect sections CASE`; the [selection guide](selections.md#select-records-and-text)
 describes the descriptor. The edit stays fixed on every discovered and selected candidate.
 Discovery cannot remove its edited record. The reference always remains the full, unedited
 original, so preservation concerns the combined paragraph and whole-record intervention.
 
 Saved reduced contexts, arbitrary text appends, tool output span edits and repair grading are
-outside this workflow. A saved selection grants no preserving status and supplies no samples.
+outside this workflow. You must test preservation with fresh observations for each selection.
 
 ## Interpret preservation
 
@@ -250,7 +258,7 @@ Within each arm, the method assumes independent, stationary valid Bernoulli atte
 Confirmation must be independent of discovery. The error allocation controls the risk of
 falsely confirming preservation for any selected member, even when the two results are
 correlated. Operational errors can leave the run incomplete. They never count as nonmatches.
-Observations with a known model mismatch receive no sample credit.
+Observations from a known mismatched model do not count toward the sample.
 
 Check [each member's result](results.md#inspect-alternative-contexts) after confirmation.
 One confirmed member gives you one reproducer. Two give you structural alternatives.
@@ -264,12 +272,12 @@ relax them after seeing confirmation.
 
 ## Resume an interrupted run
 
-[Check the phase and saved files](results.md#continue-a-staged-run) before resuming.
+[Check the phase and saved files](recovery.md#continue-a-staged-run) before resuming.
 
 ```bash
 ithrl alternatives resume ithrl-compare-demo/case/.runs/RUN_ID --format json
 ```
 
-After selection, `resume` can continue calibration or confirmation. It cannot restart discovery
-or change the selected contexts or sample counts. The run directory contains
+After selection, `resume` continues calibration or confirmation with the same contexts and sample
+counts. Discovery cannot restart. The run directory contains
 `alternatives-state.json` and the state of each comparison.

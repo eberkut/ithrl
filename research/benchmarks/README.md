@@ -177,8 +177,8 @@ Logs and a semantic result receipt remain in the new output directory.
 
 Expect fifteen reference variants across the two tasks, matching
 [verification.json](verification.json). The replay accepts only reviewed fixtures from `tasks.json`.
-The product grader below replays seventeen repairs across four bundles through a separate
-test-reporting implementation to expose implementation disagreements.
+The [product grader](#grader-integration) replays seventeen repairs across four bundles through
+a separate test-reporting implementation to expose disagreements.
 
 The control and budget helpers import ithrl. First prepare its development environment using
 the [contributor setup](../../CONTRIBUTING.md#development-setup):
@@ -270,7 +270,9 @@ content-only Git application, fixed verifiers, isolation and operational-error h
 Bundle and grading-output parents must already exist and pass controlling-directory validation;
 new output directories are private.
 
-Prepare the four task bundles and replay the reviewed repairs through the product grader:
+Use the [replay environment](#reproduce) with system Python 3.12.3 and the pinned packages in
+[`requirements.txt`](requirements.txt). In the same shell, prepare the four task bundles and
+replay the reviewed repairs through the product grader:
 
 ```sh
 uv run --locked --offline --no-sync python research/benchmarks/prepare_grading.py \
@@ -278,8 +280,8 @@ uv run --locked --offline --no-sync python research/benchmarks/prepare_grading.p
   --output "$task_output/grading"
 ```
 
-Use the prepared system-Python environment and pinned package map above. The helper writes private
-bundle/configuration files, unified repair patches and a grading receipt. Expect seventeen checks:
+The helper writes private bundle and configuration files, unified repair patches and a grading
+receipt. Expect seventeen checks:
 the fifteen reviewed variants plus a correction against each changed-defect source. Empty patches
 are rejected before testing. The upstream migration repair's changelog edit is omitted from its
 proposed patch and recorded as a non-code adaptation; its source repair and original dataset patch

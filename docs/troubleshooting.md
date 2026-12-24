@@ -1,3 +1,7 @@
+---
+description: Resolve selection errors, native preflight failures, budget refusals and interrupted experiments.
+---
+
 # Troubleshooting
 
 Follow the error's `next_action` and keep its private evidence. For structured output, add
@@ -34,7 +38,8 @@ execution. Native dry-run can start bounded, network-denied local probes without
 | `capability-profile-mismatch` | A runtime or configuration change can change the capability digest. Preflight a new experiment against the current installation; preserve the old run and its pinned identity. |
 | `runner-evidence-mismatch` | Use a runner that matches the harness recorded in the case. |
 | `observation-store-unavailable` | Choose a writable store inside a private user-owned directory. |
-| `storage-overlap` | Move disposable storage outside the protected case and original workspace. |
+| `storage-overlap` | Keep ithrl's data directory outside the original workspace. In ithrl 0.6.1, native detection also rejects the default case location. [Extract a new case](comparison.md#1-select-the-response) with `--output` outside both directories. |
+| `codex-unavailable` | Check that Bubblewrap works and that the isolation probe can create and remove a private directory under `/var/tmp`. |
 | `input-token-limit-unenforceable` | Neither current native profile enforces a hard input-token cap. Proceed without that option only if an uncapped input-token count is acceptable. |
 
 Keep permission checks enabled and saved state unchanged. Unsupported protocol or safety behavior
@@ -124,9 +129,9 @@ requests; inspecting a saved profile with `--dry-run` starts no harness.
 | `model-execution-not-acknowledged` | Inspect the complete plan and set an explicit provider-call budget before authorizing model requests with `--acknowledge-model-execution`. Acknowledgement cannot enable an unsupported operation. |
 | `resume-input-conflict` | Use `ithrl fuzz RUN_OR_RESULT --resume` without overriding configuration, profile, workspace or observation store. Resume preserves the original limits. |
 
-Use `--dry-run --resume` to inspect a saved fuzz campaign without starting a harness. See
-[fuzz results](results.md#fuzz-results) for terminal outcomes, saved evidence and publication
-recovery.
+[Preview the campaign and resolve pending attempts](recovery.md#resume-a-fuzzing-campaign)
+before resuming. See [fuzz results](results.md#fuzz-results) for terminal outcomes and saved
+evidence.
 
 ## Comparison setup and resume
 
@@ -143,7 +148,7 @@ Preparation leaves current native admission unchecked and grants no execution au
 | `preparation-execution-input-conflict` | Use exactly one of `--profile` and `--preflight`. Supply `--experiment` only with a receipt. |
 | `recorded-experiment-mismatch` / `preparation-oracle-mismatch` | Prefer an existing comparison profile, or use the exact saved resolved experiment associated with the receipt. Do not reconstruct a missing predicate or relax identity checks. |
 | `retained-preservation-unproven` | Supply a compatible result with complete eligible preservation confirmation, or explicitly choose `--proposal` to prepare the saved selection without a preservation claim. |
-| `preparation-removal-required` | For `--remove`, use record IDs from `CASE/context.jsonl`. For `--section`, use `ithrl inspect sections CASE`. For `--span`, use `ithrl inspect tool CASE` and [select the text range](comparison.md#select-tool-output-text). |
+| `preparation-removal-required` | For `--remove`, use record IDs from `CASE/context.jsonl`. For `--section`, use `ithrl inspect sections CASE`. For `--span`, use `ithrl inspect tool CASE` and [select the text range](selections.md#select-tool-output-text). |
 | `preparation-output-exists` | Choose a new absent output directory. Preparation never replaces an existing bundle. |
 | `preparation-atomic-publication-unsupported` | Publish on Linux with `renameat2(RENAME_NOREPLACE)` support in libc, the kernel and destination filesystem. Other platforms refuse before writing. |
 | `capability-profile-mismatch` / `preparation-profile-mismatch` during detection | Check the native installation and proxy/certificate environment against the source profile. Copilot SDK paths also bind capability identity. Acquire a fresh source profile with the intended target and native choices, then prepare a new bundle; preserve the old pinned inputs. See [native handoff](comparison.md#verify-the-native-handoff). |
@@ -161,7 +166,7 @@ Preparation leaves current native admission unchecked and grants no execution au
 | `invalid-comparison-session` | Use the canonical run directory and original observation store. |
 | `result-destination-conflict` | Preserve the file at the reported result path elsewhere, then resume to publish the saved evidence. |
 | `freshness-expired` or `wall-time-exhausted` | Inspect the saved incomplete result. The frozen deadline cannot be extended by resuming; a new plan needs a new run. |
-| `comparison-input-or-execution-refused` | Check the frozen inputs and implementation. Use offline inspection to read retained results without resuming them. |
+| `comparison-input-or-execution-refused` | Check the protected paths and keep the triggering input in both contexts. [Identify earlier user messages](comparison.md#2-choose-the-message) with `inspect sections`. For Codex, check the [supported triggers](native-runs.md#codex-reconstruction) and [tool output limit](native-runs.md#codex-tool-output-limits). Use offline inspection to read retained results without resuming them. |
 
 For execution failures, inspect `error_category` and `attempt_evidence.reason_code` under
 `blocks[].attempts[].observation` in the private result before starting another run. Keep raw
@@ -171,7 +176,7 @@ responses private.
 
 Use `ithrl inspect alternatives`, `ithrl inspect interaction` or `ithrl inspect ablate` with the
 run directory and `--format json`. Check the recorded charges and
-[what the phase allows](results.md#continue-a-staged-run) before continuing.
+[what the phase allows](recovery.md#continue-a-staged-run) before continuing.
 
 | Symptom | Next action |
 | --- | --- |
@@ -219,7 +224,7 @@ without copying native messages, bodies or request identifiers. Structured Copil
 | Reason code | Next action |
 | --- | --- |
 | `provider-quota-exceeded` | Check the account's remaining quota and reset date. Continue only after capacity is available and the saved run remains eligible for resume. |
-| `provider-authentication-required` | Authenticate through Copilot and check the credential selection described above. |
+| `provider-authentication-required` | Authenticate through Copilot and check [which credential Copilot uses](#authentication-and-certificate-trust). |
 | `provider-payment-required` | Check billing and plan entitlement before making another request. |
 | `provider-access-denied` | Check account, organization and model access through Copilot. |
 | `provider-rate-limited` | Wait for the provider's rate limit to clear; inspect the saved run before continuing. |

@@ -11,7 +11,7 @@
       "appdirs": "1.4.4",
       "toml": "0.10.2",
       "pluggy": "1.7.0",
-      "django": "5.2.19",
+      "django": "5.2.20",
       "sqlparse": "0.6.1",
       "pygments": "2.21.0"
     }

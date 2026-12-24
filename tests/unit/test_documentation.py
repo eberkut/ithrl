@@ -10,6 +10,7 @@ import sys
 import tomllib
 from html.parser import HTMLParser
 from importlib import import_module
+from importlib.metadata import version
 from pathlib import Path
 from typing import override
 from urllib.parse import unquote, urlsplit
@@ -29,24 +30,33 @@ from ithrl.ablation.contracts import AblationConfiguration
 from ithrl.alternatives.contracts import AlternativesConfiguration
 from ithrl.cli import app
 from ithrl.comparison.contracts import ComparisonConfiguration, ComparisonConfirmation
+from ithrl.comparison.engine import comparison_budget_bounds, comparison_budget_refusal
+from ithrl.execution.budget import SamplingAttemptCost
+from ithrl.execution.contracts import MAX_PROVIDER_CALLS_PER_ATTEMPT
 from ithrl.fuzz.configuration import FuzzConfiguration
 from ithrl.interactions.contracts import InteractionConfiguration
 from ithrl.mutation import ContextSelection
 from ithrl.preparation import ReductionPreparationSettings
+from ithrl.runner.runtime import PROCESS_CANCELLATION_GRACE_SECONDS
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 SITE_PAGES = frozenset(
     {
         "index.md",
+        "getting-started.md",
         "agent-skill.md",
+        "inspection.md",
         "native-runs.md",
         "reduction.md",
         "fuzzing.md",
         "comparison.md",
+        "selections.md",
         "alternatives.md",
         "interactions.md",
         "ablation.md",
         "results.md",
+        "recovery.md",
+        "costs.md",
         "cli.md",
         "troubleshooting.md",
         "measurements.md",
@@ -133,6 +143,22 @@ def test_walkthrough_inputs_match_their_contracts() -> None:
         settings["limits"].setdefault("attempt_timeout_seconds", timeout)
         assert settings["limits"]["attempt_timeout_seconds"] == timeout
         model.model_validate_json(json.dumps(settings))
+
+
+def test_saved_session_walkthrough_budgets_the_declared_removal() -> None:
+    example = guide_example("comparison.md", "3. Configure the comparison")
+    config = ComparisonConfiguration.from_toml(example.replace("CONTEXT_ID", "ctx-example"))
+    assert config.objective == "degradation"
+    assert not config.reference.removed_context_ids
+    assert config.candidate.removed_context_ids == ("ctx-example",)
+    cost = SamplingAttemptCost(
+        provider_calls=MAX_PROVIDER_CALLS_PER_ATTEMPT,
+        runner_seconds=config.limits.attempt_timeout_seconds + PROCESS_CANCELLATION_GRACE_SECONDS,
+    )
+    assert comparison_budget_refusal(config, cost) is None
+    bounds = comparison_budget_bounds(config, cost)
+    assert bounds.planned_attempts == 44
+    assert bounds.planned_provider_calls == config.limits.max_provider_calls == 704
 
 
 def test_open_cli_ranges_match_the_configuration_models() -> None:
@@ -230,6 +256,7 @@ def test_site_build_publishes_only_allowlisted_sources(site_sources: Path) -> No
     result = _build_site(site_sources)
     assert result.returncode == 0, result.stdout + result.stderr
     site = site_sources / ".local/site"
+    published_ids: dict[str, set[str]] = {}
     for page in SITE_PAGES:
         relative = Path(page)
         target = site / (
@@ -239,8 +266,22 @@ def test_site_build_publishes_only_allowlisted_sources(site_sources: Path) -> No
         )
         assert target.is_file()
         assets = _PageAssets()
-        assets.feed(target.read_text(encoding="utf-8"))
+        html = target.read_text(encoding="utf-8")
+        assets.feed(html)
+        published_ids[target.parent.relative_to(site).as_posix()] = assets.ids
         assert assets.urls
+        assert "ithrl" in assets.metadata["og:title"]
+        assert assets.metadata["description"] == assets.metadata["og:description"]
+        assert assets.metadata["description"].strip()
+        if page == "index.md":
+            # The stock mobile menu omits nested sections and external links.
+            menu = html.partition('id="bottom-sidebar"')[2].partition("</dialog>")[0]
+            assert 'href="research/"' in menu
+            assert 'href="decisions/"' in menu
+            assert 'href="https://github.com/eberkut/ithrl/blob/main/ROADMAP.md"' in menu
+        if page == "cli.md":
+            assert f"<title>{assets.metadata['og:title']}</title>" in html
+            assert '<pre tabindex="0">' in html
         if page == "native-runs.md":
             # Preserve incoming links after moving the task procedures to separate guides.
             assert {
@@ -262,6 +303,14 @@ def test_site_build_publishes_only_allowlisted_sources(site_sources: Path) -> No
             asset = target.parent / unquote(parsed.path)
             assert asset.is_file(), f"Missing asset in {page}: {url}"
             assert asset.stat().st_size > 0
+    # MkDocs cannot validate the absolute site links in the GitHub and PyPI README.
+    readme = (PROJECT_ROOT / "README.md").read_text(encoding="utf-8")
+    for link in re.findall(r"\]\(https://eberkut\.github\.io/ithrl/([^)]*)\)", readme):
+        path, _, fragment = link.partition("#")
+        page_ids = published_ids[Path(path).as_posix()]
+        assert not fragment or fragment in page_ids, link
+    notices = (site / "third-party-notices.txt").read_text(encoding="utf-8")
+    assert f"mkdocs-shadcn {version('mkdocs-shadcn')}" in notices
     assert not (site / "receipt.json").exists()
     assert not list(site.rglob("*.md"))
     search = json.loads((site / "search/search_index.json").read_text(encoding="utf-8"))
@@ -304,10 +353,13 @@ class _PageAssets(HTMLParser):
         super().__init__()
         self.urls: list[str] = []
         self.ids: set[str] = set()
+        self.metadata: dict[str, str] = {}
 
     @override
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         attributes = dict(attrs)
+        if tag == "meta" and (name := attributes.get("property") or attributes.get("name")):
+            self.metadata[name] = attributes.get("content") or ""
         if identifier := attributes.get("id"):
             self.ids.add(identifier)
         if tag == "script" or tag == "img":

@@ -4,7 +4,7 @@ Documentation site: third-party notices
 These notices cover the theme, fonts and browser assets distributed with the
 ithrl documentation site. They do not change ithrl's Apache-2.0 license.
 
-The site uses mkdocs-shadcn 0.12.2, with its bundled CSS, JavaScript, icons
+The site uses mkdocs-shadcn 0.13.0, with its bundled CSS, JavaScript, icons
 and unmodified fonts. Optional charting, mathematics and live-editing assets
 are excluded from the site. MkDocs supplies the browser search assets.
 
@@ -16,7 +16,7 @@ respective components:
 
 mkdocs-shadcn (theme)
 Copyright (c) 2026 asiffer
-https://github.com/asiffer/mkdocs-shadcn/blob/874c0f61ede638f2aadeca85957eb3b6a7d2d424/LICENSE
+https://github.com/asiffer/mkdocs-shadcn/blob/a6b2a87e7a8e7b201019d382f9123c4d6fb5b984/LICENSE
 
 shadcn/ui (theme design and components)
 Copyright (c) 2023 shadcn
@@ -155,7 +155,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 Geist, Geist Mono and Inter fonts
 --------------------------------
 
-The font metadata in mkdocs-shadcn 0.12.2 identifies:
+The font metadata in mkdocs-shadcn 0.13.0 identifies:
 
 Geist and Geist Mono, Version 1.401
 Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font.git)

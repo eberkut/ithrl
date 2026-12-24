@@ -1,3 +1,7 @@
+---
+description: Compare repeated lookups and their recorded results around compaction in saved Codex and GitHub Copilot sessions.
+---
+
 # Repeated operations across compaction
 
 This investigation asked whether operations after compaction repeated an earlier lookup, returned

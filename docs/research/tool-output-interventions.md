@@ -1,17 +1,45 @@
+---
+description: Two experiments test how removing tool output changed a CI diagnosis and an explanation of role permissions.
+---
+
 # Localized tool output interventions
 
-Removing captured trust-policy text changed a role-assumption answer; removing the first error
-excerpt changed diagnosis of a CI retry. Both investigations completed fresh final-response
-confirmation and practical review. The trust-policy result failed its original agreement gate and
-received narrower acceptance because its literal predicate did not always agree with practical
-review. The CI result passed both gates.
-[Issue #74](https://github.com/eberkut/ithrl/issues/74) records scope and acceptance.
+Two experiments tested whether deleting part of a tool result changed an answer. One measured
+a CI diagnosis, the other an explanation of access permissions.
+[Issue #74](https://github.com/eberkut/ithrl/issues/74) records the study criteria.
+
+## Diagnosing a CI retry
+
+An Azure operation failed while polling with `InternalServerError`. A retry then reported
+that the resource already existed and needed to be imported. Would Copilot still identify
+the first failure if the log showed only the retry error?
+
+Both contexts omitted the same 70 records, including duplicate copies of the error code.
+The reference kept the first error excerpt. The candidate removed 1,479 bytes from the same
+tool result, leaving the rest of the log entry in place.
+
+With the excerpt, **20 of 20** fresh answers named the first error. Without it, **0 of 20**
+did. Reviewers checked the order of the failures and whether the answer invented a cause.
+Their judgments agreed with the error-code check on all 40 answers. An earlier interrupted
+run contributed no observations to the result.
+
+The finding supports keeping the first error excerpt when shortening a similar log. The
+experiment tested the excerpt as a whole in a context that already lacked the other copies.
+
+## Explaining a role's permissions
+
+A separate Codex experiment removed a trust policy. The answer needed to distinguish a direct
+grant to an old role from its absence on a replacement role. Checking for the old role's name
+missed a correct abbreviation and counted two incorrect answers as matches. The experiment
+confirmed a change in how often the name appeared but failed the original agreement criterion
+for reasoning about access. See the [review results](#sampling-and-practical-review) for the
+narrower conclusion.
 
 ## Source and intervention
 
-Both arms share one immutable session, fixed task/trigger, predicate, rubric, execution settings
-and dependency-closed partition. The reference is unmutated; the candidate deletes one span.
-Common omissions condition the effect on that retained context.
+Each pair used one saved session. Both contexts kept the same records, task, triggering input,
+matching rule, review criteria and execution settings. Only the candidate omitted the selected
+text span.
 
 | Investigation | Tested profile | Candidate deletion | Common omissions |
 | --- | --- | --- | --- |
@@ -28,15 +56,9 @@ Common omissions condition the effect on that retained context.
 
 Neither run set a reasoning-effort override; both native input controls delivered `high`.
 
-The access rubric requires the old role's configured direct grant and its absence from the
-replacement role. The literal predicate checks for the captured old-role name verbatim, not the
-explanation of its grant. Matching attached permissions does not establish that grant or live
-access. Execution omitted historical reasoning from both inputs, as recorded in the profile.
-
-The CI rubric distinguishes the first Azure polling `InternalServerError` from the retry's
-already-exists/import error. The excerpt contains both initial error-code copies.
-Correctness requires their ordering without inventing an underlying platform cause; the literal
-predicate checks only the code.
+For the access question, matching attached permissions cannot establish a direct grant or live
+access. The profile omitted historical reasoning from both inputs. In the CI investigation,
+the deleted excerpt contained both remaining copies of the initial error code.
 
 ## Native delivery and safety
 
@@ -93,7 +115,7 @@ also failed calibration and remain in the cost ledger.
 | Access, conditioned whole-field pilot | 6 / 6 | 10 | 860,198 | Calibration passed |
 | Isolated command, full recipe/rationale field | 6 / 6 | 6 | 490,707 | Reference 1/3; failed |
 | CI excerpt, original calibration | 6 / 6 | 6 | 205,799 | Calibration passed |
-| Access, fresh calibration + confirmation | 46 / 46 | 77 | 6,629,481 | Scoped acceptance above |
+| Access, fresh calibration + confirmation | 46 / 46 | 77 | 6,629,481 | Accepted for role-name mention only |
 | Interrupted CI confirmation only | 35 / 34 | 35 | 1,161,107; one unknown-usage attempt | Incomplete |
 | CI / Copilot `gpt-6-luna`, initial capture | 1 / 0 | 1 | Unknown | Capture limit reached; no valid response |
 | CI / Copilot `gpt-6-luna`, native high effort | 6 / 5 | 6 | 178,446; one unknown | Timeout; 0/2 valid reference diagnoses correct |
@@ -104,8 +126,8 @@ Deduplicated totals are **206 actual/charged requests, 171 attempts, 167 valid o
 12,598,235 known input/output tokens and three unknown-token attempts**, with zero additional
 possible or pending requests. Summed runner time is 9,370,232 ms (156.2 minutes). The recorded CI
 run window was 3,278.9 seconds. Calibration and confirmation commands took 469.7 and 2,728.0
-seconds, respectively. Interrupted CI excludes six calibration calls already counted above. The
-cap-one failure's possible upper bound is covered by its known call, not charged twice.
+seconds, respectively. Interrupted CI excludes the six calls counted under original CI calibration.
+The cap-one failure's possible upper bound is covered by its known call, not charged twice.
 
 Synthetic control tokens are not paid usage. Preparation/review time, historical case selection and
 billing remain outside known runner/token totals. Unsuccessful investigations and operational

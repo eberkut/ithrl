@@ -1,9 +1,10 @@
 # Synthetic fuzzing feasibility study
 
-Reproduce the discovery, paragraph simplification and fresh-confirmation study using synthetic
-Bernoulli responses. The selected design passed its complete-workflow gate for a planted `.90` to
-`.10` target-rate decrease; it did not establish native success rates or costs. The scripts generate
-no prompts and invoke no harness, provider or network service. The
+Check the saved results or rerun the simulation of discovery, paragraph simplification and fresh
+confirmation with synthetic Bernoulli responses. The selected design met the study's success
+threshold for a planted decrease from `.90` to `.10`. Native success rates and costs require
+separate measurements. The scripts generate no prompts and invoke no harness, provider or
+network service. The
 [research record](../../docs/research/context-fuzzing.md) explains the question, methods, results,
 alternatives, validity assumptions and limitations.
 
@@ -50,6 +51,8 @@ numerical versions are NumPy 2.5.4 and SciPy 1.18.1. Install missing dependencie
 `uv sync --locked --extra fuzz`; this may download locked packages. The study itself is offline
 and needs no credentials.
 
+### Check the saved results
+
 The short replay checks:
 
 - Exact bounds against SciPy and binomial tail equations, plus the finite operating-characteristic
@@ -73,11 +76,12 @@ Every generated file belongs to the required `--output` directory under the igno
 a directory that does not exist, and writes use exclusive creation. The freeze records
 the public programme, numerical sources, validator, saved results and dependency versions;
 later commands verify them. Each reproduction records its own source and dependency identities.
-Use the full replay to evaluate the complete qualification grid.
 
-The full replay simulates 7,128 qualification rows of 10,000 campaigns each (71,280,000 campaigns),
-followed by 24 sensitivity cells and a drift block. Runtime depends on hardware. Run these commands
-sequentially:
+### Run the full simulation with the public sources
+
+This is a new run of the study using the [current public sources](#saved-result-provenance).
+It simulates 7,128 qualification rows of 10,000 campaigns each (71,280,000 campaigns), followed
+by 24 sensitivity cells and a drift block. Runtime depends on hardware. Run these commands in order:
 
 ```sh
 uv run --locked --offline --no-sync python research/fuzzing/study.py freeze --output research/fuzzing/outputs/full

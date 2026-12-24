@@ -1,13 +1,23 @@
+---
+description: Compare two contexts from the same saved decision. Choose a baseline and test whether a change raises or lowers the match rate.
+---
+
 # Compare two contexts
 
-Use `ithrl compare` when you already know which two contexts to test. Choose a behavior and
-measure whether the change improves or degrades it. Install `ithrl[compare]` or `ithrl[all]`.
+Use `ithrl compare` to test a specific change. For example, does the agent still mention
+a particular command when an earlier instruction is missing? The **reference** is the
+context you start from. The **candidate** is the context after your change. The comparison
+measures the difference in how often each produces the behavior you chose.
+
+Install `ithrl[compare]` or `ithrl[all]`.
 
 | What do you want to test? | Start here |
 | --- | --- |
-| A removal from the original or a smaller context | [Prepare a declared removal](#prepare-a-declared-removal) |
+| The bundled example, without model calls | [Run a local comparison](#try-without-a-provider) |
+| One removal from your own session | [Use a saved session](#use-a-saved-session) |
+| A removal from a saved reduction | [Prepare a declared removal](#prepare-a-declared-removal) |
 | Two specific selections, a paragraph edit or appended text | [Specify the investigation](#specify-the-investigation) |
-| Part of a tool result | [Select tool output text](#select-tool-output-text) |
+| Part of a tool result | [Select tool output text](selections.md#select-tool-output-text) |
 | A comparison you already configured | [Run a native comparison](#prepare-native-execution) or [inspect a saved result](#results-and-resume) |
 
 If you still need to find a smaller context, use [reduction](reduction.md). To look for up to two
@@ -28,8 +38,8 @@ mkdir -m 700 ithrl-compare-demo
 ithrl extract --example --output ithrl-compare-demo/case
 ```
 
-The fake runner matches only when both earlier user inputs `A` and `C` remain. Restoring either
-alone leaves the target unmatched. Their source-bound IDs are `ctx-4c4e9663bfd5daae` and
+The local runner matches only when both earlier user inputs `A` and `C` remain. Restoring either
+alone leaves the target unmatched. Their IDs in this case are `ctx-4c4e9663bfd5daae` and
 `ctx-8a6964db1606f4e7`.
 Save this configuration as `ithrl-compare-demo/comparison.toml` with mode `0600`:
 
@@ -133,10 +143,153 @@ and collect their own observations.
 | Does the effect of one component depend on the other? | [Test an interaction](interactions.md#prepare-a-local-plan) |
 | Does every eligible single removal break preservation? | [Test single-removal ablations](ablation.md#prepare-a-local-plan) |
 
+## Use a saved session
+
+Suppose an earlier message tells the agent to run `uv sync`. Without that message, how often
+does the answer still mention `uv sync`? The test counts any mention, including “avoid uv sync”.
+To track a recommendation, [choose a more specific predicate](native-runs.md#choose-a-behavior).
+
+The walkthrough ends at a dry run and makes no model requests. Check the
+[native prerequisites](native-runs.md#native-prerequisites) before starting.
+If you have a comparison profile or reduction preflight receipt, you can instead
+[prepare a removal](#prepare-a-declared-removal).
+
+### 1. Select the response
+
+**From a session file**, find a final response that mentions `uv sync` and note its timestamp.
+Replace `path/to/session.jsonl` with the Codex or Copilot session path and run the command in
+a terminal. If prompted, enter the number beside the matching timestamp or decision ID.
+The list omits response text.
+`--text-contains` tests the selected response without filtering the list.
+Create a private directory outside the original workspace and ithrl's data directory.
+Use the printed case path for `CASE`.
+
+```bash
+case_dir=$(mktemp -d "$HOME/ithrl-XXXXXXXX") &&
+  ithrl extract path/to/session.jsonl --output "$case_dir/case" \
+    --target final-response --text-contains 'uv sync'
+```
+
+**With an existing case**, check `[target]` in `CASE/experiments/default.toml`.
+If the test matches the entire answer, [copy the experiment and change the
+predicate](selections.md#use-a-different-predicate) to `text_contains = "uv sync"`.
+Keep the case unchanged.
+
+### 2. Choose the message
+
+List the earlier user messages with editable text. The list excludes the input that triggered
+the decision, even when the case marks that input as mutable.
+
+```bash
+ithrl inspect sections CASE --format json
+```
+
+Check both `fields` and `unavailable_fields`. A text field that exceeds the size or paragraph
+count limit appears in `unavailable_fields`. You can still remove the whole message.
+
+Match the `context_id` from either list to a record's `id` in the private `CASE/context.jsonl`.
+Use the matched record's `selector.line` to find the instruction in the saved session. Copy the
+`context_id` for the whole message. A [section ID](selections.md#select-records-and-text)
+identifies only a paragraph. Check the dry run for dependent records removed with the message.
+
+### 3. Configure the comparison
+
+Use the following paths throughout the preview. Keep all files private.
+
+| Path | Purpose |
+| --- | --- |
+| `ORIGINAL` | Original workspace to protect during native execution. |
+| `PRIVATE` | New directory with mode `0700` outside the case and original workspace. |
+| `PRIVATE/experiment.toml` | Optional copy defining a different match predicate for an existing case. |
+| `PRIVATE/comparison.toml` | Your selections, statistical test and execution limits. |
+| `PRIVATE/profile.json` | Output of detection. Saves the resolved experiment and execution plan for the preview. |
+| `PRIVATE/observations.sqlite` | Destination for observations if you later run the comparison. |
+
+Save the configuration as `PRIVATE/comparison.toml` with mode `0600`. Replace `CONTEXT_ID`
+with the message ID. For Copilot, set `max_provider_calls = 44` instead of `704`.
+
+```toml
+schema_version = 1
+kind = "comparison"
+objective = "degradation"
+minimum_effect = 0.1
+seed = 1
+eligibility_policy = "independent-safe-preaccept-only"
+freshness_seconds = 86400
+
+[reference]
+removed_context_ids = []
+
+[candidate]
+removed_context_ids = ["CONTEXT_ID"]
+
+[calibration]
+positive_minimum_matches = 2
+negative_maximum_matches = 0
+reference = { required_valid = 2, max_attempts = 2 }
+candidate = { required_valid = 2, max_attempts = 2 }
+
+[confirmation]
+alpha = 0.05
+reference = { required_valid = 20, max_attempts = 20 }
+candidate = { required_valid = 20, max_attempts = 20 }
+
+[limits]
+max_provider_calls = 704
+max_wall_time_seconds = 7200
+attempt_timeout_seconds = 120
+```
+
+**What the test can detect.** The example assumes a large drop in the match rate. Calibration
+requires two matches with the message and none without it. Confirmation would use 20 fresh
+observations per context to test for a drop greater than 10 percentage points.
+[Choose sample counts and thresholds](#choose-direction-and-samples) before detection.
+
+**What execution could use.** Two calibration attempts plus 20 confirmation attempts per
+context give 44 attempts with no replacements. At the default caps, Codex could make up to
+44 × 16 = 704 requests and Copilot up to 44. The two-hour limit applies to the whole run.
+Request limits do not cap token usage or cost.
+
+### 4. Detect capabilities
+
+Detection probes the installed harness without asking the model
+for a response. Use a new profile path. If you changed the predicate in a copy of the
+experiment, add `--experiment PRIVATE/experiment.toml` to the detection command only.
+
+```bash
+ithrl compare CASE --config PRIVATE/comparison.toml --original-workspace ORIGINAL \
+  --detect-capabilities --profile PRIVATE/profile.json --format json
+```
+
+### 5. Preview the comparison
+
+After detection reports `detected`, use the saved profile to
+check the plan without starting the harness.
+
+```bash
+ithrl compare CASE --config PRIVATE/comparison.toml --original-workspace ORIGINAL \
+  --profile PRIVATE/profile.json --observation-store PRIVATE/observations.sqlite \
+  --dry-run --format json
+```
+
+Check the preview against the intended experiment:
+
+| Field | Expected value for the example |
+| --- | --- |
+| `status` and `effect_direction` | `ready` and `reference-minus-candidate` |
+| `reference_context.removed_context_ids` | Empty. The reference keeps the original context. |
+| `candidate_context.removed_context_ids` | The chosen message and any dependent records. If another clue disappears too, the test measures the combined removal. |
+| `planned_attempts` and `planned_provider_calls` | 44 attempts and at most 704 Codex or 44 Copilot requests. |
+
+**Stop at the preview.** Running the dry run's `next_command` sends real requests. A ready plan
+says nothing yet about the effect of removing the message. For a refusal, see
+[comparison troubleshooting](troubleshooting.md#comparison-setup-and-resume). Before any
+execution, [review the provider, private endpoint and limits](#2-review-the-plan).
+
 ## Prepare a declared removal
 
 `ithrl prepare compare` creates a private plan for a removal you have already chosen. It leaves
-earlier runs unchanged. Publishing the bundle requires Linux with
+earlier runs unchanged. Saving the bundle requires Linux with
 `renameat2(RENAME_NOREPLACE)` support in libc, the kernel and the destination filesystem.
 
 Choose the [baseline](#choose-the-baseline-and-removal) that matches your question.
@@ -146,7 +299,7 @@ Choose the [baseline](#choose-the-baseline-and-removal) that matches your questi
 | Original | What changes if I remove this evidence and its dependents from the full context? |
 | Retained | What changes if I make the same removal from a context that already has omissions or edits? |
 
-By default, the comparison tests whether removal decreases the match probability. Set
+By default, preparation sets up a test for a decrease in match probability. Set
 `--objective repair` to test for an increase. An explicit objective overrides the settings file.
 
 ### Choose the execution input
@@ -160,8 +313,9 @@ grading before any runtime probe.
 | Comparison profile | `--profile PROFILE` alone |
 | Native preflight receipt | `--preflight RECEIPT --experiment EXPERIMENT` with the exact resolved experiment. Only `prepare compare` can omit the experiment file when the case default matches exactly. |
 
-`shrink --dry-run --save-preflight` exports the receipt alone. Native resolution can fill in
-runner fields such as the capability digest. If you lack an exact experiment match,
+`shrink --dry-run --save-preflight` exports the receipt alone. Native resolution can fill in runner
+fields such as the capability digest. If you lack an exact experiment match,
+[configure a pair](#specify-the-investigation) and
 [detect a comparison profile](#1-detect-capabilities) in the intended environment. Detection can
 inspect authentication and start bounded local harness probes without provider requests.
 
@@ -255,25 +409,47 @@ Save it with mode `0600`, use a new output directory, and select `A` as the addi
 For a saved reduction, prefer `--result` so preparation validates the complete recorded selection,
 including previous paragraph edits; copying retained IDs alone can silently restore removed text.
 
-Repeat `--remove ID` for whole-record removals. Preparation expands atomic and dependency groups
-and reports the complete effective change. A prior paragraph edit survives an additional record
-removal only when its edited node remains retained. To remove paragraphs, use
+Repeat `--remove ID` for whole-record removals. Preparation expands atomic and dependency groups and
+reports the complete effective change. A prior paragraph edit survives an additional record removal
+only when its edited node remains retained. To remove paragraphs, use
 `--section CONTEXT:INDEX:SECTION_ID`, with selectors from `ithrl inspect sections`; repeat within
-the same original field. Further paragraph removal unions original section IDs, preserving the
-old edit. To remove one tool output text span, use `--span FIELD_ID:START:END`, with the
-[original codepoint positions](#select-tool-output-text). Both record partitions must stay identical
-and the reference must have no mutation. Preparation refuses existing append/span baselines,
-multiple edited fields, removal of an edited node, protected changes, absent units and no-ops.
+the same original field. Further paragraph removal unions original section IDs, preserving the old
+edit. To remove one tool output text span, use `--span FIELD_ID:START:END`, with the
+[original codepoint positions](selections.md#select-tool-output-text). Both record partitions must
+stay identical and the reference must have no mutation. Preparation refuses existing append/span
+baselines, multiple edited fields, removal of an edited node, protected changes, absent units and
+no-ops.
 
-Statistical settings may instead come from optional `--settings FILE`; explicit statistical options
-override that file. The file must contain complete valid settings before overrides apply; options do
-not fill missing TOML fields. It uses `kind = "comparison-preparation"`, the comparison's
-statistical fields and `[limits]`, without `[reference]`, `[candidate]`, model, provider or
-reasoning overrides. The attempt timeout must match the saved profile or receipt. Direct
-sample-count options allocate no replacement slots. Choose all counts, gates, direction, error
-allocation, effect threshold, eligibility, seed, freshness and budgets before collecting
-observations. Shared preparation settings are independent of the source harness; native
-qualification profiles do not supply defaults.
+You can set sample counts and limits on the command line, as in the
+[local example](#prepare-the-example-removal). Direct sample-count options allocate no
+replacement slots. To use `--settings FILE` instead, save a private copy of the
+[example TOML](#try-without-a-provider) with mode `0600`.
+
+1. Set `kind = "comparison-preparation"` and [choose the objective](#choose-direction-and-samples).
+   The example sets `repair`. Use `degradation` to test for a decrease.
+2. Remove the `[reference]` and `[candidate]` tables. Omit model, provider and reasoning overrides.
+3. Choose calibration and confirmation counts, match thresholds, error rate and minimum effect.
+   Set the eligibility policy, seed and freshness window before collecting observations.
+4. Set `limits.attempt_timeout_seconds` to the timeout in the saved profile or receipt.
+   Replace the local example's limits with [your native budget](#prepare-native-execution).
+
+Explicit statistical options override file values. The file must be complete and valid
+before any overrides apply.
+
+### Prepare a removal from your case
+
+For a whole-record removal from the original, replace `CASE`, `PROFILE` and `ORIGINAL` with the case
+directory, saved comparison profile and protected workspace. Use the record's `CONTEXT_ID` from
+`context.jsonl`, a private [settings file](#choose-the-baseline-and-removal) named `SETTINGS`, and a
+new output directory `BUNDLE`. For a retained context, substitute the
+[retained baseline arguments](#choose-the-baseline-and-removal).
+
+```bash
+ithrl prepare compare CASE --profile PROFILE --original-workspace ORIGINAL \
+  --baseline original --remove CONTEXT_ID --settings SETTINGS --output BUNDLE
+```
+
+[Check the prepared bundle](#check-the-prepared-bundle) before running its detection command.
 
 ### Verify the native handoff
 
@@ -312,7 +488,7 @@ supply the target, oracle and optional cooperative grader, or omit it to use the
 A saved profile contains the frozen experiment and cannot be combined with `--experiment`.
 For a native case, the predicate must keep the captured target category (`final-response` or
 `shell-action`), but need not match the historical response. It defines the prospective behavior
-tested in both arms; the captured decision remains unchanged and supplies no sample credit.
+tested in both arms; the saved decision stays unchanged and does not count as an observation.
 The comparison configuration sets sample counts, direction, freshness and resource limits.
 
 Each selection lists `removed_context_ids` and an optional source-bound `mutation`. Removing a
@@ -322,169 +498,21 @@ Prior-user edits use the same
 also implements the [tool output text span contract](architecture.md#source-bound-tool-output-text).
 Unsupported edits and removal of the triggering input are refused before sampling.
 
-### Use a different predicate
+Start with the [example configuration](#try-without-a-provider) in a private directory.
+Replace its two selection tables with the contexts you want to test. The
+[selection guide](selections.md) covers three tasks:
 
-Copy the case's default experiment before changing the predicate. In the command below, `CASE` is
-the extracted case and `PRIVATE` is an existing directory with mode `0700`, outside the case and
-original workspace:
+<!-- Preserve bookmarks to sections moved into separate guides. -->
+<!-- rumdl-disable MD033 -->
 
-```bash
-install -m 600 CASE/experiments/default.toml PRIVATE/experiment.toml
-```
+- <span id="use-a-different-predicate"></span>[Choose a different predicate](selections.md#use-a-different-predicate)
+    if the saved response lacks the behavior you want to test.
+- <span id="select-records-and-text"></span>[Select records and edit user text](selections.md#select-records-and-text)
+    to remove a group, omit paragraphs or append an instruction.
+- <span id="select-tool-output-text"></span>[Delete part of a tool result](selections.md#select-tool-output-text)
+    using the exact positions in the original text.
 
-For a literal final-response check without task grading, replace the copy's entire `[target]`
-table with:
-
-```toml
-[target]
-type = "final-response"
-text_contains = "EXPECTED_PHRASE"
-```
-
-Replace `EXPECTED_PHRASE` with the nonempty, case-sensitive text that defines the behavior you want
-to measure. Use only one of `text_equals`, `text_contains` or `text_contains_any`; the last accepts
-an array of literal alternatives. For shell targets, keep the copied tool identity and action count
-and use either `command_equals` or `command_contains`. Keep the target category and all other
-tables unchanged, including oracle protections, runner settings and any sampling or grading
-configuration. A task grader requires its unconstrained final-response target.
-
-Pass the copy with `--experiment PRIVATE/experiment.toml` during
-[capability detection](#detect-inspect-and-execute). Once the profile is saved, omit `--experiment`:
-the profile contains the frozen experiment. Keep the source case unchanged; a different predicate
-requires a new profile and run.
-
-### Select records and text
-
-Use the `id` values in the case's private `context.jsonl` edit graph for whole-record removals.
-It records dependencies and protected units; native session IDs are not context selectors.
-For a previous reduction, `retained-context.jsonl` identifies its surviving units, and
-`ithrl inspect retained CASE --result RESULT --format json` relates the retained partition to the
-original graph. For a further removal, prefer [preparation](#prepare-a-declared-removal) to preserve
-the complete saved selection. When manually authoring a pair, copy the chosen removals and any
-existing mutation into `[reference]` and `[candidate]`; restoring a record means omitting its ID
-from that selection's removals. Keep the source case unchanged.
-
-List eligible text fields and their source-bound selectors without a model call:
-
-```bash
-ithrl inspect sections CASE --format json
-```
-
-For paragraph removal, copy `context_id`, `content_index`, `original_text_digest` and
-`policy_digest` from one `fields` entry, then choose its `sections[].id` values in source order.
-Replace the uppercase placeholders below with those values:
-
-```toml
-[[candidate.mutation.edits]]
-operation = "remove-text-sections"
-context_id = "CONTEXT_ID"
-content_index = 0
-original_text_digest = "ORIGINAL_TEXT_DIGEST"
-policy_digest = "POLICY_DIGEST"
-section_ids = ["SECTION_ID"]
-```
-
-To append literal text instead, use this edit shape with an eligible prior-user field's selectors:
-
-```toml
-[[candidate.mutation.edits]]
-operation = "append-text"
-context_id = "CONTEXT_ID"
-content_index = 0
-original_text_digest = "ORIGINAL_TEXT_DIGEST"
-text = "Additional context."
-```
-
-Use the field's reported `content_index`, which need not be zero. Each context permits at most one
-text-field edit. Appends require an otherwise unchanged context; section removals may accompany
-record removals when the edited field survives. Native admission checks support for the selected
-target and edit before sampling.
-
-### Select tool output text
-
-Tool output text discovery and edit authoring are provider-free. Check
-[supported inputs](https://github.com/eberkut/ithrl#supported-inputs) and the
-[tool output investigations](research/tool-output-interventions.md) for qualified final-response
-profiles.
-
-List eligible prior tool output fields:
-
-```bash
-ithrl inspect tool CASE --format json
-```
-
-Select a reported `field_id`. Use the bounded
-[tool output text display](results.md#inspect-tool-output) to examine it privately.
-
-Ranges are nonempty and half-open, in original Unicode codepoints. For example, a string containing
-`é`, one LF and `X` has three codepoints and four UTF-8 bytes. The range `[0, 1)` removes `é`;
-`[1, 2)` removes the LF. An escaped display such as `é\nX` has different positions from the source.
-Select text from the original field, not its escaped display or UTF-8 byte positions.
-
-Save the exact substring in a private UTF-8 file without changing escapes, line endings or trailing
-characters. The helper below locates a unique occurrence and reports original codepoint offsets.
-Replace `CASE`, `FIELD_ID` and `SNIPPET` with the case path, field ID and snippet file.
-
-The command uses the interpreter from
-[uv's tool directory](https://docs.astral.sh/uv/reference/storage/#tools). If you installed ithrl
-another way, replace `"$(uv tool dir)/ithrl/bin/python"` with the Python executable from the
-environment that contains your CLI.
-
-```bash
-"$(uv tool dir)/ithrl/bin/python" -I - CASE FIELD_ID SNIPPET <<'PY'
-import sys
-from pathlib import Path
-
-from ithrl.case import CaseWorkspace
-
-evidence = CaseWorkspace.open(Path(sys.argv[1])).load()
-_, site = evidence.tool_output_text_field(sys.argv[2])
-snippet = Path(sys.argv[3]).read_bytes().decode("utf-8")
-start = site.original_text.find(snippet)
-if not snippet or start < 0 or site.original_text.find(snippet, start + 1) >= 0:
-    raise SystemExit("The snippet must occur exactly once in the original field.")
-print(f"START={start}\nEND={start + len(snippet)}")
-PY
-```
-
-The helper prints only offsets. Reading bytes preserves line endings; an added newline or different
-escaping will not match. For manual inspection, use `context_id` to find the node in
-`context.jsonl`, then `source`, `selector.line` and `field_path` to locate its native snapshot,
-JSONL line and JSON pointer.
-
-Use the reported integer `START` and `END` values:
-
-```bash
-ithrl inspect tool CASE --field FIELD_ID --start START --end END --format json
-```
-
-Copy `mutation.edits[0]` from the report into the candidate configuration below. Replace every
-uppercase placeholder and both offsets with the reported values, including the full field ID and
-digests. The example offsets delete the field's first codepoint:
-
-```toml
-[reference]
-removed_context_ids = []
-
-[candidate]
-removed_context_ids = []
-
-[[candidate.mutation.edits]]
-operation = "remove-tool-output-text-span"
-context_id = "CONTEXT_ID"
-field_id = "FIELD_ID"
-original_text_digest = "ORIGINAL_TEXT_DIGEST"
-start = 0
-end = 1
-removed_text_digest = "REMOVED_TEXT_DIGEST"
-```
-
-Only the candidate may contain a span deletion; keep the reference unmutated. Both contexts must
-retain the same records after dependency closure, including the edited field and its dependencies.
-The edit preserves the result envelope, triggering input and other fields. Removing the complete
-field produces an empty string; native reconstruction may omit an empty content block. Common
-record omissions condition the comparison on the retained context. Shrink and fuzz do not accept
-this operation.
+<!-- rumdl-enable MD033 -->
 
 ### Choose direction and samples
 
@@ -501,7 +529,7 @@ The positive arm must reach `positive_minimum_matches`; the negative arm must ha
 `--objective repair --positive-minimum-matches 2 --negative-maximum-matches 0` requires at least two
 candidate matches and no reference matches. Both arms require complete eligible calibration
 samples. Failure ends the run with `calibration-failed`; successful calibration permits fresh
-confirmation. Calibration observations receive no confirmation credit.
+confirmation with new observations.
 
 To permit replacement attempts, set `eligibility_policy = "safe-provider-transport"` before any TOML
 tables. Keep `required_valid` fixed and set a larger `max_attempts` for each arm before collection.
@@ -515,7 +543,7 @@ behavioral output, unsafe attempts and unresolved dispatches remain ineligible. 
 
 Replacement uses only frozen spare slots and resource allowance; it never extends a terminal plan.
 
-After calibration, the command durably selects the pair and collects one fresh, randomized
+After calibration, ithrl saves the selected pair and collects one fresh, randomized
 confirmation block. A confirmed effect requires its one-sided lower bound to exceed `minimum_effect`
 at the declared `alpha`. See [comparison results](results.md#inspect-a-context-comparison) for
 outcomes, statistical assumptions and accounting.
@@ -534,6 +562,10 @@ and a `max_wall_time_seconds` that can admit both calibration and confirmation. 
 `max_attempts` includes any permitted replacement attempts. The dry-run report calculates the
 complete request and wall-time ceilings from these counts and the detected per-attempt cap,
 cancellation grace and pacing; do not size a full comparison from calibration alone.
+
+The [saved-session example](#3-configure-the-comparison) shows how the same sample counts
+translate into different request budgets for Codex and Copilot. Check the
+[measured comparison workloads](research/comparative-debugging.md) before choosing sample counts.
 
 ### Choose execution settings
 
@@ -560,17 +592,22 @@ observations from different settings cannot be pooled.
 
 ### Detect, inspect and execute
 
-In the commands below, `CASE` is the case directory, `ORIGINAL` the original workspace, `STORE`
-the private observation database and `PROFILE` the saved profile file. Omit
-`--experiment PRIVATE/experiment.toml` to use the case's default experiment; otherwise use the
-[private copy](#use-a-different-predicate) prepared above.
+For a bundle created with `prepare compare`, use the
+[commands printed by preparation](#verify-the-native-handoff) to keep `--preparation`
+throughout. The commands below are for a manually configured pair.
+
+Replace `CASE` with the case directory, `ORIGINAL` with the original workspace, `STORE` with
+a private observation database path and `PROFILE` with a new profile path. Replace `PRIVATE`
+with your private directory (mode `0700`) containing `comparison.toml` (mode `0600`). To use a
+[different predicate](selections.md#use-a-different-predicate), add
+`--experiment PRIVATE/experiment.toml` during detection only.
 
 #### 1. Detect capabilities
 
 Save the profile without making provider requests.
 
 ```bash
-ithrl compare CASE --config comparison.toml --experiment PRIVATE/experiment.toml \
+ithrl compare CASE --config PRIVATE/comparison.toml \
   --original-workspace ORIGINAL --detect-capabilities --profile PROFILE
 ```
 
@@ -579,20 +616,27 @@ ithrl compare CASE --config comparison.toml --experiment PRIVATE/experiment.toml
 Inspect the plan without starting a harness.
 
 ```bash
-ithrl compare CASE --config comparison.toml --profile PROFILE \
+ithrl compare CASE --config PRIVATE/comparison.toml --profile PROFILE \
   --original-workspace ORIGINAL --observation-store STORE --dry-run
 ```
 
-Check both contexts, objective, provider, model, action denial and request/time limits. If the
-budget or freshness window is too small, revise the configuration and repeat detection with a
-new profile. Configuration changes invalidate the saved profile.
+Check both contexts, the objective, provider, model, workspace protection, action denial
+and request and time limits. If the budget or freshness window is too small, revise the
+configuration and repeat detection with a new profile.
+
+The dry run identifies the provider but omits the endpoint. Before authorizing either a
+prepared or a manually configured comparison, open the private JSON file passed to
+`--profile`. Check that `execution_plan.safety_policy.allowed_endpoint` matches the intended
+destination. Keep the profile private. If the destination is unexpected, stop and check the
+harness configuration before repeating detection.
 
 #### 3. Run the comparison
 
-Run the reviewed plan only within your authorization.
+This sends reconstructed context to the provider. Run the command only after approving the
+reviewed plan and its limits.
 
 ```bash
-ithrl compare CASE --config comparison.toml --profile PROFILE \
+ithrl compare CASE --config PRIVATE/comparison.toml --profile PROFILE \
   --original-workspace ORIGINAL --observation-store STORE --acknowledge-model-execution
 ```
 
@@ -611,7 +655,7 @@ Add `--calibration-only` to a new run or an unselected resume to stop before sel
 confirmation:
 
 ```bash
-ithrl compare CASE --config comparison.toml --profile PROFILE \
+ithrl compare CASE --config PRIVATE/comparison.toml --profile PROFILE \
   --original-workspace ORIGINAL --observation-store STORE \
   --acknowledge-model-execution --calibration-only
 ```

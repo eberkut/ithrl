@@ -1,0 +1,14 @@
+<nav id="bottom-navigation" aria-label="Adjacent pages" class="mx-auto flex h-16 w-full items-center justify-between gap-2 px-4 md:px-0">
+    {% if page.previous_page %}
+    <a class="button secondary" href="{{ page.previous_page.url | url | e }}" aria-label="Previous: {{ page.previous_page.title | e }}">
+        {% include "templates/icons/tabler_icon_arrow_left.svg" %}
+        <span class="max-[500px]:hidden truncate">{{ page.previous_page.title | e }}</span>
+    </a>
+    {% endif %}
+    {% if page.next_page %}
+    <a class="button secondary" href="{{ page.next_page.url | url | e }}" aria-label="Next: {{ page.next_page.title | e }}">
+        <span class="max-[500px]:hidden truncate">{{ page.next_page.title | e }}</span>
+        {% include "templates/icons/tabler_icon_arrow_right.svg" %}
+    </a>
+    {% endif %}
+</nav>

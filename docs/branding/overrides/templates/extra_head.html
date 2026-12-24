@@ -1,6 +1,5 @@
-{% if not page or not page.meta.image %}
-<meta property="og:image" content="{{ config.site_url | e }}branding/ithrl-social.png">
+{% set image = page.meta.image if page and page.meta.image else config.site_url ~ "branding/ithrl-social.png" %}
+<meta property="og:image" content="{{ image | e }}">
 <meta property="og:image:alt" content="ithrl — Find smaller agent contexts that preserve a selected model behavior">
-<meta name="twitter:image" content="{{ config.site_url | e }}branding/ithrl-social.png">
-{% endif %}
+<meta name="twitter:image" content="{{ image | e }}">
 <meta name="twitter:card" content="summary_large_image">

@@ -47,7 +47,7 @@ can locate sessions. `ithrl` must independently snapshot and validate the native
 
 ### Passive reacquisition analysis
 
-[Passive inspection](docs/results.md#inspect-recorded-compaction) compares recorded operations
+[Passive inspection](docs/inspection.md#inspect-recorded-compaction) compares recorded operations
 and captured results across explicit compaction boundaries in one session. Exact matches cannot
 establish avoidable retrieval, forgetting or causation. Active reconstruction across Codex
 compaction remains unsupported.

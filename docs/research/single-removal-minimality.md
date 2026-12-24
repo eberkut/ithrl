@@ -204,7 +204,7 @@ one-second pacing, one- and three-call caps, and eight-hour/contract-ceiling fre
 Four- and eight-neighbor versions of the small allocation fail the eight-hour reservation; do not
 renew the clock at each child or silently enlarge the proposed native package. The prepared
 Copilot candidate has two neighbors; the prepared Codex candidate has four and requires its own
-complete formal budget, as described below.
+[complete formal budget](#historical-ordinary-preparation).
 
 The cost model reserves eight control invocations: delivery checks for `O`, `C` and both neighbors;
 exact-original undo checks for `C` and each neighbor; and one effective action-denial challenge.

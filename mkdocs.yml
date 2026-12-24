@@ -1,5 +1,5 @@
 site_name: ithrl
-site_description: Find smaller agent contexts that preserve a selected model behavior
+site_description: Inspect saved Codex and GitHub Copilot sessions and test how context changes affect a response or tool request.
 site_url: https://eberkut.github.io/ithrl/
 repo_url: https://github.com/eberkut/ithrl
 edit_uri: blob/main/docs/
@@ -26,55 +26,69 @@ markdown_extensions:
       permalink: true
 nav:
   - Overview: index.md
-  - Agent skill: agent-skill.md
-  - Native runs: native-runs.md
-  - Native reduction: reduction.md
-  - Context fuzzing: fuzzing.md
-  - Context comparison: comparison.md
-  - Alternative contexts: alternatives.md
-  - Declared interactions: interactions.md
-  - Single-removal ablation: ablation.md
-  - Results and privacy: results.md
-  - CLI reference: cli.md
-  - Troubleshooting: troubleshooting.md
-  - Measurements: measurements.md
+  - Getting started:
+      - Install and run the example: getting-started.md
+      - Use with a coding agent: agent-skill.md
+  - Saved sessions:
+      - Inspect saved evidence: inspection.md
+      - Select a saved decision: native-runs.md
+  - Experiments:
+      - Reduce context: reduction.md
+      - Compare two contexts: comparison.md
+      - Specify context edits: selections.md
+      - Fuzz prior user text: fuzzing.md
+      - Find alternative contexts: alternatives.md
+      - Test interactions: interactions.md
+      - Test single-removal minimality: ablation.md
+  - Results and reference:
+      - Results and privacy: results.md
+      - Budgets and recovery: recovery.md
+      - Estimate token costs: costs.md
+      - CLI reference: cli.md
+      - Troubleshooting: troubleshooting.md
+  - Worked investigations:
+      - Repeated lookups: research/passive-compaction-investigation.md
+      - Removing paragraphs: research/ordinary-session-investigation.md
+      - Editing tool output: research/tool-output-interventions.md
+  - Evidence and methods:
+      - Measurements: measurements.md
+      - Research overview: research/index.md
+      - Feasibility: research/feasibility.md
+      - Reduction design: research/reduction-design.md
+      - Context fuzzing: research/context-fuzzing.md
+      - Comparison design: research/comparative-debugging.md
+      - Context ablation design: research/ablation-design.md
+      - Alternatives and interactions: research/alternatives-and-interactions.md
+      - Single-removal minimality: research/single-removal-minimality.md
+      - Native qualification: research/explanation-qualification.md
   - Development:
       - Architecture: architecture.md
-      - Decisions:
-          - Overview: decisions/index.md
-          - Native evidence: decisions/0001-native-evidence-and-controlled-runners.md
-          - Sampling and dispatch: decisions/0002-fixed-samples-and-durable-dispatch.md
-          - Fresh baselines: decisions/0003-strict-fresh-baselines.md
-          - Fuzz confirmation: decisions/0004-single-finding-fuzz-confirmation.md
-          - Repair grading: decisions/0005-cooperative-repair-grading.md
-          - Context comparison: decisions/0006-explicit-context-comparison.md
-      - Research:
-          - Overview: research/index.md
-          - Feasibility: research/feasibility.md
-          - Reduction design: research/reduction-design.md
-          - Ordinary-session investigation: research/ordinary-session-investigation.md
-          - Passive compaction investigation: research/passive-compaction-investigation.md
-          - Context fuzzing: research/context-fuzzing.md
-          - Comparative debugging design: research/comparative-debugging.md
-          - Context ablation design: research/ablation-design.md
-          - Alternatives and interactions: research/alternatives-and-interactions.md
-          - Single-removal minimality: research/single-removal-minimality.md
-          - Explanation workflow qualification: research/explanation-qualification.md
-          - Tool output interventions: research/tool-output-interventions.md
+      - Decision records: decisions/index.md
+      - Native evidence: decisions/0001-native-evidence-and-controlled-runners.md
+      - Sampling and dispatch: decisions/0002-fixed-samples-and-durable-dispatch.md
+      - Fresh baselines: decisions/0003-strict-fresh-baselines.md
+      - Fuzz confirmation: decisions/0004-single-finding-fuzz-confirmation.md
+      - Repair grading: decisions/0005-cooperative-repair-grading.md
+      - Context comparison: decisions/0006-explicit-context-comparison.md
       - Roadmap: https://github.com/eberkut/ithrl/blob/main/ROADMAP.md
 # Navigation alone does not restrict which files MkDocs publishes.
 exclude_docs: |
   *
   !/index.md
+  !/getting-started.md
   !/agent-skill.md
+  !/inspection.md
   !/native-runs.md
   !/reduction.md
   !/fuzzing.md
   !/comparison.md
+  !/selections.md
   !/alternatives.md
   !/interactions.md
   !/ablation.md
   !/results.md
+  !/recovery.md
+  !/costs.md
   !/cli.md
   !/troubleshooting.md
   !/measurements.md
