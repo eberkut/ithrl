@@ -1,5 +1,5 @@
 {
-  "tasks_sha256": "fc69affe29b901f75515efb289faff57cf6e8f6abece62ebf51bc3892c80d491",
+  "tasks_sha256": "c038de2f747140f10403e0b207e5bba95da841ae0ed0ae8288cd7c3055fcee17",
   "reproducer_sha256": "15133de48432804da2c5ce9ce2f6c421dfc1d834ed54d27a51acd5381d9fb473",
   "environment": {
     "python": "3.12.3",
@@ -8,7 +8,7 @@
       "pytest": "9.2.0",
       "asgiref": "3.13.0",
       "pygments": "2.21.0",
-      "django": "5.2.19",
+      "django": "5.2.20",
       "iniconfig": "2.3.1",
       "appdirs": "1.4.4",
       "toml": "0.10.2",
