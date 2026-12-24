@@ -144,8 +144,9 @@ probability to `.982861`. Increasing the margin to `.20` changes the permitted b
 it cannot be selected after results or merely to make a budget pass.
 
 Even all-success observations in every arm need at least 42 per arm at `alpha=.05`, margin `.10`;
-the two-harness allocation below needs 49. These are equal-all-match anchors, not general
-unattainability thresholds: favorable candidate/original differences can pass at smaller counts.
+the [two-harness allocation](#historical-worked-qualification-packages) needs 49 per arm at
+`alpha=.025` per harness. When the candidate matches more often than the original, fewer
+observations may suffice to confirm preservation.
 
 Prespecified unequal counts can avoid spending as many observations estimating an original upper
 bound near one. With 120 candidate and 20 fresh original observations **per member**, margin `.10`
@@ -359,7 +360,8 @@ across both workflows or the entire release.
 
 - Alternatives: margin `.10`, at most two contexts, twenty fresh originals and 120 candidate
   observations per member, eight search comparisons and thirty-two examined proposals. It targets
-  the high-stability sensitivity above; no source success rate is known.
+  the [high-stability scenario](#preservation-sensitivity) with match rates of `.99/.99`.
+  No source success rate is known.
 - Interaction: one prespecified sign, threshold `.10`, forty fresh observations per cell. It targets
   the strong `J=.80` sensitivity, with the weaker cases left explicit.
 

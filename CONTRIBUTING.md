@@ -1,28 +1,25 @@
 # Contributing
 
-Open an [issue](https://github.com/eberkut/ithrl/issues) for a bug report, question or proposed
-change. Pull requests are limited to collaborators. If you are not a collaborator and want to
-implement a change, agree on scope and ask the maintainer about access in the issue before preparing
-a PR.
-
-For bug reports, include the ithrl version, platform, sanitized error code and steps to reproduce.
-Keep full sessions, cases, proprietary source and credentials out of public reports. Report
-suspected vulnerabilities through
-[private vulnerability reporting](https://github.com/eberkut/ithrl/security/advisories/new).
+Use [GitHub issues](https://github.com/eberkut/ithrl/issues) for questions, proposals and bug
+reports. For bugs, include the ithrl version, platform, sanitized error code and reproduction
+steps. Keep sessions, cases, proprietary source and credentials private.
+[Report suspected vulnerabilities privately](https://github.com/eberkut/ithrl/security/advisories/new).
 
 ## First contribution
 
-1. Find an existing issue or open one, and agree on scope with the maintainer.
-2. Follow [development setup](#development-setup) to prepare the locked environment.
-3. Make a focused change using [Preparing a change](#preparing-a-change), and run the relevant
-   [checks](#checks).
-4. Open a PR linking the issue and explaining the change and its validation. Follow the
-   [review requirements](#pull-request-review).
+1. Agree on the change in an issue. Only collaborators can open pull requests. Ask the maintainer
+   about access before starting work if you need it.
+2. [Set up the locked environment](#development-setup) and check that `uv run ithrl --help` lists
+   the commands.
+3. [Make the change](#preparing-a-change), including tests for any new behavior and failure paths.
+4. Run the [checks for your change](#focused-feedback). For documentation, start with the
+   [documentation checks](#building-and-checking-documentation). These run without a model account.
+5. [Open a pull request](#pull-request-review) linking the issue. Describe the change, what you
+   verified and which checks you left to CI.
 
-For task-specific instructions, see [documentation](#documentation),
-[workflows and dependencies](#workflow-and-dependency-checks),
-[integration tests](#credential-free-integration-tests) or
-[native smoke tests](#opt-in-native-smoke-tests).
+For specialized changes, see [workflows and dependencies](#workflow-and-dependency-checks),
+[integration tests](#credential-free-integration-tests) and
+[opt-in native smoke tests](#opt-in-native-smoke-tests).
 
 ## Development setup
 
@@ -60,8 +57,8 @@ uv run --locked pytest --no-cov -q @tests/quick.txt
 
 Pytest reads this file as command arguments before collection. Review new entries against a
 one-minute warm local budget and update paths on rename. New cases in listed modules join
-automatically. The list omits expensive workflows. Run the owning checks below even when the list
-passes. CI always uses its own discovery and the applicable merge gates.
+automatically. The list omits expensive workflows. Run the checks for each affected workflow even
+when the quick tests pass. CI always uses its own discovery and the applicable merge gates.
 
 | Change | Start with | Also check |
 | --- | --- | --- |
@@ -129,13 +126,13 @@ CI runs tests, dependency audits and installed-package checks on Python 3.12–3
 branch coverage and enforces the configured threshold on Python 3.14. Python 3.12 and 3.13 run the
 full suite with `--no-cov` to avoid slower branch tracing.
 
-To reproduce CI scheduling, add `--ci-test-report -n 3 --dist=loadfile --max-worker-restart=0`
-to the non-packaging command above. Scheduled Python 3.14 keeps the report and runs serially to
-catch order dependencies. With the built distributions in `ITHRL_DIST_DIR`, the installed tests
-use `--ci-test-report -n 2 --dist=load --maxschedchunk=1 --max-worker-restart=0`. Keep these flags
-on the specific command. Live smoke modes require a single serial run without `--looponfail`.
-The report sums setup, call and teardown time per module across workers. Use elapsed job and step
-times to measure speedup.
+To reproduce CI scheduling, add `--ci-test-report -n 3 --dist=loadfile --max-worker-restart=0` to
+`uv run pytest --ignore=tests/packaging --durations=20`. Scheduled Python 3.14 keeps the report and
+runs serially to catch order dependencies. With the built distributions in `ITHRL_DIST_DIR`, the
+installed tests use `--ci-test-report -n 2 --dist=load --maxschedchunk=1 --max-worker-restart=0`.
+Keep these flags on the specific command. Live smoke modes require a single serial run without
+`--looponfail`. The report sums setup, call and teardown time per module across workers. Use elapsed
+job and step times to measure speedup.
 
 CI builds one wheel/sdist pair. Every Python version tests that wheel and rebuilds and installs a
 wheel from the sdist outside the checkout. Both builds require hashes from the locked `build`
@@ -225,7 +222,7 @@ Ordinary test runs skip them. From the repository root, save a baseline before c
 uv run pytest tests/benchmarks --benchmark-only --no-cov --benchmark-save=before
 ```
 
-To debug a workload after the locked sync, select its node ID in place of the directory below.
+To debug a workload after the locked sync, replace `tests/benchmarks` with its pytest node ID.
 This runs assertions without measurement repetitions. Setup can still be expensive. Use the full
 benchmark command for measurements and repeated-publication checks.
 
@@ -233,17 +230,17 @@ benchmark command for measurements and repeated-publication checks.
 uv run --locked pytest -o addopts= --strict-config --strict-markers --no-cov --benchmark-disable tests/benchmarks -rs
 ```
 
-After the change, compare against that saved run:
+After the change, compare against the saved baseline. Replace `0001` with the run ID printed
+by `--benchmark-save=before`.
 
 ```bash
 uv run pytest tests/benchmarks --benchmark-only --no-cov --benchmark-compare=0001 --benchmark-save=after
 ```
 
-Replace `0001` with the baseline ID printed by the first command. The plugin keeps saved runs
-under the ignored `.benchmarks/` directory. Compare identical workloads on the same interpreter
-and machine with low competing load. Check the distributions and memory tradeoffs; do not infer
-a regression from a small noisy difference. Keep setup outside the measured call and assert
-outcomes. Stateful workloads need equivalent starting state for every round.
+The plugin keeps saved runs under the ignored `.benchmarks/` directory. Compare identical workloads
+on the same interpreter and machine with low competing load. Check the distributions and memory
+tradeoffs; do not infer a regression from a small noisy difference. Keep setup outside the measured
+call and assert outcomes. Stateful workloads need equivalent starting state for every round.
 
 CI runs the benchmarks on Python 3.14 in the existing Quality job. Non-PR runs retain the generated
 JSON as `benchmarks-python-3.14` artifacts for 90 days. Download comparable runs and inspect them
@@ -298,9 +295,10 @@ its byte-for-byte generation check remains enforced. The generated changelog kee
 one source line, with a line-length exception.
 These source-formatting rules do not apply to GitHub issue or PR bodies.
 
-Keep installation and first-use instructions in README, and detailed user guides and reference in
-`docs/`. Support, security and conduct policies live at the repository root. Keep private sessions,
-cases and credentials out of documentation and generated output.
+Keep a short installation example in the README and the complete walkthrough, task guides and
+reference in `docs/`. Keep the two examples consistent. Support, security and conduct policies live
+at the repository root. Keep private sessions, cases and credentials out of documentation and
+generated output.
 Keep release-specific feature lists and release-preparation status out of README; use the
 changelog, releases and roadmap.
 
@@ -365,6 +363,15 @@ Before evaluating a new study, declare its tested domain, criteria, seeds, budge
 claims. Report costs across complete workflows, including failed and incomplete work, and document
 the alternatives and limitations needed to interpret the results.
 
+### Maintaining the agent skill
+
+Edit the [skill and its workflow reference](skills/ithrl/) together. Repository installers read
+`skills/ithrl/` directly. The wheel includes the same files at `ithrl/.agents/skills/ithrl/`.
+The source distribution retains `skills/ithrl/` so rebuilding the wheel preserves the skill.
+The [packaging tests](tests/packaging/test_distribution.py) compare the files in both archives
+and installed wheels with the editable source. Update the [installation guide](docs/agent-skill.md)
+if discovery or installation changes.
+
 ### Building and checking documentation
 
 The `docs` group pins MkDocs and the shadcn theme. Search runs in the browser; the site bundles
@@ -410,7 +417,8 @@ Pull requests receive read-only documentation checks through CI and cannot deplo
 Repository administrators must select **Settings → Pages → Source: GitHub Actions** and restrict
 the `github-pages` environment to `main`. No custom domain, separate
 site repository, `gh-pages` branch or personal access token is needed. After a successful
-deployment, check the published pages, navigation and static assets at the URL above.
+deployment, check the pages, navigation and static assets on the
+[published site](https://eberkut.github.io/ithrl/).
 
 ## Credential-free integration tests
 
@@ -530,7 +538,7 @@ without changing files, the index, commits, tags or remote state:
 uv run --locked --group release semantic-release --noop version --print
 ```
 
-The preparation command below writes **and stages** the version and changelog, even with
+`semantic-release version` writes **and stages** the version and changelog, even with
 `--no-commit`. Obtain approval for those local staging changes before running it. For worktree-only
 review, run it in a disposable checkout and transfer the reviewed file changes. To prepare:
 

@@ -1,3 +1,7 @@
+---
+description: Use four contexts to test whether the effect of removing one component depends on another.
+---
+
 # Test a declared context interaction
 
 Use `ithrl interaction` to test whether the effect of one context component depends on the
@@ -6,14 +10,15 @@ across four contexts from one immutable case. It cannot identify a historical ca
 
 For a single declared change, use [context comparison](comparison.md).
 
-Install `ithrl[interaction]` or `ithrl[all]`. Preparation and result publication require Linux
-with atomic no-replace rename support.
+In the bundled example, two earlier inputs must both be present for the target to match.
+You will test each input separately and both together, using 92 local attempts.
 
-The walkthrough runs without a provider. Native interaction testing remains unqualified
-on Codex and Copilot. The [qualification study](research/explanation-qualification.md)
-reports controlled native runs and the limits of ordinary-session evidence.
-Native collection requires separate authorization and `--acknowledge-model-execution`.
-The runner must keep returned actions visible and deny execution.
+Use `ithrl[interaction]` or `ithrl[all]` on Linux with a filesystem that supports atomic
+no-replace renames for plans and results. The example makes no provider requests.
+
+[Native use on ordinary Codex and Copilot sessions](research/explanation-qualification.md)
+has not been validated. Native runs require separate authorization and
+`--acknowledge-model-execution`. The runner must keep returned actions visible and deny execution.
 
 ## Declare the four contexts
 
@@ -42,10 +47,10 @@ For example, if removing either component also removes a third record, four dist
 do not establish the declared two-component design. Do not silently include that record or
 reinterpret the result as an interaction between different removal operations.
 
-All four contexts use the same source, triggering input, target, model, execution settings, policy
-and attempt limits. Optional common omissions and one supported paragraph-removal edit stay fixed in
-every cell. Each edited record must survive all four contexts. Protected, frozen or fixed input
-cannot become a component. Before execution, the runner must reconstruct four distinct inputs.
+Keep the source, triggering input, target, model, execution settings, policy and attempt limits the
+same in all four contexts. Optional common omissions and one supported paragraph-removal edit stay
+fixed in every cell. Each edited record must survive all four contexts. Protected, frozen or fixed
+input cannot become a component. Before execution, the runner must reconstruct four distinct inputs.
 Preparation alone cannot verify what the native harness will receive.
 
 ## Prepare a local plan
@@ -67,23 +72,24 @@ ithrl prepare interaction ithrl-compare-demo/case \
 ```
 
 Preparation writes `interaction-plan/profile.json` in a new private directory. Its report shows
-component sizes, identities and record counts for all four cells, statistical settings and
-conservative costs for the run. Preparation starts no harness, looks up no authentication, opens no
-observation store and collects no observations. Its status is
-`structurally-prepared; native-admission-unchecked`.
+component sizes, identities and record counts for all four cells, statistical settings and the
+limits on attempts, calls and time. The status `structurally-prepared; native-admission-unchecked`
+means ithrl wrote the plan without starting a harness, checking credentials, opening an observation
+store or collecting observations. It has not checked whether a native runner would accept the plan.
 
-Check the saved facts and limits without creating a run:
+Check the four contexts and limits without creating a run.
 
 ```bash
 ithrl interaction calibrate ithrl-compare-demo/interaction-plan --dry-run --format json
 ```
 
-These settings demonstrate a large deterministic contrast. They are not sample-size, timeout or
-provider-budget defaults for ordinary investigations.
+Expect a limit of 92 attempts and zero provider calls. The sample counts and time limit suit this
+large deterministic effect. See [power and cost](#configure-the-investigation-and-budget) before
+choosing settings for a different effect.
 
 ## Calibrate, review and confirm
 
-Use a new [private observation store](results.md#budget-a-staged-run) for this run.
+Use a new [private observation store](recovery.md#budget-a-staged-run) for this run.
 
 ### 1. Calibrate the four cells
 
@@ -98,7 +104,7 @@ and reports `run_id`. Calibration contributes no final samples.
 
 ### 2. Review the four cells
 
-Replace `RUN_ID` with the identifier from the previous step.
+Replace `RUN_ID` with the `run_id` reported by `ithrl interaction calibrate`.
 
 ```bash
 ithrl inspect interaction ithrl-compare-demo/case/.runs/RUN_ID --format json
@@ -106,8 +112,8 @@ ithrl inspect interaction ithrl-compare-demo/case/.runs/RUN_ID --format json
 
 Review all four cell identities, retained and removed counts, calibration outcomes, frozen
 direction and threshold, budgets and conservative charges. In this example only `11` matches;
-the other three cells each have three valid nonmatches. Review does not change the declared
-components, predicate, statistical settings or sample targets.
+the other three cells each have three valid nonmatches. To change the components, predicate,
+statistical settings or sample counts, prepare a new plan.
 
 ### 3. Confirm the interaction
 
@@ -166,7 +172,7 @@ count for every cell. The attempt timeout comes from the saved execution plan.
 
 With `n` confirmation observations per cell, reserve `12 + 4*n` attempts. The example uses
 12 for calibration and 80 for confirmation, for a total of 92. The
-[shared limits](results.md#budget-a-staged-run) cover review time, pacing and the confirmation
+[shared limits](recovery.md#budget-a-staged-run) cover review time, pacing and the confirmation
 window for all four cells.
 
 Preparation checks that the sample count can establish the threshold in the best case.
@@ -200,10 +206,9 @@ For paragraph removal, obtain eligible fields and section IDs with
 `original_text_digest` and `policy_digest`; set `section_ids` to the chosen `sections[].id` values
 in source order. These selectors bind the edit to immutable source text; preserve them exactly.
 
-The selection is a structural input, not a confirmed preserving reproducer. It supplies no samples.
-Component variation supports whole-record groups only; paragraph search, text appends, arbitrary
-spans, tool output span edits, automatic component search and repair grading are outside this
-workflow.
+A selection specifies which records to use. It supplies no observations or evidence of preservation.
+Only whole-record groups can vary across cells. This workflow excludes paragraph search, text
+appends, arbitrary spans, tool output edits, automatic component search and repair grading.
 
 ## Interpret the interaction bound
 
@@ -241,7 +246,7 @@ explains the method with counterexamples.
 
 ## Resume an interrupted run
 
-[Check the phase and saved files](results.md#continue-a-staged-run) before resuming.
+[Check the phase and saved files](recovery.md#continue-a-staged-run) before resuming.
 
 ```bash
 ithrl interaction resume ithrl-compare-demo/case/.runs/RUN_ID --format json

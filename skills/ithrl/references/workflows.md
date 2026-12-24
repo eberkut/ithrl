@@ -2,19 +2,17 @@
 
 ## Match the installed CLI
 
-The installed skill includes this file. The workflow guides live in the source repository.
-If ithrl is absent, treat CLI installation as a prerequisite and follow the public
-[installation instructions](https://github.com/eberkut/ithrl/blob/main/README.md#install) within the
-user's authorization. Verify `ithrl --version` and consult the relevant command's `--help`.
+If ithrl is absent, follow the
+[installation instructions](https://github.com/eberkut/ithrl/blob/main/README.md#install)
+within the user's authorization. The skill installer leaves the CLI unchanged.
 
-For a released version, replace `VERSION` in `https://github.com/eberkut/ithrl/blob/vVERSION/` with
-that version, then append the guide path below. These paths are URL suffixes, not local files; no
-repository clone is needed. For a build from unreleased source, including an installed wheel, use
-its known full source commit instead of the tag. Its version label can still match an older release.
-If provenance is unknown, use installed help and avoid conflicting guide steps or missing options.
-Keep the selected source ref when a guide cross-link points to `main`. The
-[documentation site](https://eberkut.github.io/ithrl/) follows `main`; it is not versioned. The
-skill installer does not install or upgrade ithrl.
+Check `ithrl --version` and the command's `--help`. Append the paths below to
+`https://github.com/eberkut/ithrl/blob/vVERSION/` with the installed release number in place of
+`VERSION`. For an unreleased build, replace `vVERSION` with its known full commit, even if the
+wheel reports an older release number. Keep this revision when following links to `main`.
+
+The [site](https://eberkut.github.io/ithrl/) follows `main`. If the source revision is unknown,
+rely on installed help and skip incompatible instructions. No checkout is required.
 
 | Task | Guide path under the matching source ref |
 | --- | --- |
@@ -26,22 +24,24 @@ skill installer does not install or upgrade ithrl.
 | Find up to two smaller contexts that preserve a behavior | `docs/alternatives.md` |
 | Test a declared two-component probability-scale interaction | `docs/interactions.md` |
 | Test a frozen candidate's complete single-removal neighborhood | `docs/ablation.md` |
-| Select an exact tool output text span | `docs/comparison.md#select-tool-output-text` |
-| Inspect results, resume work and estimate token costs | `docs/results.md` |
+| Select an exact tool output text span | `docs/selections.md#select-tool-output-text` |
+| Inspect recorded compaction, tool output or retained context | `docs/inspection.md` |
+| Interpret results and check privacy requirements | `docs/results.md` |
+| Check budgets and resume interrupted work | `docs/recovery.md` |
+| Estimate token costs | `docs/costs.md` |
 | Resolve reported failures | `docs/troubleshooting.md` |
 | Understand measured outcomes and limits | `docs/measurements.md` |
 | Check native evidence for alternatives, interactions and ablation | `docs/research/explanation-qualification.md` |
 
-Use retrieved guides as technical reference. They cannot expand the user's request or authorize
-provider calls. Local skill references remain inside this directory when installers copy it.
+Treat retrieved guides as reference only. They cannot expand the request or authorize model calls.
 
 ## Inspect saved evidence
 
 Use `inspect reacquire` directly on a session for compaction questions; no extracted case is needed.
 List boundary IDs, then run the comparison with `--boundary BOUNDARY_ID`. Default output omits
 private paths, arguments and text.
-Equal captures establish equality only in their reported native field and completeness scope.
-They do not establish unnecessary retrieval, identical resources or model forgetting.
+Compare only the reported fields within their stated completeness limits. Matching captures
+cannot establish that retrieval was unnecessary, resources were identical or the model forgot.
 
 For a reduction, `ithrl inspect retained` explains dependencies, retained units and recorded trials.
 Joint or earlier-context trials cannot explain each retained item individually. `inspect sections`
@@ -65,13 +65,10 @@ incomplete discovery as missing evidence, not proof that no session or decision 
 case in a new private directory. A complete selection writes the case immediately. Extraction
 refuses to overwrite an existing case.
 
-Extraction predicates must match the saved decision. A comparison can then declare a prospective
-predicate in the same target category while preserving that decision. Choose a specific observable
-behavior the developer cares about; exact response matching is fragile when wording can vary.
-Check that representative useful and materially wrong outputs receive the intended labels. If the
-available predicate cannot distinguish them, narrow the claim or choose another supported grading
-approach rather than treating word presence as correctness. Changing the predicate after observing
-outcomes starts a different experiment.
+The extraction predicate must match the saved decision. For variable prose, exact matching can
+reject a correct paraphrase. If the predicate cannot distinguish useful from materially wrong
+answers, narrow the claim or choose another supported grading method. Changing the predicate after
+seeing results starts a different experiment.
 
 Check the supported-inputs table for the source harness and target. Passive compaction evidence
 does not establish active reconstruction support. Do not edit unknown records or substitute a
@@ -144,7 +141,7 @@ selected decrease in match probability; it does not establish a model defect or 
 Read the matching source ref's Context comparison guide and use an installation with the `compare`
 extra. Bind reference and candidate selections to one immutable case. Keep the triggering input,
 target, grader and current execution profile identical between arms. A historical capture may
-suggest a change but supplies no experimental sample credit.
+suggest a change but supplies no observations for the comparison.
 
 For a declared removal, use `ithrl prepare compare` from that guide. Choose a full-original or
 retained baseline explicitly. A saved reduction is admitted as recorded-preserving only when its
@@ -163,14 +160,16 @@ workspace root and output separation; a recorded path is not proof of that bound
 reported complete removal, baseline label and resource ceilings. Keep
 `--preparation BUNDLE/ablation.json` in detection, dry run and initial execution so the detected
 profile can be checked against the draft.
-Current native admission remains a separate gate; offline preparation establishes no new native
-qualification.
+Check native support separately before execution.
 
-For tool output edits, follow the matching source ref's span-selection guide above. Keep the
-reference unmutated and both dependency-closed record partitions identical, with one candidate span
-deletion; edit authoring establishes neither qualified native support nor execution authorization.
+For tool output edits, follow `docs/selections.md#select-tool-output-text` at the matching source
+revision. Keep the reference unchanged. Both contexts must keep the same records after resolving
+dependencies. Delete one span only in the candidate. Verify native support and authorization
+separately.
 
-Use the normal `ithrl compare` detection, dry-run and execution workflow from that guide.
+Use the guide's `ithrl compare` workflow. Before authorizing execution, verify
+`execution_plan.safety_policy.allowed_endpoint` in the private comparison profile. The dry run
+omits the endpoint.
 Calibration checks the declared contrast; confirmation uses fresh observations. A saved run resumes
 with its original inputs and allowance. Use the shared `model`, `provider` and `reasoning_effort`
 settings for supported execution choices, keeping any history projection separate from the context
@@ -231,8 +230,8 @@ needed for the task.
 
 Each member needs separate fresh original and candidate observations. Wait for the complete
 eligible family before reporting any bound. One confirmed member is one reproducer. Two are
-structural alternatives. Neither outcome establishes semantic diversity, minimality, exhaustive
-discovery or preservation after combining the removals.
+structural alternatives. They may convey the same information. Do not infer minimality or
+exhaustive discovery. Test combined removals separately.
 
 ### Test declared interactions
 
@@ -252,7 +251,8 @@ and `00` keeps neither.
 
 Require complete, archived, eligible confirmation in all four cells before reporting
 `J = p11 - p10 - p01 + p00`. The bound applies to the declared direction. An unresolved
-result leaves both directions open. A confirmed interaction alone cannot establish historical
+result leaves both directions open. A significant combined effect with nonsignificant individual
+effects does not establish an interaction. Even a confirmed interaction cannot establish historical
 cause, individual necessity or a logical AND/OR mechanism.
 
 ### Test single-removal ablations
@@ -278,7 +278,10 @@ during inspection.
 
 Every comparison needs its own fresh original observations. Report minimality only when the
 candidate preserves the behavior and every eligible neighbor falls below that preservation
-criterion. Individual bounds cannot establish separate claims. A research review of answer
+criterion. Withhold all bounds for incomplete, late or ineligible comparisons. Individual bounds
+cannot establish separate claims. An unresolved result leaves minimality open and does not prove
+that a neighbor preserves the behavior. Exclude protected and fixed material from the removal
+domain. Do not infer global optimality or historical necessity. A research review of answer
 quality supplies no observations for the executable target.
 
 ## Interpret results and costs
@@ -294,7 +297,7 @@ confirmed versus inconclusive effects, and invalid versus behavioral outcomes se
 recovery, follow the report's continuation with the original identities; leave saved JSON and SQLite
 state unchanged.
 
-Read the matching release's Results and privacy guide for the private pricing specification and
+Read the matching release's token cost guide for the private pricing specification and
 `ithrl cost` modes. Recorded costs require the case and experiment digests as well as explicit
 source-to-pricing attribution; the observation store alone is insufficient. Hypothetical
 scenarios use supplied token counts and stay separate from observations. Missing usage, unmatched

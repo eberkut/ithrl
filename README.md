@@ -11,16 +11,20 @@
 [![PyPI](https://img.shields.io/pypi/v/ithrl.svg)](https://pypi.org/project/ithrl/)
 [![CI](https://github.com/eberkut/ithrl/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/eberkut/ithrl/actions/workflows/ci.yml)
 
-`ithrl` turns saved Codex and GitHub Copilot sessions into debugging experiments. Find a smaller
-context that preserves a chosen response or tool request, test text changes that alter it, or
-compare two selected contexts from the same source.
+`ithrl` tests how changing the context affects a response or tool request in a saved Codex
+or GitHub Copilot session. For example, you can remove the first error from a CI log and
+measure how often the agent still identifies the original failure.
+
+You can also inspect a session offline to see what the agent looked up before and after compaction.
+The bundled example runs locally. Native experiments send reconstructed context to a model provider
+and can consume substantial quota.
 
 [Documentation](https://eberkut.github.io/ithrl/) · [Try it](#try-it) ·
 [Supported inputs](#supported-inputs)
 
 ## Install
 
-With [uv](https://docs.astral.sh/uv/):
+Use Python 3.12 or later and [uv](https://docs.astral.sh/uv/):
 
 ```bash
 uv tool install 'ithrl[all]'
@@ -40,7 +44,9 @@ can change. Keep the source session and the build that produced each case and re
 
 ## Try it
 
-The bundled deterministic example needs no account, agent installation or model access:
+The bundled example contains seven messages. A deterministic runner requests a tool only when
+messages `A` and `C` are present. Run the search without an account, agent installation or
+model access:
 
 ```bash
 mkdir -m 700 ithrl-demo &&
@@ -48,7 +54,7 @@ mkdir -m 700 ithrl-demo &&
   ithrl shrink ithrl-demo/case --observation-store ithrl-demo/observations.sqlite
 ```
 
-The result removes half the context items and confirms that the target is preserved. Output excerpt:
+The search removes five messages while preserving the tool request. The report includes:
 
 ```text
 Reduced and confirmed
@@ -60,21 +66,21 @@ Reduced and confirmed
   No network requests or provider calls. No actions executed.
 ```
 
-Inspect the saved result in `ithrl-demo/case/results/`; the
-[results guide](https://github.com/eberkut/ithrl/blob/main/docs/results.md) explains its files.
-Use a new directory to repeat the example; extraction refuses to overwrite an existing case.
+The five remaining items are the two messages and three request fields. Follow the
+[walkthrough](https://eberkut.github.io/ithrl/getting-started/#4-inspect-the-retained-context)
+to inspect the result and interpret `1-minimal`. To repeat the example, use a new directory.
+Extraction refuses to overwrite a case.
 
 ## Use with a coding agent
 
 The `ithrl` agent skill guides your coding agent through inspecting saved sessions, preparing
-experiments and interpreting results. The agent using the skill need not be the harness that
+experiments and interpreting results. You can use a different agent from the one that
 recorded the session.
 
 Install it through [Library Skills](https://library-skills.io/) when ithrl is installed in your
 Python project environment, or through [Vercel Skills](https://github.com/vercel-labs/skills) from
-the repository. The
-[installation guide](https://github.com/eberkut/ithrl/blob/main/docs/agent-skill.md) covers both
-routes and matching the skill to your installed CLI.
+the repository. The [installation guide](https://eberkut.github.io/ithrl/agent-skill/) explains
+how to match the skill to your installed CLI.
 
 Give the agent the debugging question and saved session path. For example:
 
@@ -87,34 +93,43 @@ Choose a workflow for your debugging question:
 
 | Task | Command | Guide |
 | --- | --- | --- |
-| Create a case from a saved decision | `ithrl extract` | [Select a decision](https://github.com/eberkut/ithrl/blob/main/docs/native-runs.md#select-a-saved-decision) |
-| Find a smaller context that preserves the behavior | `ithrl shrink` with a plan from `ithrl prepare shrink` for native runs | [Context reduction](https://github.com/eberkut/ithrl/blob/main/docs/reduction.md) |
-| Find appended text that lowers the target's match rate | `ithrl fuzz` | [Context fuzzing](https://github.com/eberkut/ithrl/blob/main/docs/fuzzing.md) |
-| Test a declared removal from original or retained context | `ithrl prepare compare`, then `ithrl compare` | [Prepare a comparison](https://github.com/eberkut/ithrl/blob/main/docs/comparison.md#prepare-a-declared-removal) |
-| Test a selected context change | `ithrl compare` | [Context comparison](https://github.com/eberkut/ithrl/blob/main/docs/comparison.md) |
-| Look for up to two distinct contexts that preserve the target | `ithrl prepare alternatives`, then `ithrl alternatives` | [Alternative contexts](https://github.com/eberkut/ithrl/blob/main/docs/alternatives.md) |
-| Test an interaction between two declared context components | `ithrl prepare interaction`, then `ithrl interaction` | [Declared interactions](https://github.com/eberkut/ithrl/blob/main/docs/interactions.md) |
-| Test whether removing any one more group breaks preservation | `ithrl prepare ablate`, then `ithrl ablate` | [Single-removal ablation](https://github.com/eberkut/ithrl/blob/main/docs/ablation.md) |
-| Inspect saved context, compaction or results without model calls | `ithrl inspect` | [Results and privacy](https://github.com/eberkut/ithrl/blob/main/docs/results.md) |
-| Estimate costs from recorded or hypothetical token usage | `ithrl cost` | [Token-cost estimates](https://github.com/eberkut/ithrl/blob/main/docs/results.md#estimate-token-costs) |
+| Create a case from a saved decision | `ithrl extract` | [Select a decision](https://eberkut.github.io/ithrl/native-runs/#select-a-saved-decision) |
+| Find a smaller context that preserves the behavior | `ithrl shrink` with a plan from `ithrl prepare shrink` for native runs | [Context reduction](https://eberkut.github.io/ithrl/reduction/) |
+| Find appended text that lowers the target's match rate | `ithrl fuzz` | [Context fuzzing](https://eberkut.github.io/ithrl/fuzzing/) |
+| Test a declared removal from original or retained context | `ithrl prepare compare`, then `ithrl compare` | [Prepare a comparison](https://eberkut.github.io/ithrl/comparison/#prepare-a-declared-removal) |
+| Test a selected context change | `ithrl compare` | [Context comparison](https://eberkut.github.io/ithrl/comparison/) |
+| Look for up to two distinct contexts that preserve the target | `ithrl prepare alternatives`, then `ithrl alternatives` | [Alternative contexts](https://eberkut.github.io/ithrl/alternatives/) |
+| Test an interaction between two declared context components | `ithrl prepare interaction`, then `ithrl interaction` | [Declared interactions](https://eberkut.github.io/ithrl/interactions/) |
+| Test whether removing any one more group breaks preservation | `ithrl prepare ablate`, then `ithrl ablate` | [Single-removal ablation](https://eberkut.github.io/ithrl/ablation/) |
+| Inspect saved context, compaction or results without model calls | `ithrl inspect` | [Inspect saved evidence](https://eberkut.github.io/ithrl/inspection/) |
+| Estimate costs from recorded or hypothetical token usage | `ithrl cost` | [Token-cost estimates](https://eberkut.github.io/ithrl/costs/) |
 
 Inspection covers retained context and removal trials (`inspect retained`), editable paragraph
-boundaries (`inspect sections`), source-bound tool output (`inspect tool`) and recorded operations
+boundaries (`inspect sections`), captured tool output (`inspect tool`) and recorded operations
 across compaction (`inspect reacquire`). Default inspection output omits captured text but may
 include local paths. Review output before sharing it.
 
-To extract a case, replace `path/to/session.jsonl` with a saved session file. Choose a new output
-path in a private directory. The case contains a copy of the session.
+To extract a case, replace `path/to/session.jsonl` with a saved session file. The case contains a
+copy of the session, which can include credentials and source code. Choose a private directory
+outside the original workspace and ithrl's data directory. Keep the printed case path for
+subsequent commands.
 
 ```bash
-ithrl extract path/to/session.jsonl --output .ithrl/case
+case_dir=$(mktemp -d "$HOME/ithrl-XXXXXXXX") &&
+  ithrl extract path/to/session.jsonl --output "$case_dir/case"
 ```
 
-Extraction makes no provider calls. Native experiments require Linux, usable Bubblewrap, an
-installed harness and model access. Review the provider, safety controls and request/time limits in
-the [native-run guide](https://github.com/eberkut/ithrl/blob/main/docs/native-runs.md) before
-execution. Native execution sends reconstructed context to the provider. Returned actions are
-observed and denied.
+Extraction makes no provider calls. For a final response, the default test matches the full answer.
+To test for a phrase, add `--target final-response --text-contains 'uv sync'` during extraction or
+[change the predicate](https://eberkut.github.io/ithrl/selections/#use-a-different-predicate) for an
+existing case. The
+[comparison walkthrough](https://eberkut.github.io/ithrl/comparison/#use-a-saved-session) shows how
+to preview the removal of an earlier instruction.
+
+Native experiments require Linux, usable Bubblewrap, an installed harness and model access.
+Review the provider, safety controls and request/time limits in
+the [native-run guide](https://eberkut.github.io/ithrl/native-runs/) before execution.
+The runner records returned tool requests and denies execution.
 
 ## Supported inputs
 
@@ -133,30 +148,33 @@ experimental. Support is limited to the tested profiles below.
 | Fuzz prior user text | Append text for a final-response target | Append text for a final-response target |
 | Compare context bundles | Final response | Final response or denied `bash` request |
 | Delete a tool output text span for comparison | Final response | Final response |
-| Discover alternatives, test interactions or run single-removal ablation | Unqualified | Unqualified |
+| Discover alternatives, test interactions or run single-removal ablation | Native use not validated | Native use not validated |
 
 For **one declared removal**, use
-[`ithrl prepare compare`](https://github.com/eberkut/ithrl/blob/main/docs/comparison.md#prepare-a-declared-removal).
+[`ithrl prepare compare`](https://eberkut.github.io/ithrl/comparison/#prepare-a-declared-removal).
 The comparison profile determines which native inputs you can use. Testing **every eligible
 single removal** with `ithrl ablate` is a different experiment. The
-[qualification study](https://github.com/eberkut/ithrl/blob/main/docs/research/explanation-qualification.md)
+[qualification study](https://eberkut.github.io/ithrl/research/explanation-qualification/)
 explains why controlled runs did not establish ordinary native use for the three provider-free
 workflows.
 
-Check
-[native compatibility](https://github.com/eberkut/ithrl/blob/main/docs/native-runs.md#compatibility-and-measurements)
-before collection. The
-[measurements](https://github.com/eberkut/ithrl/blob/main/docs/measurements.md) record tested
-versions, costs and unsuccessful runs. For examples of what the evidence supports, see the
-[worked investigations](https://github.com/eberkut/ithrl/blob/main/docs/research/index.md).
+The [native fuzzing campaigns](https://eberkut.github.io/ithrl/measurements/#native-context-fuzzing)
+used synthetic sessions with a deliberately large effect. The
+[saved-session experiments](https://eberkut.github.io/ithrl/measurements/#saved-session-experiments)
+show what reduction and comparison established on real workloads.
+
+Check [compatibility](https://eberkut.github.io/ithrl/native-runs/#compatibility-and-measurements)
+before collecting observations. [Measurements](https://eberkut.github.io/ithrl/measurements/)
+records tested versions, costs and unsuccessful runs.
 
 ## Documentation
 
-The [documentation site](https://eberkut.github.io/ithrl/) provides the guides above,
+The [documentation site](https://eberkut.github.io/ithrl/) includes a
+[comparison walkthrough](https://eberkut.github.io/ithrl/comparison/#use-a-saved-session),
 [CLI reference](https://eberkut.github.io/ithrl/cli/) and
 [troubleshooting](https://eberkut.github.io/ithrl/troubleshooting/).
 For development, see [Contributing](https://github.com/eberkut/ithrl/blob/main/CONTRIBUTING.md) and
-[architecture](https://github.com/eberkut/ithrl/blob/main/docs/architecture.md).
+[architecture](https://eberkut.github.io/ithrl/architecture/).
 See the [roadmap](https://github.com/eberkut/ithrl/blob/main/ROADMAP.md) for future direction.
 
 For help, bugs or proposals, see [Support](https://github.com/eberkut/ithrl/blob/main/SUPPORT.md).

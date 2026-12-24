@@ -1,20 +1,22 @@
 # Architecture
 
-`ithrl` tests how context changes affect one selected coding-agent decision. Adapters interpret
-native evidence, and extraction preserves it in a case. Shared workflows construct dependency-valid
-candidates; runners execute controlled attempts. Observations support the configured behavioral
-comparison, without identifying the original decision's cause or reproducing its historical runtime.
+`ithrl` preserves the evidence for one coding-agent decision and tests changes to its context.
+The [developer map](#developer-map) lists the modules responsible for each step.
 
-Follow a decision from [source evidence](#adapters-and-runners) to the
-[case and execution plan](#case-and-experiment-lifecycle), then through
-[collection and confirmation](#measurement-search-and-confirmation). The
-[execution boundary](#execution-and-privacy-boundary) describes what can leave the machine and
-how the runner protects the source. The [developer map](#developer-map) locates the code for
-each contract.
+| Stage | Responsibility | Output |
+| --- | --- | --- |
+| [Extract](#adapters-and-runners) | A harness adapter identifies the decision and its input boundary. Extraction verifies the source and writes a private copy. | [Immutable case and edit graph](#case-and-experiment-lifecycle) |
+| [Prepare](#native-preparation-and-admission) | The workflow binds the target, context changes and settings to the case. Native preflight checks the installed runtime and policy. | Candidate selections and an execution plan |
+| [Execute](#native-execution) | The runner reconstructs an input, enforces isolation and denies returned actions. Measurement checks the outcome and records each attempt. | [Observations and resource usage](#state-accounting-and-storage) |
+| [Evaluate](#measurement-search-and-confirmation) | Each workflow defines how to select candidates and interpret the observations. Sampled confirmation uses fresh evidence. | A result snapshot with the outcome, coverage and costs |
+
+[Passive compaction inspection](#passive-inspection) reads the recorded evidence directly.
+It needs no case or runner. Experiments measure behavior under the selected execution plan.
+Their results alone cannot establish that the runtime matches the historical one or explain
+what caused the original decision.
 
 The [supported inputs](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs)
-define public support. A prepared plan binds recorded facts without starting a harness.
-[Native admission](#native-preparation-and-admission) checks the current runtime.
+define public support. Offline preparation uses recorded facts without starting a harness.
 For measured outcomes and limits, see [measurements](measurements.md) and the
 [qualification study](research/explanation-qualification.md).
 
@@ -99,7 +101,7 @@ comparison snapshots retain no full execution plan; family profiles retain it pr
 `results/inspection.py` validates this binding offline;
 `inspection.py` reports the metadata and bounded coverage of recorded effective-policy digests.
 Declared policy and recorded attempt evidence remain separate, with interpretation in
-[results](results.md#interpret-plan-and-policy-evidence).
+[results](inspection.md#interpret-plan-and-policy-evidence).
 
 Sampled-run resource limits are recorded separately from the statistical settings. Increasing a
 run allowance leaves sample targets, freshness, effective policy and per-attempt limits unchanged.
@@ -144,9 +146,9 @@ checks shape; `prepare_candidate` re-derives source bindings when creating a `Pr
 Neither valid JSON nor matching digests alone authorize an edit.
 
 Retained-context inspection exposes metadata-only catalogs with a 4,096-unit report allowance;
-over-budget fields have no partial catalog. [Results](results.md#inspect-retained-context) explains
-availability, byte measures and interpretation. Original text remains behind the existing bounded
-opt-in.
+over-budget fields have no partial catalog. [Results](inspection.md#inspect-retained-context)
+explains availability, byte measures and interpretation. Original text remains behind the existing
+bounded opt-in.
 
 Codex and Copilot final-response materializers apply section removals to copied native input.
 Codex changes only the selected prior-user text block. Copilot changes the effective
@@ -501,7 +503,7 @@ experimental parser or runner refusals. Unknown records stay opaque; copied nest
 not become newly completed execution. The shared matcher partitions adjacent epochs and keeps
 recorded-operation identity, captured-result equality, completeness and unknown resource state
 separate. It opens no referenced resource and performs no native or provider operation. See
-[passive report semantics](results.md#inspect-recorded-compaction).
+[passive report semantics](inspection.md#inspect-recorded-compaction).
 
 ### Native preparation and admission
 
@@ -646,7 +648,7 @@ selected reference prices through `costs.py`. `cost_reporting.py` keeps recorded
 from hypothetical scenarios and saves counts, effective rates, arithmetic and pricing provenance
 in a self-contained private report. Inspection needs neither the observation store nor a current
 price lookup. Pricing does not participate in execution admission.
-See [token-cost estimates](results.md#estimate-token-costs) for coverage and interpretation.
+See [token-cost estimates](costs.md) for coverage and interpretation.
 
 Cases and native output may contain prompts, source, credentials and tool arguments. Persistence
 uses private paths, bounded input/output and content-safe diagnostics; authentication is not

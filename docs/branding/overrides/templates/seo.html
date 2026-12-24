@@ -1,0 +1,17 @@
+{% if page.is_homepage %}
+{% set title = config.site_name ~ " — Debug coding-agent decisions" %}
+{% else %}
+{% set title = (page.meta.title or page.title) ~ " | " ~ config.site_name %}
+{% endif %}
+{% set description = page.meta.description or config.site_description %}
+<title>{{ title | e }}</title>
+<meta name="description" content="{{ description | e }}">
+<meta property="og:site_name" content="{{ config.site_name | e }}">
+<meta property="og:title" content="{{ title | e }}">
+<meta property="og:description" content="{{ description | e }}">
+<meta name="twitter:title" content="{{ title | e }}">
+<meta name="twitter:description" content="{{ description | e }}">
+{% if page.canonical_url %}
+<link rel="canonical" href="{{ page.canonical_url | e }}">
+<meta property="og:url" content="{{ page.canonical_url | e }}">
+{% endif %}

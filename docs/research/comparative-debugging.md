@@ -110,7 +110,7 @@ reverse a one-sided confidence bound. A confirmed repair increases the fixed tar
 probability. Do not turn arbitrary nonmatches into a repair predicate.
 
 Record removal, paragraph removal, one-field append and
-[source-bound tool output text spans](../comparison.md#select-tool-output-text) define the
+[source-bound tool output text spans](../selections.md#select-tool-output-text) define the
 implemented edit surface, subject to each profile's admission rules. A coarse-removal context and
 the full source can supply a restoration test. Removing either record from a bundle and restoring
 both are distinct tests; report the complete tested change before attempting component isolation.

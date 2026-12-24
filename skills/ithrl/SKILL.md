@@ -6,9 +6,8 @@ license: Apache-2.0
 
 # ithrl
 
-Use saved agent evidence to answer a concrete debugging question. Establish which recorded
-behavior matters before choosing an intervention. Start with inspection when the user asks what
-was recorded; use an experiment when the question requires testing a context change.
+Inspect the session to answer questions about what happened. To test how a change affects a
+decision, first identify the behavior the user wants to track.
 
 ## Choose the workflow
 
@@ -23,13 +22,13 @@ using this skill can differ from the harness that recorded the decision.
 | What remains after a saved reduction, and what was tested? | `ithrl inspect retained CASE --result RESULT --format json` |
 | Which paragraphs are eligible for removal? | `ithrl inspect sections CASE --format json` |
 | Which captured tool output text can I inspect or select? | `ithrl inspect tool CASE --format json` |
-| Which context can be removed while preserving a decision? | Extract a case, save a preflight receipt, then use `ithrl prepare shrink` |
+| What can I remove while preserving the behavior? | Extract a case, save a preflight receipt, then use `ithrl prepare shrink` |
 | Can a text append decrease the selected behavior's match rate? | Extract a case, then configure `ithrl fuzz` |
-| Does removing this context degrade the selected behavior? | Extract a case, then use `ithrl prepare compare` |
+| Does removing this context degrade the selected behavior? | Use `ithrl prepare compare` with a profile or receipt, or configure the pair directly |
 | Does another declared context change improve or degrade the behavior? | Extract a case, then configure `ithrl compare` |
-| Which structurally distinct contexts preserve the behavior? | Check qualification, then use `ithrl prepare alternatives` |
-| Do two declared context components interact on the probability scale? | Check qualification, then use `ithrl prepare interaction` |
-| Does a frozen candidate preserve behavior while every eligible single-removal neighbor fails that criterion? | Check qualification, then use `ithrl prepare ablate` |
+| Which structurally distinct contexts preserve the behavior? | Provider-free example with `ithrl prepare alternatives` |
+| Do two declared context components interact on the probability scale? | Provider-free example with `ithrl prepare interaction` |
+| Does the candidate preserve the behavior and lose it after every eligible single removal? | Provider-free example with `ithrl prepare ablate` |
 | What reference-price estimate follows from recorded token counts? | `ithrl cost --help` |
 
 Check the matching README's supported inputs for the harness, workflow, target and execution
@@ -68,45 +67,27 @@ can start bounded, network-denied harness probes. Native collection consumes pro
 
 ## Explain the result
 
-For an experiment, read the saved summary and relevant inspection report. State the selected
-behavior, complete intervention, applicable search coverage, fresh-confirmation outcome and
-execution cost, including unknowns. Separate what the developer can conclude from what remains
-untested.
+Read the saved summary and
+[inspection reports](references/workflows.md#interpret-results-and-costs). Report the behavior,
+change tested, search coverage, fresh confirmation and cost, including unknowns. Exclude operational
+errors from match rates and retain their full charges.
 
-Exclude operational errors from behavioral counts. Retain their full charges.
-
-- Sampled reduction requires fresh confirmation of the selected candidate against the full original;
-  exploratory screens do not establish preservation. Report incomplete search coverage even when
-  the candidate is confirmed.
-- Fuzzing confirms at most one selected decrease in match rate. Keep generation and simplification
-  observations separate from fresh confirmation.
-- Comparison concerns the declared direction and complete intervention between two frozen
-  contexts. It establishes neither a search result nor a unique historical cause. A second capture
-  may suggest an intervention but cannot supply one arm. A retained baseline conditions the result
-  on its existing omissions and edits. A structural proposal is not a recorded preserving
-  reproducer, and neither supplies fresh sample credit. Inconclusive evidence does not establish
-  irrelevance or redundancy.
-- Alternatives require fresh confirmation of every selected member against its own original
-  observations; no member confirms before the complete eligible family is available. Structural
-  distinctness establishes neither semantic diversity nor minimality. Separate preserving removals
-  cannot be combined without a new test.
-- Interactions bind two declared whole-record groups and four common-background contexts, with
-  retained-component coordinates `11`, `10`, `01`, `00`. Report `J=p11-p10-p01+p00` and its frozen
-  directional bound only after complete eligible collection in every cell. An unresolved result
-  leaves both directions open. A significant combined effect with nonsignificant individual effects
-  cannot establish an interaction. The contrast alone establishes neither individual necessity nor a
-  logical mechanism.
-- Ablation binds a frozen candidate and its complete eligible single-removal neighborhood, including
-  dependency closure, aliases and exclusions. Require fresh candidate preservation and every
-  neighbor's non-preservation against separate fresh original observations before reporting
-  minimality. Withhold all bounds for a partial, ineligible or late family. An
-  unresolved complete family establishes neither nonminimality nor a preserving neighbor. Marginal
-  diagnostics are not standalone findings. Keep protected and fixed material outside the declared
-  domain, and do not infer global optimality or historical necessity.
-- Passive inspection reports captured fields and their completeness, without establishing current
-  resource state or compaction's causal effects.
-- Costs report the priced scope and missing usage or rate coverage. Byte reduction is not token or
-  monetary savings, and price estimates are not invoices or execution caps.
+- **Sampled reduction.** Require fresh confirmation against the full original. Exploratory
+  screening cannot establish preservation. Report incomplete search even for confirmed results.
+- **Fuzzing.** Report at most one confirmed decrease in match rate. Exclude generation and
+  simplification observations from confirmation.
+- **Comparison.** Report the declared direction and complete change between two contexts from
+  one case. A second capture can suggest a change but cannot supply one arm. State any omissions
+  or edits in a retained baseline. Distinguish a proposal from a previously confirmed selection.
+  Neither supplies fresh observations. Avoid claims about search or historical cause. Inconclusive
+  evidence leaves the relevance of the change open.
+- **Alternatives, interactions and ablation.** Apply the
+  [workflow-specific checks](references/workflows.md#run-a-staged-investigation). Withhold bounds
+  until every required comparison has complete, eligible confirmation within its deadline.
+- **Passive inspection.** Report captured fields and completeness. Do not infer current resource
+  state or causal effects of compaction.
+- **Costs.** State what was priced and which usage or rates are missing. Fewer bytes do not
+  establish token or monetary savings. Estimates cannot serve as invoices or execution limits.
 
 Answer the original question and give the next action supported by the evidence. Do not repeat
 confirmation to obtain a different result. Share only sanitized conclusions and artifact

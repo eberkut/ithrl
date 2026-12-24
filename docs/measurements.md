@@ -1,27 +1,33 @@
+---
+description: Check measured outcomes, failed attempts, token usage and provider calls for specific Codex and GitHub Copilot experiments.
+---
+
 # Measurements
 
-These results describe specific workloads, predicates and runner policies. Use the
-[results guide](results.md) to interpret validity, confirmation and call counts. For a new
-experiment, check [native compatibility](native-runs.md#compatibility-and-measurements).
+These studies measured specific decisions, context changes and runner configurations. Check
+[supported inputs](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs) and
+[native compatibility](native-runs.md#compatibility-and-measurements) before planning a new run.
 
-| Question | Measured outcome |
-| --- | --- |
-| [How much more text could paragraph removal discard?](#ordinary-session-paragraph-removal) | Codex removed **580** additional UTF-8 bytes and Copilot **6,512**. Both passed fresh preservation confirmation at a 20-percentage-point margin. |
-| [Did a smaller context reduce token use?](#confirmed-codex-reduction) | An earlier Codex whole-record reduction lowered mean confirmation input tokens by **50.17%**. |
-| [Did removing evidence hurt answer quality?](#retained-context-semantic-ablation) | On one retained Codex permissions question, the lower bound on semantic degradation was **35.06 percentage points**. The research assessment used 12 fresh observations per arm and an [amended grading procedure](#review-timing-amendment). |
-| [Did preserving an identifier preserve the advice?](research/explanation-qualification.md) | Several contexts preserved the identifier while the answer gave incorrect advice. The study reports controlled and ordinary investigations, interrupted runs and measured costs. |
+| Investigation | Evidence | Finding and scope |
+| --- | --- | --- |
+| [Paragraph removal](#ordinary-session-paragraph-removal) | Saved Codex and Copilot sessions | Removing paragraphs saved an additional **580** and **6,512** UTF-8 bytes respectively. Both reduced contexts passed fresh confirmation at a 20-percentage-point margin. |
+| [Whole-record reduction](#confirmed-codex-reduction) | Saved Codex session | Mean input tokens per confirmation observation fell **50.17%**. Search stopped at its two-comparison limit. |
+| [Context comparison](research/comparative-debugging.md#ordinary-investigation-selecting-an-isolated-test-command) | Saved Copilot session | The agent requested the documented test command in **17/20** trials with a diagnostic batch and **0/20** without it. All actions were denied. |
+| [Tool output deletion](research/tool-output-interventions.md#sampling-and-practical-review) | Saved Copilot session | Removing the first error excerpt changed the diagnosis of a CI retry. The practical review agreed with the literal check on all 40 fresh answers. |
+| [Context fuzzing](#native-context-fuzzing) | Synthetic task run through both native harnesses | Appending a conflicting instruction reduced matches from **20/20** to **0/20** on each harness. Two [saved-session campaigns](#bounded-fuzz-campaigns) found no candidate to confirm. |
+| [Answer quality after removal](#retained-context-semantic-ablation) | Saved Codex permissions question | For one removal from a reduced context, the lower bound on the drop in pass rate was **35.06 percentage points**. The [amended grading procedure](#review-timing-amendment) counted uncertain answers as nonpasses. |
+| [Alternatives, interactions and single-removal minimality](research/explanation-qualification.md) | Controlled task and saved sessions | All three methods detected the intended effects on the controlled task. On saved sessions, some answers retained a required identifier but gave incorrect advice. Use these workflows with the provider-free example. |
 
-For changes to an entire context bundle, see
-[comparative debugging](research/comparative-debugging.md). For a deletion within one field, see
-[tool output interventions](research/tool-output-interventions.md). Both studies include native
-controls, fresh confirmation and the cost of unsuccessful work.
-[Single-removal minimality](research/single-removal-minimality.md) explains the separate method and
-proposed budgets for testing a complete neighborhood.
+See [results](results.md) for confirmation and [budgets](recovery.md#budgets-and-resume) for call
+counts. Include [inconclusive and interrupted runs](#inconclusive-and-incomplete-reductions) when
+estimating the cost of an investigation. The
+[single-removal study](research/single-removal-minimality.md) models the cost of testing every
+eligible removal separately.
 
 Harness versions identify the measured installations. Compatibility depends on detected operations,
-capabilities and safety controls. Durations below are rounded to the nearest second. KiB and MiB
-use binary units. The studies do not estimate general session success rates, robustness or
-monetary savings, or establish a unique historical cause.
+capabilities and safety controls. Workflow durations are rounded to the nearest second unless more
+precision is shown. KiB and MiB use binary units. The studies do not estimate general session
+success rates, robustness or monetary savings, or establish a unique historical cause.
 
 ## Saved-session experiments
 
@@ -106,7 +112,7 @@ traffic. Monetary cost is unknown.
 | Earlier Codex mixed-field selection, pilot and stopped search combined | 103 | 12 | 4,984,018, incomplete | Selected mixed field was removed during coarse search; no fine search or confirmation |
 | Earlier Codex literal-predicate workload | 7 | Unresolved outer-process envelope | 1,014,768 known | Seven nonmatches; calibration failed; observer/cleanup uncertainty remained |
 | Copilot pilot and reconstruction controls | 7 | 0 | 423,523 | Three calibration and four control observations; no search or confirmation |
-| Copilot completed reduction, separate from its pilot | 95 | 0 | 4,697,910 | Confirmed result reported above |
+| Copilot completed reduction, separate from its pilot | 95 | 0 | 4,697,910 | [Confirmed paragraph removal](#ordinary-session-paragraph-removal) |
 
 The Codex paragraph selection's **75 known plus one possible** requests include the completed
 37-call run. Its full tokens and elapsed time are unreconciled; the 76-call charge excludes
@@ -432,7 +438,8 @@ An earlier campaign used `copilot-semantic-session-import-v1`, which supplied a 
 and added a per-attempt `<current_datetime>` element during its transformation. It used the same
 sampling settings, zero pacing and a 350-call ceiling. It also reduced the append to 142 bytes and
 confirmed 20/20 original versus 0/20 mutant matches with the same exact bound. That result applies
-to semantic import; the native-prefix campaign above qualified the current reconstruction.
+to semantic import. The [native-prefix campaign](#native-context-fuzzing) qualified the current
+reconstruction.
 
 The campaign used 139 actual calls, with token usage unavailable for all observations. Whole-command
 time was 23 min 58 s; CLI wall time was 23 min 50 s and runner time 23 min 15 s.

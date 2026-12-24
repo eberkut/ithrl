@@ -9,7 +9,7 @@ intentional parts of the silhouette.
 | Location | Contents |
 | --- | --- |
 | `source/` | Canonical geometry, generator, original font and its license |
-| `overrides/` | MkDocs Shadcn sharing metadata |
+| `overrides/` | MkDocs Shadcn navigation, accessible labels and sharing metadata |
 | This directory | Light/dark logos, header icon, favicon, README fallback, site sharing card and CSS |
 | [`social-preview.png`](social-preview.png) | GitHub sharing card; uploaded separately |
 
@@ -64,8 +64,28 @@ uv run --locked --group branding python docs/branding/source/build_assets.py --c
 FontTools outlines the bundled font; resvg renders the SVGs without loading system fonts. Both are
 pinned in the optional `branding` dependency group. Generation performs no network operations.
 Edit geometry and placement in `source/geometry.json`, then regenerate; do not edit generated files.
-The CSS and template override are maintained directly. Documentation tests check the published
+The CSS and template overrides are maintained directly. Documentation tests check the published
 asset boundary; use `--check` when editing the artwork or updating its tools.
+
+## Check the rendered layout
+
+After changing the theme or CSS,
+[serve the site locally](../../CONTRIBUTING.md#building-and-checking-documentation).
+Check the overview, results and CLI reference in a browser at 1440 px and 390 px.
+
+- Follow the first and last sidebar links. On narrow screens, open the menu and check that
+  Research, Decision records and Roadmap are reachable. Search for `shrink` from a nested page.
+- Check that prose tables wrap and the page fits the viewport. Wide numerical tables can scroll
+  within the article.
+- Tab to a long code sample and scroll it with the arrow keys. Check the focus indicator
+  in both light and dark modes.
+
+This browser console check lists tables that need scrolling:
+
+```js
+Array.from(document.querySelectorAll("main article .table-wrapper"))
+  .filter(table => table.scrollWidth > table.clientWidth + 1)
+```
 
 ## Repository, site and sharing integration
 

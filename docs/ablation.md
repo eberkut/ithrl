@@ -1,3 +1,7 @@
+---
+description: Test whether a context preserves a behavior and every eligible single removal breaks preservation in the local example.
+---
+
 # Test single-removal ablations
 
 Use `ithrl ablate` to test whether a smaller context preserves a behavior and whether removing
@@ -5,14 +9,15 @@ any one more eligible group breaks that preservation. Each comparison uses the f
 as its reference. To test just one removal you already have in mind, use
 [`ithrl prepare compare`](comparison.md#prepare-a-declared-removal).
 
-Install `ithrl[ablation]` or `ithrl[all]`. Preparation and result publication require Linux
-with atomic no-replace rename support.
+The bundled example tests a candidate with two removable groups. Removing either group
+prevents a match. Calibration and confirmation take 78 local attempts.
 
-The walkthrough runs without a provider. Native single-removal ablation remains unqualified
-on Codex and Copilot. The [qualification study](research/explanation-qualification.md)
-reports controlled native runs and the limits of ordinary-session evidence.
-Native collection requires separate authorization and `--acknowledge-model-execution`.
-The runner must keep returned actions visible and deny execution.
+Use `ithrl[ablation]` or `ithrl[all]` on Linux with a filesystem that supports atomic
+no-replace renames for plans and results. The example makes no provider requests.
+
+[Native use on ordinary Codex and Copilot sessions](research/explanation-qualification.md)
+has not been validated. Native runs require separate authorization and
+`--acknowledge-model-execution`. The runner must keep returned actions visible and deny execution.
 
 ## Choose the candidate and removal domain
 
@@ -25,8 +30,8 @@ Supply a comparison profile for the same case through `--profile`. Choose one ca
   [selection saved from an alternatives run](alternatives.md#use-a-selected-alternative-for-ablation).
   Ablation treats it as unconfirmed.
 - Use `--result RESULT` for a saved deterministic or sampled reduction directory. The report
-  records earlier preservation and target or profile compatibility. Earlier observations give
-  no credit toward this run.
+  records earlier preservation and target or profile compatibility. Earlier observations do
+  not count toward this run.
 
 Preparation reconstructs the candidate from source, then considers each retained record in
 order. A **root** is the record proposed for removal. Its **neighbor** is the context left after
@@ -56,8 +61,8 @@ which record within a group mattered or whether a smaller context exists elsewhe
 
 ## Prepare a local plan
 
-Preparation freezes the candidate, removal domain, statistical settings and resource ceilings.
-Review the generated profile before calibration; changing any of these inputs requires a new plan.
+Review the candidate, eligible removals, statistical settings and resource limits before
+calibration. Changing any of these inputs requires a new plan.
 
 [Create or reuse the example profile](comparison.md#export-the-example-profile) in
 `ithrl-compare-demo/`.
@@ -77,7 +82,7 @@ as `ithrl-compare-demo/ablation-selection.json` with mode `0600`. It removes the
 }
 ```
 
-Prepare the complete family:
+Prepare one comparison against the original for the candidate and one for each neighbor.
 
 ```bash
 ithrl prepare ablate ithrl-compare-demo/case \
@@ -94,22 +99,24 @@ This selection has two effective neighbors. One removes `A` and the other remove
 The fixed input `G` stays in both.
 
 Preparation writes `ablation-plan/profile.json` in a new private directory and shows the candidate,
-neighbor count, statistical settings and conservative budget for the entire run. It starts no
-harness, looks up no authentication, opens no observation store and collects no observations. Its
-status is `structurally-prepared; native-admission-unchecked`.
+neighbor count, statistical settings and upper limits for the entire run. The status
+`structurally-prepared; native-admission-unchecked` means ithrl wrote the plan without starting
+a harness, checking credentials, opening an observation store or collecting observations. It has
+not checked whether a native runner would accept the plan.
 
-Check the recorded facts and limits without creating a run:
+Check the candidate, neighbors and limits without creating a run.
 
 ```bash
 ithrl ablate calibrate ithrl-compare-demo/ablation-plan --dry-run --format json
 ```
 
-These settings demonstrate a deterministic fixture with a large contrast. They are not sample-size,
-margin, timeout or provider-budget defaults for ordinary investigations.
+Expect a limit of 78 attempts and zero provider calls. The margin, sample counts and time limit
+suit this deterministic example. See [power and cost](#configure-the-investigation-and-budget)
+before choosing settings for another investigation.
 
 ## Calibrate, review and confirm
 
-Use a new [private observation store](results.md#budget-a-staged-run) for this run.
+Use a new [private observation store](recovery.md#budget-a-staged-run) for this run.
 
 ### 1. Calibrate the candidate and its neighbors
 
@@ -124,7 +131,7 @@ at `phase: review` and reports `run_id`. Calibration contributes no final sample
 
 ### 2. Review the removal domain
 
-Replace `RUN_ID` with the identifier from the previous step.
+Replace `RUN_ID` with the `run_id` reported by `ithrl ablate calibrate`.
 
 ```bash
 ithrl inspect ablate ithrl-compare-demo/case/.runs/RUN_ID --format json
@@ -133,7 +140,7 @@ ithrl inspect ablate ithrl-compare-demo/case/.runs/RUN_ID --format json
 Review the candidate and neighbor identities, every root mapping and exclusion, calibration
 counts, preservation margin, alpha, final sample targets and conservative charges. In this
 example the original and selected candidate always match, while both neighbors have three
-eligible nonmatches. Review changes no candidate, target, neighborhood or setting.
+eligible nonmatches. If a removal changes the task, stop before confirmation.
 
 ### 3. Confirm the complete neighborhood
 
@@ -154,7 +161,7 @@ with zero provider calls and no executed actions. Expect `status: minimality-con
 ithrl inspect ablate ithrl-compare-demo/case/results/RUN_ID.json --format json
 ```
 
-Inspection needs neither a harness nor the observation database. The report uses root digests
+Inspection runs offline without a harness or observation database. The report uses root digests
 and fixed neighbor slots instead of private context IDs. Raw IDs, execution settings, source
 paths and observations remain in the private profile and snapshot.
 
@@ -198,7 +205,7 @@ calibration  = 6 * (k + 1)
 confirmation = original_samples + candidate_samples + k * (original_samples + neighbor_samples)
 ```
 
-Preparation checks the [shared limits](results.md#budget-a-staged-run) and the space available for
+Preparation checks the [shared limits](recovery.md#budget-a-staged-run) and the space available for
 the result snapshot. It also checks whether any combination of match counts could establish
 minimality. For preservation, the best case is a 100% match rate for the candidate and 0% for
 the original. For each neighbor, the best case is 0% for the neighbor and 100% for its separate
@@ -244,7 +251,7 @@ and supplies no observations for this test.
 
 ## Resume an interrupted run
 
-[Check the phase and saved files](results.md#continue-a-staged-run) before resuming.
+[Check the phase and saved files](recovery.md#continue-a-staged-run) before resuming.
 
 ```bash
 ithrl ablate resume ithrl-compare-demo/case/.runs/RUN_ID --format json

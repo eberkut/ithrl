@@ -33,3 +33,8 @@ def on_files(files: Files, *, config: MkDocsConfig) -> Files:
                 InclusionLevel.INCLUDED if file.src_uri in THEME_ASSETS else InclusionLevel.EXCLUDED
             )
     return files
+
+
+def on_page_content(html: str, **kwargs: object) -> str:
+    """Let keyboard users scroll code samples that exceed the theme's width or height."""
+    return html.replace("<pre>", '<pre tabindex="0">')

@@ -1,3 +1,7 @@
+---
+description: A saved Codex session shows what a topic predicate can establish after removing four paragraphs from a user message.
+---
+
 # Ordinary-session paragraph removal
 
 An ordinary Codex workflow discussion mixed an administrative upgrade policy with a technical

@@ -1,21 +1,23 @@
 # Research
 
-Start with a debugging question. The worked investigations show what the authors tested,
-what changed and which conclusions the observations support. The design studies explain
-how the tests work and how much evidence they need.
+The [worked investigations](#worked-investigations) follow decisions from saved sessions. The
+[design studies](#design-studies) explain the methods and their assumptions. To check the
+calculations without running a model,
+[reproduce the synthetic studies](#reproduce-the-synthetic-studies).
 
 ## Worked investigations
 
-| Question | Evidence |
+| Question | What the investigation found |
 | --- | --- |
-| When did removing context change the quality of an answer? | [Explanation workflow qualification](explanation-qualification.md) separates literal matches from practical usefulness across controlled and ordinary Codex and Copilot cases. |
-| What did a smaller context preserve? | [Ordinary-session investigation](ordinary-session-investigation.md) follows one Codex decision through paragraph removal and confirmation. |
-| What did an agent repeat after compaction? | [Passive compaction investigation](passive-compaction-investigation.md) compares recorded operations and captured results on both harnesses. |
-| Did a particular change repair or degrade behavior? | [Comparative debugging](comparative-debugging.md) tests context bundles. [Tool output interventions](tool-output-interventions.md) isolate a text span. |
-| Which investigations failed to reach confirmation? | The [ordinary-workflow cohort](reduction-design.md#prospective-ordinary-workflow-cohort) traces selection, exclusions, field loss and resource use. |
-| Can a public task stand in for a saved session? | [Debugging benchmarks](https://github.com/eberkut/ithrl/tree/main/research/benchmarks) pair pinned tasks with offline patch graders and report where transfer is limited. |
+| [What did a smaller context preserve?](ordinary-session-investigation.md) | Codex still mentioned the expected topic after removing administrative paragraphs. The check did not assess the recommendation itself. |
+| [What did the agent repeat after compaction?](passive-compaction-investigation.md) | Copilot repeated three file views with identical captured results. A repeated Codex status query returned different information. |
+| [Did a batch of diagnostics affect the test command?](comparative-debugging.md#ordinary-investigation-selecting-an-isolated-test-command) | With the diagnostics, Copilot requested the documented test command more often. The experiment removed the entire batch, so it could not isolate one record. |
+| [Which part of a tool result mattered?](tool-output-interventions.md) | Removing the first error excerpt changed the diagnosis of a CI retry. In a separate permissions example, a literal role name was an imperfect measure of correctness. |
+| [Does keeping an identifier preserve the advice?](explanation-qualification.md) | In one reduced Codex context, all 49 answers named the repository. Both reviewers found most answers inadequate. |
+| [What stopped fine-grained reduction?](reduction-design.md#prospective-ordinary-workflow-cohort) | On both selected sessions, whole-record removal discarded the field before the proposed paragraph edit could be tested. |
+| [Can public debugging tasks stand in for saved sessions?](https://github.com/eberkut/ithrl/tree/main/research/benchmarks) | Fixed tests made proposed repairs independently checkable. The benchmark results apply to the constructed tasks. |
 
-[Measurements](../measurements.md) records tested profiles, unsuccessful runs and costs.
+See [measurements](../measurements.md) for tested profiles, unsuccessful runs and costs.
 For current product support, check the
 [supported-inputs table](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs).
 
@@ -49,11 +51,9 @@ Source packages contain the models, configurations and reference results:
   dependency-valid neighborhoods, conjunctive minimality inference, independent numerical checks
   and complete-phase power/cost comparisons for the single-removal claim.
 
-Each package documents its verification commands and coverage. They run without credentials or
-provider calls. Native measurements are reported separately;
-synthetic replay does not repeat model execution.
+Each package documents its commands, inputs, applicable seeds and verification coverage. The checks
+run without credentials or provider calls. Replaying a simulation cannot reproduce a private model
+response or establish how often an experiment succeeds on saved sessions.
 
-Analytic guarantees, simulations, fixture checks and live measurements answer different questions.
-Read each result with its tested domain, criteria, seeds, complete-workflow costs and limitations.
-[Issues](https://github.com/eberkut/ithrl/issues) track follow-up work;
-[decision records](../decisions/index.md) explain adopted designs.
+[Issues](https://github.com/eberkut/ithrl/issues) track follow-up work.
+[Decision records](../decisions/index.md) explain adopted designs.

@@ -1,18 +1,37 @@
+---
+description: Search for a smaller context in a saved Codex or Copilot session and check preservation with fresh observations.
+---
+
 # Native reduction
 
-Use `ithrl shrink` to find a smaller context that preserves a selected behavior. Search proposes
-a candidate. Fresh confirmation compares it with the original. For a removal you have already
-chosen, [prepare a comparison](comparison.md#prepare-a-declared-removal).
+Use `ithrl shrink` to find a smaller context that preserves a selected behavior. For example,
+you can test whether the agent still mentions a service after you remove earlier instructions.
+Search proposes a candidate. Confirmation compares that candidate with the full original using
+new observations. To test a removal you have already chosen,
+[compare two contexts](comparison.md#use-a-saved-session).
 
-Before starting a native reduction, complete these steps.
+Before starting a native reduction:
 
-- [Extract a decision](native-runs.md#select-a-saved-decision) and choose its behavior predicate.
-- Check the [native prerequisites](native-runs.md#native-prerequisites).
-- Choose a private directory outside the case and original workspace, with mode `0700`.
+1. [Extract a decision](native-runs.md#select-a-saved-decision) and choose its behavior predicate.
+2. Check the [native prerequisites](native-runs.md#native-prerequisites).
+3. Choose a private directory outside the case and original workspace, with mode `0700`.
 
 Replace `CASE` with the case directory, `ORIGINAL` with the original workspace and `PRIVATE` with
-that private directory in the commands below. Preflight makes no provider calls; execution requires
+the private directory. Preflight makes no provider calls; execution requires
 explicit acknowledgement.
+
+The examples reproduce the resource limits of a two-comparison Codex plan and show how
+to budget a larger paragraph search. These are upper bounds for the example settings. Choose
+limits that fit your own experiment before making model requests.
+
+| Search | Maximum attempts | Codex requests (16 per attempt) | Copilot requests (1 per attempt) | Wall time |
+| --- | ---: | ---: | ---: | ---: |
+| Two whole-record comparisons | 375 | 6,000 | 375 | 16 hours |
+| Eight whole-record and eight paragraph comparisons | 1,215 | 19,440 | 1,215 | 48 hours |
+
+The [measured two-comparison Codex run](measurements.md#confirmed-codex-reduction) used
+293 requests in 2 hours 4 minutes 37 seconds. Other workloads can differ substantially.
+Neither runner enforces a monetary cap.
 
 ## 1. Inspect the local capabilities
 
@@ -37,9 +56,14 @@ requirements.
 
 ## 2. Configure the experiment
 
-Save the following as `PRIVATE/settings.toml`, with mode `0600`. Choose the sample counts and
-acceptable degradation margin before collecting observations. This example uses the measured
-Codex reduction's settings; adapt them to your decision and expected variability:
+Choose sample counts and an acceptable drop in match probability before collecting observations.
+With `margin = 0.20`, a drop from 90% to 75% falls within the margin, while a drop to 65%
+exceeds it. Confirmation accounts for sampling uncertainty, so observed rates alone cannot
+establish preservation.
+
+Save the following as `PRIVATE/settings.toml` with mode `0600`. Adapt these measured Codex
+settings to your decision and expected variability. For Copilot, use
+`eligibility_policy = "independent-safe-preaccept-only"` and its own preflight receipt.
 
 ```toml
 schema_version = 1
@@ -76,8 +100,7 @@ required_valid = 100
 max_attempts = 124
 ```
 
-For Copilot, use `eligibility_policy = "independent-safe-preaccept-only"` and its own preflight
-receipt. Do not add `[target]`, `[oracle]`, `[runner]` or source hashes to these settings.
+Do not add `[target]`, `[oracle]`, `[runner]` or source hashes to these settings.
 
 This plan tests whether the selected candidate's match probability is no more than
 **20 percentage points below the original's**, among valid observations. Confirmation uses Newcombe
@@ -138,7 +161,7 @@ screening fails. Coarse search can still remove the entire field.
 | --- | --- |
 | `minimum_removed_utf8_bytes` | Minimum additional text removal relative to the coarse candidate; it measures neither preservation nor debugging value. |
 | `require_criterion_for_confirmation = true` | Stop before final selection and confirmation if the byte criterion is unmet. The report records `section-criterion-not-met`; no confirmation attempts run. Default: `false`. |
-| `stop_when_no_retained_fields = true` | Stop coarse search at a completed comparison boundary once all selected fields are gone, keeping the accepted removal. Requires the confirmation gate above. No fine search or confirmation follows. Default: `false`. |
+| `stop_when_no_retained_fields = true` | Stop coarse search at a completed comparison boundary once all selected fields are gone, keeping the accepted removal. Requires `require_criterion_for_confirmation = true`. No fine search or confirmation follows. Default: `false`. |
 
 Fields removed by coarse search are skipped, without substituting another field or source. If none
 survives, the result records `no-retained-fields`; the early-stop rule also records that value as
@@ -157,7 +180,7 @@ For qualification, use the execution package's frozen byte criterion. The
 
 ## 3. Generate and inspect the complete plan and budget
 
-Generate the private experiment and its inspection command. The commands below use the Codex
+Generate the private experiment and its inspection command. Both example plans use the Codex
 16-request cap. For Copilot's one-request cap, use `--max-provider-calls 375` for whole-record
 reduction or `--max-provider-calls 1215` for the section plan, and omit `--inter-attempt-delay 15`.
 
@@ -170,7 +193,8 @@ ithrl prepare shrink CASE --preflight PRIVATE/preflight.json \
   --inter-attempt-delay 15 --observation-store PRIVATE/observations.sqlite --format json
 ```
 
-For the eight-coarse/eight-fine section settings above, allow all 16 comparisons:
+For the [paragraph search](#optional-section-removal-settings), allow eight coarse and eight fine
+comparisons:
 
 ```bash
 ithrl prepare shrink CASE --preflight PRIVATE/preflight.json \
@@ -206,9 +230,7 @@ ithrl shrink CASE --experiment PRIVATE/reduction.toml \
 ```
 
 This allows `7 + 2*(30+30) + 2*124 = 375` attempts, including 248 for fresh confirmation.
-At the 16-request per-attempt cap, its maximum provider-call allowance is 6,000. The measured run
-used 293 calls. The 16-hour wall limit admits conservative attempt deadlines, cancellation and
-pacing; reported CLI wall time was 2 hours 4 minutes 37 seconds.
+The 16-hour wall limit covers attempt deadlines, cancellation and pacing.
 
 The measured run confirmed its candidate despite `search-incomplete`. To explore more than two
 comparisons, increase `--max-candidates` and the call/time limits before execution. See
@@ -218,7 +240,7 @@ A native turn can require several successful requests even with retries disabled
 `--max-provider-calls-per-attempt N` from 1 to 16 and defaults to 16. A lower cap can stop a turn
 before completion. Recalculate the total-call allowance when changing it.
 
-The Copilot budget substitutions above translate these plans' resource limits; the
+The Copilot call limits assume one request per attempt. The
 [Copilot saved-session measurements](measurements.md#earlier-copilot-reductions) used separate
 sampling configurations. The request gate stops shell execution and any continuation after denial.
 
@@ -229,17 +251,14 @@ It checks the current runtime and configuration against the recorded capability.
 per-attempt cap unchanged between preflight and execution; increasing a total allowance on resume
 does not change it.
 
-Call/time minima conservatively cover maximum attempts, per-attempt caps, timeouts and pacing.
-They predict neither actual cost nor subscription quota, and neither profile enforces a hard
-monetary cap. Use [measurements](measurements.md) to estimate usage.
-
 ## 4. Run the experiment
 
-Run the complete-plan preflight's `next_command` with the same installation and environment. It
-includes `--acknowledge-model-execution` and makes real model requests for calibration, search and
-fresh confirmation within the displayed limits. After execution, keep the reported result directory
-and read `summary.json`. Use [sampled results](results.md#sampled-results) to distinguish search
-coverage from confirmed preservation, and [results and resume](results.md) for recovery.
+The complete-plan preflight's `next_command` includes `--acknowledge-model-execution`. It makes real
+model requests for calibration, search and fresh confirmation within the displayed limits. Once you
+approve that plan, run the command with the same installation and environment. After execution, keep
+the reported result directory and read `summary.json`. Use
+[sampled results](results.md#sampled-results) to distinguish search coverage from confirmed
+preservation, and [resume a sampled reduction](recovery.md#resume-a-sampled-reduction) for recovery.
 
 Progress shows valid samples and dispatched attempts for the original and candidate in each phase.
 Terminals use a live display; redirected stderr receives progress lines. With `--format json`,

@@ -1,0 +1,13 @@
+<dialog id="bottom-sidebar" aria-label="Documentation" onclick="onBottomSidebarDialogClick(event)"
+        onclose="document.getElementById('burger-button').dataset.state = 'closed'">
+    <nav class="flex flex-col gap-3 p-4">
+        {% for item in nav recursive %}
+        {% if item.children %}
+        <div class="mt-4 text-muted-foreground text-sm font-medium">{{ item.title | e }}</div>
+        {{ loop(item.children) }}
+        {% else %}
+        <a href="{{ item.url | url | e }}"{% if item.active %} aria-current="page"{% endif %}>{{ item.title | e }}</a>
+        {% endif %}
+        {% endfor %}
+    </nav>
+</dialog>

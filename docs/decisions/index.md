@@ -4,14 +4,14 @@ These records explain consequential design choices and their alternatives. Updat
 architecture reference when implementation changes; supersede an accepted decision explicitly
 when new evidence changes its rationale. Issue and pull-request links record the work itself.
 
-| Record | Decision |
+| Decision record | Adopted approach |
 | --- | --- |
-| [0001](0001-native-evidence-and-controlled-runners.md) | Preserve native evidence and qualify controlled execution separately |
-| [0002](0002-fixed-samples-and-durable-dispatch.md) | Use fixed complete samples, fresh final confirmation and durable dispatch reconciliation |
-| [0003](0003-strict-fresh-baselines.md) | Retain strict fresh-original baselines; keep sharing conditional on useful cost/freshness evidence |
-| [0004](0004-single-finding-fuzz-confirmation.md) | Confirm one selected fuzz intervention with fresh exact-binomial bounds |
-| [0005](0005-cooperative-repair-grading.md) | Grade cooperative Python repairs with fixed task tests |
-| [0006](0006-explicit-context-comparison.md) | Compare two source-bound contexts with a declared direction and fresh confirmation |
+| [0001 — Native evidence and runners](0001-native-evidence-and-controlled-runners.md) | Preserve native evidence and qualify controlled execution separately. |
+| [0002 — Sampling and dispatch](0002-fixed-samples-and-durable-dispatch.md) | Fix sample sizes, reserve fresh confirmation and reconcile recorded attempts on resume. |
+| [0003 — Fresh baselines](0003-strict-fresh-baselines.md) | Collect fresh original observations for each comparison. Sharing needs evidence of practical savings within freshness limits. |
+| [0004 — Fuzz confirmation](0004-single-finding-fuzz-confirmation.md) | Confirm one selected change with fresh samples and exact binomial bounds. |
+| [0005 — Repair grading](0005-cooperative-repair-grading.md) | Grade cooperative Python repairs with fixed task tests. |
+| [0006 — Context comparison](0006-explicit-context-comparison.md) | Compare two contexts from the same source in a prespecified direction with fresh confirmation. |
 
 Records 0001-0004 consolidate the decisions behind the initial reduction implementation and fuzz
 services. They were written retrospectively from development evidence and checked against the

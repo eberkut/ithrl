@@ -1,26 +1,27 @@
 # Sampled reduction design research
 
-Sampled reduction uses exploratory candidate screening followed by one independent fresh
-confirmation of a durably selected candidate. The studies met their usefulness/cost gates for some
-planted high-match-rate workloads, but found substantial failures at lower rates, under invalidity
-or when the selected field disappeared. They rejected eager baseline prefetch and measured a limited
-synthetic benefit from lazy sharing. Strict fresh baselines remain the production policy.
+When each removal required a statistical verdict, none of the tested search plans met both
+the original budget and the minimum success rate. The
+[adopted procedure](#exploratory-screening-and-a-separate-holdout) uses small exploratory samples to
+choose one candidate, saves that choice and tests it against the original with fresh observations.
+Only that final comparison can establish preservation.
 
-Study budgets and native layouts describe the evaluated workloads. Use
-[native reduction](../reduction.md) for current operator settings,
-[measurements](../measurements.md) for native results and costs, and [results](../results.md)
-to interpret output.
-[ADR 0003](../decisions/0003-strict-fresh-baselines.md) records the baseline decision.
+The method met the study's cost and success thresholds on some synthetic tasks with high match
+rates. Lower match rates, invalid attempts and loss of the selected field during search all
+limited its usefulness. [ADR 0003](../decisions/0003-strict-fresh-baselines.md) explains why
+`ithrl` collects fresh original observations for each sampled reduction comparison.
 
-The studies answer separate design questions:
+Use the [reduction guide](../reduction.md) to configure a run and the [results guide](../results.md)
+to interpret it. The budgets below apply to the study workloads. See
+[measurements](../measurements.md) for actual native usage, including unsuccessful runs.
 
 | Question | Evidence |
 | --- | --- |
 | Can every search decision carry a preservation verdict within the original budget? | [The original joint gate failed](#original-joint-gate-and-its-failure). |
-| Can exploratory screening leave enough budget for one independent verdict? | [A separate holdout](#exploratory-screening-and-a-separate-holdout) passed a narrow conditional workload; [failure-tolerance studies](#budget-and-failure-tolerance-studies) exposed the cost of complete collection. |
-| Does sharing reduce useful-workflow cost? | [Eager prefetch failed; lazy sharing helped only in the synthetic domain](#baseline-sharing-failed-prefetch-and-useful-conditional-design). |
+| Can exploratory screening leave enough budget for one independent verdict? | [A separate holdout](#exploratory-screening-and-a-separate-holdout) worked when calibration succeeded and all attempts were valid. [Follow-up studies](#budget-and-failure-tolerance-studies) measured the cost of handling failures. |
+| Can reusing original observations reduce the cost per confirmed reduction? | [Prefetching wasted calls. Sharing on demand helped in simulation.](#baseline-sharing-failed-prefetch-and-useful-conditional-design) |
 | Do native record layouts change the required allowance? | [The native-layout model](#native-layout-budget-study) required a larger comparison cap. |
-| Do ordinary sources support the proposed finer edit? | [The prospective cohort](#prospective-ordinary-workflow-cohort) lost both selected fields before fine search. |
+| Can the method remove paragraphs from a saved session? | In the [prospective cohort](#prospective-ordinary-workflow-cohort), whole-record search removed both selected fields. [Other cases](../measurements.md#ordinary-session-paragraph-removal) retained a field and reached confirmation. |
 
 ## Method and confidence convention
 
@@ -286,10 +287,10 @@ the production policy.
 
 ## Failed and interrupted native predecessors
 
-The accepted runs did not erase unsuccessful predecessors. The retained historical aggregate
-record includes these separately bounded experiments; it is not a random sample of campaigns.
-Call columns distinguish known starts, additional possible calls and pending reservations.
-Pending dispatches in interrupted runs were never permission to replay them.
+These earlier experiments account for work that the successful runs alone would omit. Each had
+its own budget. The set was not randomly sampled, so it cannot estimate the failure rate across
+campaigns. Call counts separate known starts, additional possible calls and pending reservations.
+An unresolved dispatch cannot be replayed.
 
 | Profile / stop reason | Known / additional possible / pending calls | Conservative charge | Whole-command time |
 | --- | --- | ---: | ---: |
@@ -545,7 +546,7 @@ cost; the 16-attempt total does not describe all native invocations or overall r
 | Codex | 8 | 1,191,335 | 7,143 | 221 s |
 | Copilot | 8 | 431,481 | 7,785 | 304 s |
 
-These totals include every paid attempt, not just candidate observations. Copilot also reported
+These totals include calibration and both arms of each exploratory comparison. Copilot also reported
 270,795 cached-input tokens, a subset of input tokens. Its optional counters do not qualify
 general telemetry coverage or change the profile's `reports_usage=False` declaration. Token
 counts establish neither monetary cost nor confirmed reduction savings. Authentication and
@@ -556,20 +557,15 @@ compatibility diagnosis, review and publication, human effort or assistant-autho
 The linked issue preserves failed controls, partial timings and missing data. Execution latency
 alone therefore does not establish an affordable ordinary debugging workflow or context envelope.
 
-Neither chosen field survived the normal coarse traversal, so finer reduction could not be
-evaluated. This limits the usefulness claim for this selection without establishing how
-often this occurs for other workloads. Further paid work on these fields is unwarranted without
-a distinct prospective question and eligibility argument. Artificial protection, a lower byte
-threshold or outcome-based source replacement would change the experiment. The separate
-[comparison design](https://github.com/eberkut/ithrl/issues/13) and
-[tool-output assessment](https://github.com/eberkut/ithrl/issues/74) can use the retained evidence;
-this study qualifies neither capability and adds no public support claim.
+Protecting a field, lowering the byte threshold or replacing a source after seeing the outcome
+would change the experiment. A follow-up on these fields would need a new question and a reason
+to expect the edit to remain eligible. The [comparison](comparative-debugging.md) and
+[tool output](tool-output-interventions.md) studies provide their own evidence of native support.
 
-The follow-up [public benchmark design](https://github.com/eberkut/ithrl/issues/81) assesses
-constructed debugging tasks with real Codex/Copilot traces, independently checked outcomes and
-context-dependence controls. It addresses reproducibility beyond private sessions and the limits
-of mention-based grading. Its prospective task selection and cost recording remain separate from
-this frozen cohort; constructed-task results would not establish ordinary-workflow success rates.
+The [public benchmark study](https://github.com/eberkut/ithrl/tree/main/research/benchmarks)
+used constructed tasks and independent tests to check repairs on Codex and Copilot. Its selection,
+costs and results are separate from this cohort. Neither study estimates success rates across
+ordinary sessions.
 
 ## Reproducibility and remaining limits
 

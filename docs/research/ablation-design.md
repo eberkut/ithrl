@@ -5,20 +5,17 @@ context. A second record might supply the same clue in the original but be missi
 reduced context. The choice of baseline therefore determines which question the experiment
 answers.
 
-The [design study](https://github.com/eberkut/ithrl/issues/61) defines the removal and its effect
-on match probability. The [preparation workflow](https://github.com/eberkut/ithrl/issues/98)
-builds one ungraded comparison from an immutable case. It rejects grading before any task or
-environment lookup or grader probe. Native reconstruction and runtime checks happen separately.
+This [study](https://github.com/eberkut/ithrl/issues/61) concerns **one specified removal**.
+Use [`ithrl prepare compare`](../comparison.md#prepare-a-declared-removal) to test its effect.
+Testing whether *every* eligible removal breaks preservation is a separate
+[single-removal minimality](single-removal-minimality.md) experiment.
 
-- **Method.** Choose [the baseline](#two-baseline-questions) and check what
-  [a saved selection establishes](#retained-inputs-and-evidence-labels). Use the
-  [comparison guide](../comparison.md#prepare-a-declared-removal) to prepare the pair.
-- **Cost.** Separate [measured offline preparation](#measured-offline-preparation-cost)
-  from the [historical proposal for native collection](#historical-ordinary-investigation-proposal).
-- **Native evidence.** The qualification study reports
-  [ordinary Codex](explanation-qualification.md#ordinary-codex-investigations) and
-  [ordinary Copilot](explanation-qualification.md#ordinary-copilot-investigations) results and
-  [actual costs](explanation-qualification.md#native-costs-and-unresolved-usage).
+| Question | Evidence |
+| --- | --- |
+| What does the comparison measure? | The [baseline](#two-baseline-questions) determines which evidence remains available in both contexts. A [retained selection](#retained-inputs-and-evidence-labels) can be an unconfirmed proposal. |
+| What does preparation check? | The [offline workflow](#offline-preparation-contract) builds a pair without calling a model. The [rehearsal](#ordinary-case-preparation-rehearsal) tested both baselines on saved Codex and Copilot sessions. |
+| What did the work cost? | [Offline timings](#measured-offline-preparation-cost) cover preparation. The [four-comparison budget](#historical-ordinary-investigation-proposal) was a proposal. See [native usage](explanation-qualification.md#native-costs-and-unresolved-usage) for actual calls. |
+| Did removing evidence affect the answers? | The qualification study reports separate [Codex](explanation-qualification.md#ordinary-codex-investigations) and [Copilot](explanation-qualification.md#ordinary-copilot-investigations) investigations. |
 
 ## Two baseline questions
 
@@ -36,12 +33,11 @@ execution and eligibility policy. Capture-time responses and earlier experiment 
 provide no new calibration or confirmation credit. A retrospective source can supply a prospective
 hypothesis without establishing equivalence to the historical runtime or reasoning state.
 
-A redundant carrier can mask an effect in `O` while its removal matters in `R`. Conversely, a
-component's effect may depend on context absent from `R`. A confirmed degradation supports only
-its declared comparison. Inconclusive confirmation or failed calibration establishes neither no
-effect nor redundancy. A significant retained-context comparison beside a nonsignificant
-full-original comparison does not establish that their effects differ; that needs the separately
-designed estimand in [#62](https://github.com/eberkut/ithrl/issues/62).
+A second copy of the clue in `O` can mask the effect of removing `A`. Conversely, `A` may be
+useful only alongside a record missing from `R`. Failed calibration or inconclusive confirmation
+leaves the effect unresolved. Even if only the retained-context comparison shows significant
+degradation, the two effects may be similar. To test whether the effects differ, specify an
+[interaction](alternatives-and-interactions.md#probability-scale-estimand).
 
 ### Removal units and protection
 
@@ -65,31 +61,27 @@ refusal, not a negative behavioral result.
 
 ## Retained inputs and evidence labels
 
-Preparation accepts a full-original baseline from the case alone. A retained baseline must differ
-from `O` and have a complete, re-derived selection. It has one of two explicit input modes:
+Both baselines require the case and a [recorded execution input](#target-and-profile-compatibility).
+The original baseline needs no saved reduction or selection. A retained baseline must differ from
+`O`. Preparation reconstructs it from one of two inputs:
 
-- **Recorded-preserving:** a supported saved reduction records complete eligible preservation
-  confirmation and its behavior profile is provably compatible with the prospective experiment.
-  This is a statement about recorded historical evidence, not a fresh ablation verdict.
-- **Proposal:** the operator explicitly supplies a validated saved selection or an explicit
-  `ContextSelection`. Its status is unconfirmed for the prospective question. Preserve any recorded
-  loss, refusal, incomplete confirmation or profile mismatch; never call a losing selection a
-  preserving reproducer. An explicit selection needs no previous paid reduction.
+- **Saved reduction.** The default `recorded-preserving` mode requires a sampled reduction with
+  complete, eligible preservation confirmation, no unresolved dispatch and a compatible behavior
+  profile. Otherwise the operator must explicitly request proposal mode. The report retains any
+  recorded loss, refusal, incomplete confirmation or profile mismatch.
+- **Explicit selection.** A validated `ContextSelection` is always an unconfirmed proposal.
+  It requires no earlier reduction.
 
-Default to recorded-preserving when a saved result is supplied. An unconfirmed result or unknown
-profile match requires the operator's explicit proposal mode; preparation must not downgrade it
-silently. An explicit selection is always proposal mode. These modes change provenance and input
-admission, not the new comparison's fresh calibration/confirmation requirements.
+Both modes require new calibration and confirmation observations for the comparison.
 
 ### Saved-result admission
 
-`results/inspection.py::load_retained_result` currently accepts deterministic `kind="reduction"`
-and sampled `kind="sampled"` result directories. The nested sampled evidence has a different
-`sampled-reduction-evidence` tag; it is not an independently importable retained result. Import only
-complete published current-format snapshots, including published snapshots with partial evidence.
-A live `.runs` directory or bare checkpoint is not a published result. Use the existing complete
-loader and source replay, with its current-format, size and private-path checks.
-Do not reconstruct missing identities from current settings or copy `retained-context.jsonl` alone.
+The [result loader](https://github.com/eberkut/ithrl/blob/main/src/ithrl/results/inspection.py)
+accepts complete, published result directories in the current deterministic (`kind="reduction"`)
+or sampled (`kind="sampled"`) format. A complete directory can describe an interrupted experiment.
+The loader checks private paths, size, structure and source identity. A live `.runs` directory,
+checkpoint, nested `sampled-reduction-evidence` object or copy of `retained-context.jsonl` alone
+lacks the required evidence.
 
 | Saved evidence | Recorded-preserving mode | Explicit proposal mode |
 | --- | --- | --- |
@@ -102,69 +94,63 @@ Do not reconstruct missing identities from current settings or copy `retained-co
 | Missing candidate/checkpoint, malformed/inconsistent evidence, source drift, unresolved identity/protection defect, unsafe path or grading configuration | Refuse | Refuse; proposal mode is not a validation bypass |
 | Calibration-only, fuzz or comparison snapshot; raw retained JSONL; obsolete/unsupported format | Refuse as a saved reduction | Refuse as a saved reduction; it may inform a separately supplied explicit selection without imported claims |
 
-Derive a deterministic selection from the validated checkpoint partition. Derive a sampled
-selection from that partition **and** its validated `selected_mutation`; retained IDs alone would
-silently restore fine-removed text. Re-derive candidate identity under the saved plan's recorded
-facts before translating the exact selection to the prospective plan. No-selection calibration
-snapshots cannot become a retained candidate. `RetainedResult.selection` exposes this canonical
-selection alongside validated typed snapshot/state facts, including confirmation eligibility,
-search completion and unresolved dispatches. Admission uses those facts; raw summary `status` is
-reported as unverified and cannot establish preservation. An unverifiable historical disposition
-remains unknown.
-Refuse a graded saved experiment before re-resolution; an operator may instead supply a separate
-explicit ungraded selection without importing grading or preservation claims.
+For a deterministic result, the validated checkpoint identifies the retained records. For a
+sampled result, `RetainedResult.selection` also includes the validated `selected_mutation`.
+Using retained IDs alone would silently restore removed paragraphs. Preparation verifies the
+candidate under its saved plan before transferring the selection to the new plan. A summary's
+`status` is unverified. Only the validated snapshot establishes confirmation eligibility,
+search completion and unresolved dispatches.
 
-An old unresolved dispatch stays unresolved and charged in its old run. Preparation neither opens
-its observation store nor resumes, reconciles, cancels or modifies it. Read a bounded consistent
-snapshot of the required saved files, validate that snapshot, and freeze from those same bytes.
-Refuse a concurrent change rather than validating one version and publishing another.
+Preparation rejects graded experiments before resolving them. An explicit ungraded selection can
+describe the same edits without importing grading or preservation claims. Preparation reads and
+validates a bounded snapshot of the saved files and refuses concurrent changes. It never opens the
+old observation store or modifies the run. An unresolved dispatch stays charged to that run.
 
 ### Target and profile compatibility
 
-Require the prospective experiment definition, not just a predicate label. The case default is
-usable only when its experiment digest, target and oracle bindings match the recorded execution
-input. `NativePreparationReceipt` contains a full resolved plan and oracle digest, but no complete
-experiment definition. `prepare_reduction` currently uses the case default; that behavior cannot
-recover an earlier custom predicate for comparison preparation. A validated existing native
-`ComparisonProfile` is an alternative execution-facts input: it contains the full experiment and
-plan. It is not a retained-result input and imports no pair observations or preservation claims.
+The [execution input](../comparison.md#choose-the-execution-input) identifies the exact
+experiment and plan used to prepare the comparison.
 
-The existing `shrink --dry-run --save-preflight` path requires the predicate to match the captured
-response. Historically nonmatching targets therefore need a separately acquired comparison profile,
-whose normal detection permits prospective predicates. If neither input is available, refuse
-authoring; do not manufacture evidence or invoke detection implicitly.
+- A `ComparisonProfile` contains both. It supplies no saved reduction, observations or
+  preservation claim.
+- A `NativePreparationReceipt` contains the resolved plan and oracle digest. The experiment must
+    come from a separate file or the case default. The experiment digest, target and oracle must
+    match the recorded input exactly. The default cannot recover a predicate supplied only in a
+    custom experiment.
+
+`shrink --dry-run --save-preflight` requires the predicate to match the captured response. A
+prospective predicate that would reject that response requires a comparison profile. Preparation
+refuses missing inputs without running detection.
 
 Recorded-preserving admission compares behavior-relevant facts:
 
 - Immutable case/source identity, fixed decision boundary and complete selected mutation.
-- Target predicate/normalizer, oracle configuration and optional grader/task/environment bindings.
+- Target predicate, normalization and oracle configuration. Graded inputs are refused.
 - Runner fingerprint and complete capability identity, including native protocol/runtime facts.
 - Requested model, provider/destination, reasoning effort, replay/history projection and
   reconstruction/materialization method.
 - Effective-policy declarations/binding and per-attempt resource limits.
 
-Do not demand equality of the new and old experiment/plan digests: changing the statistical
-procedure changes them. Run IDs, search order, schedule seed, total administrative budget and
-reduction-versus-comparison procedure are not evidence of changed target behavior. Preserve their
-historical values separately.
+Changing the statistical procedure changes the experiment and plan digests. A different run ID,
+search order, schedule seed or total budget need not change the behavior being tested. The report
+keeps the historical settings separate.
 
-Deterministic snapshots retain a full old plan. Sampled snapshots retain digest-bound
-`ExecutionPlanMetadata`, including a full-plan content digest, and the old experiment. For sampled
-compatibility, resolve that **old ungraded experiment** offline with the recorded input's
-capability, runner fingerprint, policy and per-attempt limits. Require the reconstructed old plan's
-entire `inspection_metadata` to equal the saved metadata, and compare old/prospective target and
-oracle definitions separately. This checks a concrete matching plan without inventing missing
-private fields. Failure to establish equality is incompatible or unknown, not presumed equality.
+A deterministic snapshot stores the full plan. A sampled snapshot stores the earlier experiment
+and `ExecutionPlanMetadata`, including a digest of the full plan. Preparation resolves the
+earlier ungraded experiment offline with the recorded capability, runner fingerprint, policy and
+per-attempt limits. The reconstructed plan's entire `inspection_metadata` must match the saved
+metadata. Preparation compares the original and proposed targets and oracles separately.
 
-Unknown compatibility requires explicit proposal/rebind mode and a new comparison identity.
-Same model names do not prove immutable weights or stationarity. Recorded matching plans and
-receipts are unauthenticated inputs; their validation establishes structural association, not
-independent proof of historical execution, policy enforcement or current runtime readiness.
+If the behavior profiles differ or compatibility is unknown, the operator must request proposal mode
+and use a new comparison identity. A matching receipt links the recorded inputs but cannot
+authenticate historical execution or prove that policy was enforced. Matching model names also
+cannot establish unchanged weights or stationarity.
 
 ## Offline preparation contract
 
-`ithrl prepare compare` authors one existing comparison. The contract below is implemented without
-adding a second collection engine.
+The [preparation workflow](https://github.com/eberkut/ithrl/issues/98) builds the inputs for
+one ungraded comparison. The [comparison engine](../architecture.md#explicit-context-comparison)
+handles collection separately.
 
 | Required input | Contract |
 | --- | --- |
@@ -177,79 +163,56 @@ adding a second collection engine.
 | Verified protected workspace root | Independently operator-supplied canonical root; never trust a recorded path alone |
 | New output directory | Private destination outside case, verified workspace and input/control paths; no overwrite |
 
-Saved results, recorded paths and receipts are data. Do not follow commands, open recorded workspace
-contents, look up authentication, discover executables, detect capabilities, start a harness/grader,
-open an observation database or make network/provider calls. Missing execution inputs require a
-separate explicitly requested preparation operation. Independently supplied controlling directories
-may receive no-follow metadata/ancestor checks without reading workspace contents. The operator
-verifies the protected root's identity and separation; reject conflicting recorded paths or unknown
-overlap. Existing lexical destination comparison alone does not prove separation from an alias.
+Preparation treats recorded paths and commands as data. It checks the independently supplied
+workspace root and its ancestors without following links or reading workspace contents. A
+conflicting recorded path or uncertain overlap with the output directory stops preparation.
+Different path strings alone cannot rule out aliases.
 
-Structurally validate the immutable original before both selections: source/graph bindings,
-dependencies, protection, recorded supported operations and materialization shape. Reuse
-`prepare_candidate`, comparison binding/budget owners and private publication primitives. This is
-not complete native admission. A runner may need private configuration not disclosed by a receipt;
-its fingerprint cannot recover missing values. Defer those checks to explicit current preflight and
-label the draft `structurally-prepared; native-admission-unchecked`. Structural original failures
-remain terminal; candidate refusals are not behavioral nonmatches.
+The workflow checks the immutable original before either selection. It validates source and
+graph identities, dependencies, protected records, supported operations and the shape of the
+reconstructed input. An invalid original stops the experiment. Refusing a candidate says nothing
+about how the model would respond to it.
 
-`bind_comparison` performs pure source-bound comparison checks from the recorded execution plan
-without constructing a native runner. Preparation refuses grading before
-`resolve_execution_plan`, which otherwise probes grading bundles/runtime. Native-specific examples
-of remaining gates are Codex's configured `tool_output_token_limit` and Copilot's current native
-prefix/policy controls. They are integration responsibilities, not shared ablation rules.
+`bind_comparison` checks both selections against the recorded plan without constructing a
+native runner. Preparation rejects grading before any task lookup or runtime probe. It does not
+read credentials, discover executables, open an observation database, start a harness or contact
+the network. A receipt cannot recover private runtime settings from a fingerprint. The draft
+therefore reports `structurally-prepared; native-admission-unchecked`. Current native preflight
+still checks Codex's `tool_output_token_limit` or Copilot's prefix and policy.
 
 ### Recorded-input-to-comparison handoff
 
-Keep the exact recorded-input experiment `E`, but derive the expected comparison experiment with
-the existing CLI projection: preserve target, oracle and native runner choices, replace calibration
-with one valid observation/one match/one attempt, remove reduction, and require no grading. The
-comparison configuration owns the real two-arm counts. Resolve this projected experiment with the
-recorded facts and bind both selections to that expected plan; its identity differs legitimately
-from an unprojected shrink receipt. Before projection, require the input plan's case and experiment
-digests to match the supplied case and exact `E`. For a `ComparisonProfile`, also apply the existing
-source-binding check to both saved selections; private-file/internal-model validation alone is
-insufficient. Preserve absent model/provider/reasoning overrides verbatim rather than writing
-resolved defaults into `E` and changing its identity. Report resolved values separately.
+The comparison can have a different identity from the saved experiment. First, preparation checks
+the case and experiment digests against the recorded plan. For a comparison profile, it also
+verifies both saved selections against the source.
 
-Transfer the recorded request cap explicitly to detection with `--max-provider-calls-per-attempt`
-and preserve timeout, cleanup and other enforceable limits. The current comparison CLI cannot
-forward `max_input_tokens`; refuse a recorded non-null bound instead of dropping it. Provider/model,
-reasoning choices and other recorded settings must agree; changed inputs require a new draft.
+The CLI then projects the exact source experiment into a comparison. It keeps the target,
+oracle and runner choices, leaves absent model, provider and reasoning overrides unset, removes
+reduction and requires grading to be absent. The projected calibration specifies one observation,
+one match and one attempt. The comparison configuration supplies the actual two-arm counts.
+Preparation resolves this projection with the recorded facts and binds both selections to the
+resulting plan. It reports resolved defaults separately so they cannot change the source identity.
 
-Detect the generated pair with those settings and save a new profile. Verify its exact projected
-experiment, plan, arm/candidate digests, source/data scope, verified workspace, endpoint, policy and
-limits against the draft. Drift requires review and a new package. Approve that exact profile for
-dry run, calibration-only execution and same-run resume. The generated command retains
-`--preparation BUNDLE/ablation.json`; detection, dry run and initial execution validate the profile
-against the draft's expected identities and scope. Resume uses the frozen run inputs. A runnable
-fresh profile alone does not establish draft-to-profile consistency.
+On Linux, preparation publishes a new private directory (mode `0700`) with three files (mode
+`0600`) using `renameat2(RENAME_NOREPLACE)`. The kernel, libc and destination filesystem must
+support this operation. Existing outputs, symlinks and overlapping paths are refused. The
+[interruption checks](#offline-composition-and-publication-checks) cover cleanup and retry.
 
-Publish one new directory atomically, mode `0700`, with mode `0600` files:
+| File | Contents |
+| --- | --- |
+| `comparison.toml` | Both selections and the explicit comparison settings |
+| `experiment.toml` | Exact ungraded source experiment with its target and oracle |
+| `ablation.json` | Case, file and plan identities, baseline provenance and compatibility, recorded confirmation status, requested and effective removals, selection digests, projected experiment digest, detection arguments, budgets and outstanding native checks |
 
-- `comparison.toml`: the current `ComparisonConfiguration` format with two exact selections and
-  explicit settings; no invented removal digests or native write pointers.
-- `experiment.toml`: exact ungraded input experiment `E`; preserve target/oracle bindings. Record
-  its projected comparison digest separately rather than rebuilding a predicate from the answer.
-- `ablation.json`: a bounded provenance/plan report binding case/input-file digests, baseline mode,
-  old result kind/status/confirmation scope when present, compatibility/rebind decision, requested
-  and effective removals, both source-bound selections/digests, receipt/experiment identities,
-  projected experiment/expected comparison plan identities, required detection arguments, budgets
-  and unresolved native-readiness gates.
+The report omits original text, responses, credentials and the full private plan. Keep the bundle
+private because paths and hashes can identify a case. Publication grants no execution authority.
 
-The report contains no original source text, responses, credentials or full private plan. Paths
-and hashes can still be identifying; keep the bundle private and use bounded content-safe CLI
-summaries. Apply existing symlink, controlling-directory, overlap and atomic-write
-rules. Refuse existing outputs and clean a failed unpublished staging directory without touching
-inputs. Publication supports Linux with `renameat2(RENAME_NOREPLACE)` available in libc, the kernel
-and destination filesystem; other platforms refuse before writing. A provenance file is not
-authentication or execution authority.
-
-The resulting native comparison must still pass separate current capability detection, profile
-binding, dry run and approved execution through the normal CLI. Generated files must not imply
-that the old receipt or an offline budget calculation proves current readiness. Provider-free tests
-exercise authoring, refusal paths and recovery through the direct wheel and a wheel rebuilt from
-its sdist. The research study itself remains separate from that production implementation.
+Detection must preserve the recorded `--max-provider-calls-per-attempt`, timeouts, cleanup limits,
+provider, model and reasoning choices. Preparation refuses a non-null `max_input_tokens` because
+the comparison CLI cannot enforce it. Detection, dry run and initial execution use
+`--preparation BUNDLE/ablation.json` to check the projected experiment, plan, selections,
+workspace, data scope, endpoint, policy and limits against the draft. A mismatch requires a new
+draft and review. Execution requires separate authorization. Resume uses the original run inputs.
 
 ### Composition and refusal rules
 
@@ -257,17 +220,16 @@ its sdist. The research study itself remains separate from that production imple
 | --- | --- |
 | No existing mutation; supported additional whole-record removal | Apply dependency closure to the union of existing and requested record removals; preserve every common omission |
 | Existing paragraph removal; additional record removal leaves the edited node retained | Keep the exact paragraph mutation and close the new record removal |
-| Additional record-removal closure deletes the baseline's edited node | Refuse in the initial feature; do not silently drop the mutation |
+| Additional record-removal closure deletes the baseline's edited node | Refuse to drop the earlier edit |
 | Existing paragraph removal; remove further surviving sections of the same original field | Re-derive the catalog and union original section IDs in canonical source order; preserve original text/policy identities |
 | Existing mutation; additional text edit targets another field or incompatible operation | Refuse the multi-edit composition |
 | Unmutated baseline; one tool-output span removal | Accept only with unchanged dependency-closed record partitions and an unmutated reference, as required by the existing comparison contract |
-| Baseline containing an append, tool-output span or unsupported mutation | Refuse; initial authoring does not compose existing span edits or import comparison snapshots as reductions |
+| Baseline containing an append, tool-output span or unsupported mutation | Refuse to combine these edits or import a comparison snapshot as a reduction |
 | Protected trigger, unsupported original, invalid selector/digest, absent unit, no-op or identical arms | Refuse before any observation or dispatch reservation |
 
-The narrower edited-node refusal avoids adding a new equivalence obligation merely to normalize
-an irrelevant edit. Ordinary baseline omissions and mutations are frozen; preparation must not
-restore omitted records, alter earlier paragraph edits or expand the intervention to make it fit.
-Discovery of a text field does not establish experimental support for a target or native profile.
+Dropping an edited record would silently discard a prior change. Preparation keeps all earlier
+omissions and edits fixed and refuses incompatible combinations. Discovering a field alone
+cannot establish that a runner can deliver the edit for the selected target.
 
 ## Collection, claims and recovery
 
@@ -288,8 +250,8 @@ Provider/model drift, outcome-dependent exclusions and dependent continuations c
 those assumptions; matching configuration names do not establish them.
 
 For one declared comparison, the operator supplies its alpha. If several effects may be claimed,
-freeze the complete claim family and its allocation before any final observations. The prospective
-study below allocates family `alpha=.05` equally over four contrasts: comparison `alpha=.0125`,
+freeze the complete claim family and its allocation before any final observations. The proposal
+allocated family `alpha=.05` equally over four contrasts: comparison `alpha=.0125`,
 or `.00625` per arm bound. The union bound gives at least 95% simultaneous coverage under the
 individual method's assumptions; it needs no independence between contrasts.
 [NIST's Bonferroni guidance](https://www.itl.nist.gov/div898/handbook/prc/section4/prc473.htm)
@@ -302,33 +264,25 @@ nonmatches. Calibration failure ends that contrast; incomplete or inconclusive c
 the effect unestablished. None proves equivalence, irrelevance or historical necessity. Preserve
 actual, additional possible, pending and charged requests, unknown usage and all failed work.
 
-Reuse existing whole-block admission, pacing, confirmation reserves, dispatch reconciliation and
-terminal-result publication. Unresolved dispatches are never redispatched. Completed comparison
-resume may recover publication but cannot collect again. Four study comparisons remain four
-independent existing runs with a frozen external study specification; this design introduces no
-product-level multi-comparison state or shared baseline ownership.
+The [shared sampler](../architecture.md#collection-and-search-ownership) reserves whole blocks,
+including confirmation, and reconciles dispatches without repeating unresolved attempts.
+Resuming a completed comparison can recover a missing result but cannot collect new evidence.
+The historical proposal grouped four separately budgeted runs under one study protocol. The
+comparison engine does not coordinate these runs or share their original observations.
 
 ## Provider-free examples and numerical checks
 
-The [research package](https://github.com/eberkut/ithrl/tree/main/research/ablation) exercises
-constructed context graphs and the current exact-confirmation/budget functions. It contains no
-native session or credentials and establishes no ordinary-workflow usefulness. Run its verification
-from the repository root in the locked contributor environment:
+The [offline study package](https://github.com/eberkut/ithrl/tree/main/research/ablation#reproduce)
+contains the commands, parameters and reference results for the graph examples and exact
+confirmation and budget calculations. It requires no native sessions or credentials.
 
-```bash
-UV_PYTHON=3.14 uv run --locked --offline --no-sync python research/ablation/study.py --verify
-```
+The examples show how a second copy of a clue can mask a removal, why a group effect cannot
+identify a single member and how to distinguish an unsupported edit or incomplete run from a valid
+nonmatch or confirmed decrease.
 
-The package owns exact commands, parameters and reference results. Its examples distinguish:
-
-- A redundant information carrier in the full original from its role in a retained context.
-- A complete dependency-group removal from a claim about one member.
-- Protected/frozen material and unsupported edits from tested behavioral outcomes.
-- Failed/incomplete evidence from a valid nonmatch or a confirmed decrease.
-
-These constructed outcomes demonstrate interpretation, not a statistically confirmed difference
-between baseline effects. The numerical table enumerates the current fixed-sample test; it is not
-a simulation or measurement of provider outcomes.
+The constructed examples cannot establish a statistical difference between baseline effects.
+The table gives probabilities calculated by enumerating the possible sample counts under the
+fixed-sample test. It uses no simulated or observed provider responses.
 
 | Assumed independent stationary rates, reference / ablated | Confirmation probability | Calibration plus confirmation probability |
 | --- | ---: | ---: |
@@ -375,7 +329,7 @@ calibration and confirmation blocks are separately fresh and independent. Practi
 delivery, safety and operational failures are excluded. These are sensitivity calculations at
 specified rates, not empirical rates or native completion forecasts.
 
-The existing budget owners reserve six calibration attempts plus `2n` confirmation attempts per
+The calculation reserves six calibration attempts plus `2n` confirmation attempts per
 contrast, using the proposed `123` runner seconds and Codex/Copilot request caps of `3/1` per
 attempt. No ceiling is raised in the calculation.
 
@@ -395,14 +349,14 @@ clocks are `11,778`, `16,698` and `21,618` seconds; their complete allowance sum
 and `19,680` seconds. Larger review workloads have not been timed; keeping the original
 `1,800`-second final-review allowance is a comparison assumption, not proof it remains adequate.
 
-The historical bounded proposal keeps twenty per arm, the only listed design that fits its ceilings.
+Of the four designs, only twenty observations per arm fit the proposed limits.
 For a separately reviewed future budget aimed at `.80/.20`, forty provides `.841` conditional
 confirmation and sixty `.990`; eighty adds about one percentage point beyond sixty. Sixty is a
 useful future budget comparison for that sensitivity, subject to revised call/time/freshness limits
 and review feasibility. Even eighty remains weak at `.70/.30`, so the table does not support general
 sensitivity or a preferred native method. No larger design is approved for dispatch. The
-[research package's frontier](https://github.com/eberkut/ithrl/tree/main/research/ablation#power-versus-cost-frontier)
-owns the full six-rate grid, separate calibration probabilities, costs and reproducibility details.
+[full power and cost analysis](https://github.com/eberkut/ithrl/tree/main/research/ablation#power-versus-cost-frontier)
+includes all six rate pairs, calibration probabilities, costs and reproduction instructions.
 
 ### Four preparation admission examples
 
@@ -439,7 +393,8 @@ qualification evidence.
 
 The
 [preparation benchmark](https://github.com/eberkut/ithrl/blob/main/tests/benchmarks/test_preparation_workloads.py)
-measures the implemented offline path separately from the proposed native investigations below.
+measures offline preparation separately from the
+[proposed native investigations](#historical-ordinary-investigation-proposal).
 Measurements on 2026-11-28 used CPython 3.14.6 on x86-64 Linux/WSL2, at `13aeafe` plus local
 issue #98 changes. Each measurement had seven rounds of one operation after one warmup, with normal
 garbage collection. Filesystem pages and imports may be warm; each operation loads fresh Python
@@ -501,8 +456,8 @@ command. No native harness or provider request is involved.
 Each case has seven measured rounds, one warmup and one operation per round. The retained graph
 profile is `977,971` bytes: 93.27% of the `1,048,576`-byte input bound. The fixture checks that this
 profile stays between 90% and 100% of the bound, and every profile remains admitted. The graph and
-payload scales match the authoring benchmark above; the sampled history has 29 blocks and 232
-synthetic observations.
+payload scales match the [offline preparation benchmark](#measured-offline-preparation-cost).
+The sampled history has 29 blocks and 232 synthetic observations.
 
 | Workload / baseline | Median, seconds | Mean ± SD, seconds | Minimum–maximum, seconds |
 | --- | ---: | ---: | ---: |
@@ -569,12 +524,12 @@ alpha `.0125`, minimum effect `.10`, seed `1729` and `14,400`-second freshness. 
 reserved 46 attempts and `5,658` runner/wall seconds, including `4,920` seconds for confirmation.
 The detected Codex profile used a two-request attempt cap, giving 92 planned requests; Copilot's
 one-request cap gave 46. Those exact request ceilings and a `7,200`-second wall allowance were
-supplied to preparation. The rehearsal made no provider calls. The historical proposal below
-assumed a separate three-request Codex cap.
+supplied to preparation. The rehearsal made no provider calls. The
+[historical budget proposal](#historical-bounded-validation-proposal) assumed a separate
+three-request Codex cap.
 
-An earlier small
-rehearsal correctly refused an insufficient wall allowance; that refusal remains in the private
-evidence.
+An earlier rehearsal stopped because the wall-time allowance was too short. The private evidence
+includes that refusal.
 
 Independent checks matched the exact source-bound selections and generated-file digests, verified
 unchanged case/profile/selection bytes, modes and modification times, and checked native source
@@ -585,9 +540,9 @@ preparation on the available cases, not unchanged whole workspace contents or de
 native runner.
 
 The recovered Copilot session has no completed final response. Its earlier shell-action decision
-provided preparation evidence; it does not substitute for the final-response diagnosis contrast
-proposed below. Neither that contrast nor a compatible saved native preservation result was
-demonstrated in this rehearsal.
+provided preparation evidence. The rehearsal did not demonstrate the
+[proposed final-response comparison](#historical-ordinary-investigation-proposal) or establish
+that a compatible saved native preservation result existed.
 
 ### Native detection and saved-profile handoff
 
@@ -600,7 +555,7 @@ and explicit capability detection could start the fixed native version/schema an
 which ran with network access denied. Copilot's SDK probe received a credential-free environment;
 Codex substituted probe placeholders for required environment values.
 
-All eight attempts with the original four bundles refused with `capability-profile-mismatch`.
+All eight checks of the original four bundles failed with `capability-profile-mismatch`.
 Private diagnosis reproduced the recorded and current configuration digests: the earlier source
 profiles omitted transport-environment settings present in the current checks. Both proxy and
 certificate environment names changed configuration identity. Copilot's runtime identity also
@@ -646,18 +601,17 @@ effort were not measured. Individual command timings, exact private arguments, h
 and guard audits remain in ignored private evidence. These counts are separate from the unchanged
 prospective inference budget.
 
-The result validates current detection and saved-profile handoff for the declared cases and
-installations. It does not establish native context delivery, model behavior, a returned-action
-denial challenge or usefulness of the proposed investigations. The retained baselines were
-proposals. The proposed Copilot final-response source was unavailable during this check.
+The result validates detection and saved-profile handoff on those cases and installations. It does
+not establish native context delivery, model behavior, a returned-action denial challenge or
+usefulness of the proposed investigations. The retained baselines were proposals. The proposed
+Copilot final-response source was unavailable during this check.
 
 ## Historical ordinary-investigation proposal
 
-The design proposed one source per harness and two predeclared baselines per source. The published
-comparison studies supply concrete candidate questions. The preparation rehearsal above records the
-artifacts available at the time and the structural results. It did not establish retained
-preservation, native delivery or behavioral eligibility. A public narrative does not reconstruct a
-private case or make an old result loadable.
+The proposal paired each of two saved sessions with its original and retained baselines.
+The studies below motivated the questions. Their published accounts cannot replace the private
+inputs. The [rehearsal](#ordinary-case-preparation-rehearsal) checked the available inputs offline
+without testing preservation or native delivery.
 
 | Source class | Fixed practical question | Removal and next developer decision |
 | --- | --- | --- |
@@ -671,25 +625,23 @@ if they alter the fixed trigger or fail the declared scope, record a refusal rat
 selecting a different unit. The prior studies tested different interventions and provide no new
 sample credit.
 
-The four proposed contrasts paired each harness with both baselines. The protocol fixed the
-selections, supported literal predicate, practical rubric, package identities and family before
-collection. A literal marker alone cannot establish that a diagnosis is correct.
+Before collection, the protocol required fixed selections, a supported literal predicate, a
+practical rubric, package identities and the full set of comparisons. A literal marker alone cannot
+establish that a diagnosis is correct.
 
-The proposed procedure used `--calibration-only` to pause before automatic confirmation.
-Reviewers would assess both arms without seeing arm identities or automatic labels. Only
-agreement on all six calibration classifications, with no unassessable response and a passing
-count gate, would allow `--resume` on that run. Final acceptance required the directed bound
-and agreement on all forty fresh classifications, again with no unassessable response.
+The proposal specified a pause after calibration with `--calibration-only`. Reviewers would assess
+both arms without seeing the arm identities or automatic labels. For `--resume` to proceed, both
+arms had to meet their count thresholds and reviewers had to agree with all six calibration labels.
+Final acceptance required the directed bound and agreement on all forty fresh classifications. An
+unassessable response would fail either review.
 
-Those review rules belonged to the proposal. The
-[native studies](explanation-qualification.md#how-to-read-the-practical-reviews) used study-specific
-gates. Preserve disagreements and failed proxy checks. Changing the predicate or rubric after seeing
-the answers requires a new investigation.
+The [native studies](explanation-qualification.md#how-to-read-the-practical-reviews) used their
+own review criteria. Changing the predicate or rubric after seeing the answers requires a new
+investigation. Disagreements remain part of the evidence.
 
-Usefulness requires a concrete evidence-retention decision beyond what manual inspection alone
-already establishes, supported by complete eligible fresh evidence and independent practical
-review. Record what manual inspection already concludes before the experiment, then apply the
-following decision rules:
+The proposal required reviewers to record what manual inspection already established. A useful
+result had to change a specific evidence-retention decision and have both complete, eligible
+fresh observations and independent practical review.
 
 | Reviewed outcome | Developer decision and limit |
 | --- | --- |
@@ -698,60 +650,54 @@ following decision rules:
 | Failed calibration, incomplete/inconclusive confirmation or failed practical agreement | No evidence-based removal decision follows; keep the question unresolved without claiming a useful simplification. |
 | Retention was already obvious from manual inspection | Report corroboration rather than claiming additional usefulness beyond that inspection. |
 
-Failure of one contrast does not authorize source replacement, another removal or
-reallocation of its alpha/unused calls. A safety, identity or action-denial failure stops every
-affected package pending review. Other frozen contrasts may continue only within their own approval.
+A failed comparison would not free its error allocation or unused calls for another source or
+removal. A safety, identity or action-denial failure would stop every affected comparison pending
+review. Any other comparison would remain subject to its own approval.
 
-Before any native operation, independently verify private case availability/current-format loading,
-retained selection and duplicate/opaque carriers. An explicit validated proposal avoids requiring a
-new paid reduction; its baseline must not be called a confirmed reproducer. Capture and authorize
-the exact data scope, provider destination, experiment/plan, runtime/artifact, model, limits and
-denial policy. Then require current original/baseline/ablated/undo delivery, protected-state and
-action controls. None of this native preparation or execution is authorized by this design task.
+Before native work, the proposal required a readable private case, a verified selection and an
+audit of duplicate and opaque records. A validated proposal could replace a new paid reduction,
+but carried no preservation claim. The exact data scope, provider destination, plan, runtime,
+model, limits and denial policy required separate authorization. The design itself granted none.
 
 ### Historical bounded validation proposal
 
-The following preserves the design's proposed package ceilings. These are conservative admission
-reserves, not expected elapsed work, measured human effort, execution approval or product defaults.
-The proposal assumed strict eligibility, no spare attempts, no automatic retries and zero pacing.
-Any live study needs a separately approved budget and enforceable limits.
+The
+[budget calculations](https://github.com/eberkut/ithrl/tree/main/research/ablation#historical-inference-and-budget-proposal)
+cover two comparisons per harness. They assumed strict eligibility, no spare attempts, no automatic
+retries and zero pacing. These are historical planning limits. They supplied no execution approval
+and do not define product defaults.
 
-| Allocation | Per contrast | Two Codex contrasts | Two Copilot contrasts | Four-contrast family |
-| --- | ---: | ---: | ---: | ---: |
-| Fresh calibration attempts | `3 + 3 = 6` | `12` | `12` | `24` |
-| Fresh confirmation attempts | `20 + 20 = 40` | `80` | `80` | `160` |
-| Maximum model attempts | `46` | `92` | `92` | `184` |
-| Maximum physical inference requests | `46 × cap` | `276` at cap `3` | `92` at cap `1` | `368` |
-| Reserved model-runner seconds | `46 × 123 = 5,658` | `11,316` | `11,316` | `22,632` |
-| Separate provider-free native controls | `5` | `10` | `10` | `20` |
-| Separate control-runner seconds | `5 × 123 = 615` | `1,230` | `1,230` | `2,460` |
-| Setup operations / allotted seconds | `4 / 600` | `8 / 1,200` | `8 / 1,200` | `16 / 2,400` |
-| Calibration blind-review allowance | `600` seconds | `1,200` | `1,200` | `2,400` |
-| Final blind-review allowance | `1,800` seconds | `3,600` | `3,600` | `7,200` |
-| Model/control/setup/review allocation | `9,273` seconds | `18,546` | `18,546` | `37,092` |
-| Operator window | `10,800` seconds | `21,600` | `21,600` | `43,200` |
+| Allowance | Per comparison | Four comparisons |
+| --- | ---: | ---: |
+| Calibration attempts | 3 per arm | 24 |
+| Confirmation attempts | 20 per arm | 160 |
+| Total model attempts | 46 | 184 |
+| Physical inference requests | Codex 138 at 3 per attempt, Copilot 46 at 1 per attempt | 368 |
+| Model-runner time | 5,658 s | 22,632 s |
+| Provider-free controls | 5 | 20 |
+| Control-runner time | 615 s | 2,460 s |
+| Setup | 4 operations, 600 s | 16 operations, 2,400 s |
+| Blind calibration review | 600 s | 2,400 s |
+| Blind final review | 1,800 s | 7,200 s |
+| Total time allocated | 9,273 s | 37,092 s |
+| Operator window | 10,800 s | 43,200 s |
 
-The five proposed controls covered the unchanged original, exact baseline, ablated context,
-undo and a denied-action challenge. Each would run without forwarding requests. To verify
-denial, record the effective permission category and the outcome of an actual challenge.
-These native probes require separate approval. The provider-free study script ran none of them.
+The five proposed controls covered delivery of the original, baseline, ablated context and undo,
+plus a denied-action challenge. Undo restored the exact baseline, including any earlier omissions
+and edits. The challenge required evidence of the effective permission category and the denial.
+All five required separate approval, protected-state checks and zero forwarded inference
+requests. The offline study script ran none of them.
 
-Undo restores the exact reference baseline `B`, including every pre-existing omission and text
-mutation; it restores the full original `O` only when `B` is itself the full-original baseline.
+Each attempt allowed 120 seconds plus 3 seconds for cleanup. Confirmation reserved 4,920 runner
+seconds and 120 Codex or 40 Copilot requests per comparison. Each block had four hours of
+freshness. A block requires strictly more time than its remaining duration. The two-hour
+comparison clock continued through calibration review and resume. Charging the full model
+allowance, 600 seconds of review and 600 seconds of setup to that clock reserved 6,858 of 7,200
+seconds. Insufficient time for the remaining block would stop the run.
 
-The proposal allowed `120` seconds per attempt plus `3` seconds for cleanup. Confirmation reserves
-`4,920` runner seconds and `120` Codex or `40` Copilot requests per contrast. Keep the existing
-two-hour comparison allowance and four-hour freshness setting for each block; strict freshness
-admission refuses a window equal to the required remaining duration. Calibration blind review and
-resume must fit the original run clock while preserving the complete confirmation reserve.
-Conservatively, model work plus the 600-second calibration review and all 600 setup seconds requires
-`6,858` of the `7,200` comparison seconds. Stop if elapsed time makes the remaining block
-inadmissible.
-
-The chronological schedule below uses the same allocations. Start the outer operator window with
-the first allocated setup operation. Each setup operation has at most 150 seconds, including
-verified cleanup, and forwards zero inference requests. A saved-profile dry run does not detect
-again or start a harness. Never reset the persisted comparison clock at the review/resume boundary.
+The outer window began with the first setup operation. Each setup operation allowed 150 seconds
+including cleanup and forwarded no inference requests. The saved-profile dry run did not require a
+new detection or harness launch.
 
 | Order | Work | Existing allocation |
 | --- | --- | ---: |
@@ -762,32 +708,22 @@ again or start a harness. Never reset the persisted comparison clock at the revi
 | 5 | Redetect and resume the same run for fresh confirmation | `150` setup + `4,920` attempt seconds |
 | 6 | Freeze final blind ratings and report the disposition | `1,800` seconds after terminal collection |
 
-The schedule totals `9,273` seconds within the `10,800`-second outer window. Do not hide an extra
-probe or retry outside those windows; unavailable evidence or unfinished setup stops the package.
+The schedule left `1,527` seconds per comparison for local overhead, including offline preparation
+and profile checks. Unavailable evidence or unfinished setup would stop that comparison. If a
+review overran, practical acceptance would remain pending without extending or repeating inference.
 
-The 184 model attempts plus twenty named controls total **204 attempt/control invocations**, not
-all native processes. Exact process counts inside detection, SDK startup and receipt acquisition
-remain unknown until profile freeze and must be recorded separately. The research JSON states
-that limitation instead of asserting a complete native-process ceiling.
+Across four runs, model attempts reserved 6 h 17 min 12 s. Adding controls brought the total to
+6 h 58 min 12 s, and setup and review to 10 h 18 min 12 s within twelve scheduled hours. The
+comparison clocks alone totaled eight hours because they excluded controls and final review.
+These reserves do not predict human effort or enforce an end-to-end deadline.
 
-The schedule leaves `1,527` seconds for local overhead, including offline authoring and the
-draft-to-detected-profile comparison. If review cannot finish, retain
-the evidence with practical acceptance pending; do not extend or repeat inference. These are
-scheduled allowances, not measured human effort or enforced filesystem deadlines.
-
-Serial model-runner ceilings total `6 h 17 min 12 s`; including controls gives `6 h 58 min 12 s`.
-Adding setup and both review allowances gives `10 h 18 min 12 s` within four three-hour operator
-windows (twelve scheduled hours). The four comparison clocks separately total eight hours; they
-exclude controls and final review. Current admission still accounts for elapsed time, future pacing
-and confirmation capacity. Case discovery/authoring, metadata traffic and billing remain separate
-or unmeasured. Record failed setup, review intervals and all available costs without confusing them
-with provider usage or a hard end-to-end deadline. These hour totals sum maximum reserves and
-unmeasured review allowances; they do not estimate the time a maintainer will spend.
-
-The proposal caps model attempts and conservative inference exposure, not aggregate tokens or
-money. Known usage remains distinct from unknown usage, additional possible calls and pending
-reservations. No old observations, separate pilot, extra shrink, new grader-generation run or
-paid fixture generation is included. Any need for them requires a separately reviewed budget.
+The 184 attempts and 20 controls account for 204 invocations. Detection, SDK startup and receipt
+acquisition could start additional processes. Their count depends on the execution profile.
+Case discovery, metadata traffic, token usage and billing require separate accounting. The
+request ceilings imposed no aggregate token or monetary cap. Unknown usage, possible
+calls, pending reservations and failed work remain reportable. Additional probes, paid pilots,
+reductions, grader generation or fixture generation would require a new budget. Earlier
+observations cannot be reused.
 
 ## Implemented contract and qualification handoff
 

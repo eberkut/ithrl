@@ -7,55 +7,70 @@
 </div>
 <!-- rumdl-enable MD033 -->
 
-Use `ithrl` to investigate one decision in a saved coding-agent session. Inspect the recorded
-context, choose a behavior to track and test how changing the context affects that behavior.
+A coding agent diagnoses a failed CI job from a long log. Would it still identify the first
+failure if you removed the error excerpt? With `ithrl`, you can select a decision in a saved
+Codex or GitHub Copilot session and test how a context change affects a response or tool request.
 
 ## Start here
 
-[Install ithrl](https://github.com/eberkut/ithrl/blob/main/README.md#install) and
-[run the bundled example](https://github.com/eberkut/ithrl/blob/main/README.md#try-it) to try a
-reduction without a model account. For your own investigation, start with a
-[saved decision](native-runs.md#select-a-saved-decision) or ask a coding agent to use the
-[ithrl skill](agent-skill.md).
+- **Try it offline.** [Install ithrl and reduce a request](getting-started.md). The bundled
+  example runs locally without an agent or a model account.
+- **Inspect a session.**
+    [Compare operations before and after compaction](inspection.md#inspect-recorded-compaction) or
+    [inspect a saved result](results.md). Neither requires model access.
+- **Run an experiment.** Check
+    [supported inputs](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs) and
+    [select a saved decision](native-runs.md). Native runs use the installed agent CLI on Linux,
+    send reconstructed context to a provider and can consume substantial quota.
+
+You can also [use ithrl through a coding agent](agent-skill.md). This site follows `main`.
+For an installed release, check `ithrl --version` and the
+[corresponding source tag](https://github.com/eberkut/ithrl/tags).
+
+## Choose an experiment
 
 | Question | Guide |
 | --- | --- |
-| What did the agent repeat after compaction? | [Inspect recorded operations and results](results.md#inspect-recorded-compaction) |
 | How much context can I remove while preserving a behavior? | [Reduce context](reduction.md) |
-| Can appending text make the behavior less likely? | [Fuzz prior user text](fuzzing.md) |
-| What happens if I remove a specific piece of evidence? | [Prepare a comparison](comparison.md#prepare-a-declared-removal) |
+| What happens if I remove a specific piece of evidence? | [Preview a removal](comparison.md#use-a-saved-session) |
 | Does a proposed change improve or degrade the behavior? | [Compare two contexts](comparison.md) |
-| What did a saved run establish and what did it cost? | [Interpret results](results.md) and [estimate token costs](results.md#estimate-token-costs) |
+| Can appending text make the behavior less likely? | [Fuzz prior user text](fuzzing.md) |
 
-Check [supported inputs](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs)
-before running an experiment on a saved session. Native execution sends reconstructed context
-to the provider. [Passive inspection](results.md#inspect-recorded-compaction) makes no model calls.
+## Worked investigations
+
+- [Diagnosing a CI retry](research/tool-output-interventions.md#diagnosing-a-ci-retry). Removing
+    the first error excerpt changed how Copilot explained a later failure.
+- [Removing paragraphs from a user message](research/ordinary-session-investigation.md).
+  Codex still mentioned the same topic after four administrative paragraphs were removed.
+- [Repeated operations after compaction](research/passive-compaction-investigation.md).
+  A repeated tool lookup returned the same catalog, while an agent status check returned new
+  information.
 
 ## Explore context effects without a provider
 
-The [bundled example](comparison.md#try-without-a-provider) contains two clues. Its local runner
-matches the target only when both remain.
-[Export the example profile](comparison.md#export-the-example-profile) once, then use it to explore
-the questions below. For these three workflows, native execution remains unqualified on Codex and
-Copilot. The [qualification study](research/explanation-qualification.md) explains why.
+[Export the local example profile](comparison.md#export-the-example-profile) to try these
+workflows. The [qualification study](research/explanation-qualification.md) explains why
+native use on ordinary Codex and Copilot sessions remains unvalidated.
 
 | Question | Guide |
 | --- | --- |
-| Can two distinct smaller contexts preserve the same behavior? | [Discover alternatives](alternatives.md) |
+| Can two distinct smaller contexts preserve the same behavior? | [Find alternative contexts](alternatives.md) |
 | Does the effect of one component depend on the presence of another? | [Test an interaction](interactions.md) |
-| Does every eligible single removal break preservation? | [Test single-removal ablations](ablation.md) |
+| Does every eligible single removal break preservation? | [Test single-removal minimality](ablation.md) |
 
 ## Reference and background
 
-- [CLI reference](cli.md): commands, arguments, options and defaults generated from the CLI.
-- [Troubleshooting](troubleshooting.md): selection, setup, refusal and resume problems.
-- [Measurements](measurements.md): benchmark construction, outcomes and costs.
+[Interpret a result](results.md), [resume an interrupted run](recovery.md) or
+[estimate token costs](costs.md). See the [CLI reference](cli.md) for options and defaults
+and [troubleshooting](troubleshooting.md) for errors.
 
-For development context, see [architecture](architecture.md), [decision records](decisions/index.md)
-and [research](research/index.md). The
-[roadmap](https://github.com/eberkut/ithrl/blob/main/ROADMAP.md) links future direction to the
-public issue tracker. The [Project board](https://github.com/users/eberkut/projects/1/views/4) shows
-work status and dependencies.
+[Measurements](measurements.md) records tested versions, outcomes and costs.
+[Research](research/index.md) explains the methods and links to reproducible studies.
+
+For implementation details, see [architecture](architecture.md) and the
+[decision records](decisions/index.md). See the
+[roadmap](https://github.com/eberkut/ithrl/blob/main/ROADMAP.md) for planned work and the
+[project board](https://github.com/users/eberkut/projects/1/views/4) for dependencies and status.
 
 For help or a proposed change, see [Support](https://github.com/eberkut/ithrl/blob/main/SUPPORT.md).
 Report suspected vulnerabilities through

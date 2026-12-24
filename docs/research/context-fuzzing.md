@@ -1,30 +1,32 @@
 # Context fuzzing: a bounded single-finding design
 
-The credential-free study selected eight-sample exploratory comparisons and twenty fresh samples
-per confirmation arm, within a 384-call modeled allowance. It tested discovery, mutation
-simplification and confirmation for a planted target-rate decrease from `.90` to `.10`. The minimum
-complete-workflow success rate was 90.25%, with a simultaneous 99% lower bound of 88.86896%,
-exceeding the prospective 80% gate. These results support the design for the specified synthetic
-workload. The [native measurements](../measurements.md#native-context-fuzzing) evaluate completed
-Codex app-server and Copilot native-prefix append-text workflows, with their own input and
-execution checks. Ordinary-session success rates remain unmeasured.
+How often can a search find an addition to a message that lowers the match rate, shorten the
+addition and confirm its effect with fresh observations? In a simulation, one added paragraph
+lowered the target's match probability from `.90` to `.10`. With eight observations per exploratory
+arm, twenty per confirmation arm and a 384-call budget, at least 90.25% of campaigns succeeded in
+each single-component scenario. The simultaneous 99% lower bound was 88.86896%, above the
+prespecified 80% threshold.
 
-The study's rates and call counts describe synthetic work. For current implementation contracts, see
-[architecture](../architecture.md#measurement-search-and-confirmation). The
+The [effect-size analysis](#alternatives-and-effect-size-limits) shows why the same sample counts
+have little power for a smaller change. The
+[native measurements](../measurements.md#native-context-fuzzing) cover a synthetic task on Codex and
+Copilot. Success rates on ordinary sessions remain unknown.
+
+See [architecture](../architecture.md#measurement-search-and-confirmation) for implementation
+details. The
 [supported-inputs table](https://github.com/eberkut/ithrl/blob/main/README.md#supported-inputs)
 defines public capabilities; [ADR 0004](../decisions/0004-single-finding-fuzz-confirmation.md)
 records the adopted procedure and alternatives.
 
 ## Question and scope
 
-The debugging question is whether a bounded context intervention decreases the probability of
-the case's existing mechanical binary target: a match or nonmatch determined by the configured
-oracle. The target stays fixed. Define
+The configured oracle scores each valid response as a match or nonmatch against the same target.
+The experiment tests whether appending text reduces the probability of a match. Define
 `D = p_original - p_mutant`, where each probability is conditional on valid execution, and test
 `D > delta` for a frozen meaningful decrease `delta`. Two distinct nonmatching answers do not
 constitute distinct findings under this target.
 
-The first design allows at most one selected finding per campaign. Discovery and simplification
+A campaign can confirm at most one finding. Discovery and simplification
 are exploratory: they may adapt to earlier exploratory observations, but their screening decisions
 are never confirmation. Simplification removes parts of the added intervention, preserving the
 immutable original as the control. An empty intervention is that original, not another candidate
@@ -325,15 +327,17 @@ cover role separation, complete-block admission and failure handling.
 
 ## Native applicability
 
-The synthetic study selected the procedure and tested its assumptions before native execution.
-Its rates and modeled costs remain specific to that study.
+Fuzzing appends text to an earlier user message. It leaves the selected decision's triggering
+input unchanged in the case. How the harness presents that input to the provider depends on the
+reconstruction method.
 
-Native campaigns apply the procedure to eligible prior-user text while preserving the selected
-decision's triggering input. The Copilot semantic-import profile transformed the supplied trigger,
-including a per-attempt `<current_datetime>` element. Its native-prefix SDK profile resumes the
-captured records without adding a user message. Neither reconstruction establishes
-identical complete provider input. The independent, stationary sampling assumptions apply to the
-controlled harness surface.
+The current Copilot native-prefix SDK profile resumes the captured records without adding a user
+message. The
+[earlier semantic-import profile](../measurements.md#earlier-copilot-semantic-import-profile)
+supplied a new triggering message that Copilot transformed, adding a `<current_datetime>` element on
+each attempt. Neither method establishes that the complete provider input matches the historical
+request. Inference assumes independent, stationary observations under the tested reconstruction and
+request policy.
 
 See [measurements](../measurements.md#native-context-fuzzing) for native workloads, results and
 costs, and [native runs](../fuzzing.md) for execution instructions. Native
