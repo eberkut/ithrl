@@ -97,7 +97,7 @@ runner, the preview stops without changing the saved evidence.
 | --- | --- |
 | `reconciliation-required` | SQLite recorded an attempt before the run file was updated. The reservation stays charged. Resume to attach the observation without repeating the attempt. |
 | `unresolved-dispatch` | The observation is missing. Resume is blocked. Preserve the evidence. |
-| `clock-precedes-progress` | Wait for the configured pause to elapse. An unfinished block can still resume within the original freshness window and budget. |
+| `clock-precedes-progress` | Check the system clock. Wait until it reaches the timestamp of the last observation and any configured pause has elapsed. Resume only if the unfinished block still fits the original freshness window and budget. |
 | `result-publication-failed` (exit 70) | The report retains known usage and the run path. Resolve the storage problem, then resume from `run_state_path` to save a new receipt. |
 
 For the local example, remove `--dry-run` to continue. For a native campaign, use the following

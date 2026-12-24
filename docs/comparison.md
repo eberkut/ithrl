@@ -184,10 +184,13 @@ the decision, even when the case marks that input as mutable.
 ithrl inspect sections CASE --format json
 ```
 
-Match a `fields[].context_id` to the record's `id` in the private `CASE/context.jsonl`.
-Use `selector.line` to verify the instruction in the saved session. Copy the context ID to
-remove the whole message. A [section ID](selections.md#select-records-and-text) identifies
-only a paragraph. Check the dry run for dependent records removed with the message.
+Check both `fields` and `unavailable_fields`. A text field that exceeds the size or paragraph
+count limit appears in `unavailable_fields`. You can still remove the whole message.
+
+Match the `context_id` from either list to a record's `id` in the private `CASE/context.jsonl`.
+Use the matched record's `selector.line` to find the instruction in the saved session. Copy the
+`context_id` for the whole message. A [section ID](selections.md#select-records-and-text)
+identifies only a paragraph. Check the dry run for dependent records removed with the message.
 
 ### 3. Configure the comparison
 
