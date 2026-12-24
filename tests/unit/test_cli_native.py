@@ -1175,13 +1175,80 @@ def test_copilot_startup_failures_preserve_stage_and_hide_private_details(
         constructor.assert_not_called()
 
 
+def test_default_extracted_case_reaches_native_detection(
+    tmp_path: Path, mocked_runtime: tuple[Mock, Mock]
+) -> None:
+    decision = enumerate_decisions(parse_session(FIXTURE))[0]
+    result = CliRunner().invoke(
+        app,
+        [
+            "extract",
+            str(FIXTURE),
+            "--decision",
+            decision.decision_id,
+            "--target",
+            decision.targets[0].target_id,
+            "--format",
+            "json",
+        ],
+    )
+    assert result.exit_code == ExitCode.SUCCESS, result.output
+    case = CaseWorkspace(Path(json.loads(result.stdout)["case_path"]))
+    evidence = case.load()
+    original = tmp_path / "original"
+    original.mkdir()
+    native.native_selection(case, evidence, original_workspace=original, calibration=PHASE)
+    mocked_runtime[0].assert_called_once()
+    assert case.load().digest == evidence.digest
+
+
+@pytest.mark.parametrize(
+    "relative",
+    [
+        "..",
+        ".",
+        "cases",
+        "cases-other/example",
+        "native-attempts",
+        "native-attempts/job",
+        "native-output",
+        "native-output/job",
+    ],
+)
+def test_reserved_storage_refuses_case_before_initialization(
+    tmp_path: Path, mocked_runtime: tuple[Mock, Mock], relative: str
+) -> None:
+    root = native.user_data_path("ithrl")
+    with pytest.raises(native.NativeSelectionError) as refused:
+        native._storage_paths(CaseWorkspace(root / relative), tmp_path / "original")
+    assert refused.value.code == "storage-overlap"
+    assert not root.exists()
+
+
+@pytest.mark.parametrize("directory", ["native-attempts", "native-output"])
+def test_runner_directory_cannot_alias_default_case(
+    tmp_path: Path, mocked_runtime: tuple[Mock, Mock], directory: str
+) -> None:
+    root = native.user_data_path("ithrl")
+    case = root / "cases/example"
+    case.mkdir(parents=True)
+    (root / directory).symlink_to(case, target_is_directory=True)
+    with pytest.raises(native.NativeSelectionError) as refused:
+        native._storage_paths(CaseWorkspace(case), tmp_path / "original")
+    assert refused.value.code == "storage-unavailable"
+
+
+@pytest.mark.parametrize("relative", ["private", ".", ".."])
 def test_native_storage_overlap_refuses_before_probe(
     native_case: tuple[CaseWorkspace, CaseEvidence, Path],
     mocked_runtime: tuple[Mock, Mock],
     monkeypatch: pytest.MonkeyPatch,
+    relative: str,
 ) -> None:
-    workspace, evidence, original = native_case
-    monkeypatch.setattr(native, "user_data_path", Mock(return_value=original / "private"))
+    workspace, evidence, parent = native_case
+    original = parent / "project"
+    original.mkdir()
+    monkeypatch.setattr(native, "user_data_path", Mock(return_value=original / relative))
     with pytest.raises(native.NativeSelectionError) as raised:
         native.native_selection(workspace, evidence, original_workspace=original, calibration=PHASE)
     assert raised.value.code == "storage-overlap"

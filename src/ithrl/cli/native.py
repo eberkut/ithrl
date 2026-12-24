@@ -555,18 +555,24 @@ def _original_workspace(path: Path | None) -> Path:
 
 def _storage_paths(workspace: CaseWorkspace, original_workspace: Path) -> tuple[Path, Path]:
     root = user_data_path("ithrl", ensure_exists=False).absolute().resolve(strict=False)
-    protected = (workspace.root.resolve(strict=False), original_workspace)
-    if any(_paths_overlap(root, path) for path in protected):
+    case = workspace.root.resolve(strict=False)
+    # The cases directory is a sibling of native-attempts and native-output.
+    # Keep the entire data root outside the original workspace.
+    case_conflict = _paths_overlap(root, case) and root / "cases" not in case.parents
+    if case_conflict or _paths_overlap(root, original_workspace):
         raise NativeSelectionError(
             "storage-overlap", "private runner storage overlaps protected state"
         )
     try:
-        root = private_data_root()
+        storage = native_storage_paths()
+        for path in storage:
+            reject_symlink_components(path)
+        private_data_root()
     except (OSError, ValueError) as error:
         raise NativeSelectionError(
             "storage-unavailable", "private runner storage is unavailable"
         ) from error
-    return native_storage_paths()
+    return storage
 
 
 def _paths_overlap(first: Path, second: Path) -> bool:
